@@ -49,11 +49,17 @@ pub enum Perm {
     AdminSystem,
     /// Documentation.
     DocsView,
+    /// Act as folder admin of the folders whose `admin_groups` /
+    /// `admin_users` name the caller: manage those folders and everything
+    /// under them, and see and end the sessions and play the recordings made
+    /// from them. Grants nothing until a folder names the caller. Last in
+    /// the enum so the bits of the others stay put.
+    FoldersAdmin,
 }
 
 impl Perm {
     /// Every permission, in the order they're listed to admins.
-    pub const ALL: [Perm; 17] = [
+    pub const ALL: [Perm; 18] = [
         Perm::ConnectionsConnect,
         Perm::CredentialsSelf,
         Perm::ConnectionsAdhoc,
@@ -62,6 +68,7 @@ impl Perm {
         Perm::TokensSelf,
         Perm::ConnectionsEdit,
         Perm::FoldersManageAccess,
+        Perm::FoldersAdmin,
         Perm::ConnectionsUnrestricted,
         Perm::SessionsViewAll,
         Perm::SessionsShadow,
@@ -84,6 +91,7 @@ impl Perm {
             Perm::TokensSelf => "tokens.self",
             Perm::ConnectionsEdit => "connections.edit",
             Perm::FoldersManageAccess => "folders.manage_access",
+            Perm::FoldersAdmin => "folders.admin",
             Perm::ConnectionsUnrestricted => "connections.unrestricted",
             Perm::SessionsViewAll => "sessions.view_all",
             Perm::SessionsShadow => "sessions.shadow",
@@ -113,6 +121,7 @@ impl Perm {
             Perm::TokensSelf => "Create and revoke own API tokens",
             Perm::ConnectionsEdit => "Create, edit, move, copy and delete entries and folders, and folder default credentials; sees and connects to every folder",
             Perm::FoldersManageAccess => "Change who can open a folder",
+            Perm::FoldersAdmin => "Manage the folders that name you as folder admin, and see the sessions and recordings made from them",
             Perm::ConnectionsUnrestricted => "Ad-hoc and link sessions skip the ad-hoc policy (network fencing, entry-only options, site limits)",
             Perm::SessionsViewAll => "See, thumbnail and end anyone's session",
             Perm::SessionsShadow => "Shadow someone else's session",

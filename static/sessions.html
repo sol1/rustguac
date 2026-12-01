@@ -30,8 +30,8 @@
     </div>
     <nav>
         <a href="/connections.html">Connections</a>
-        <a href="/sessions.html" class="active" id="sessions-link" data-perm="connections.adhoc">Sessions</a>
-        <a href="/recordings.html" data-perm="recordings.view">Recordings</a>
+        <a href="/sessions.html" class="active" id="sessions-link" data-perm="connections.adhoc|folders.admin">Sessions</a>
+        <a href="/recordings.html" data-perm="recordings.view|folders.admin">Recordings</a>
         <a href="/reports.html" id="reports-link" data-perm="reports.view">Reports</a>
         <a href="/docs.html">Docs</a>
         <a href="/tokens.html" id="tokens-link" data-perm="tokens.self">Tokens</a>
@@ -108,7 +108,7 @@
                 var level = roleLevel[data.role] || 0;
                 document.documentElement.setAttribute('data-role-level', String(apiKey ? 4 : level));
                 document.documentElement.setAttribute('data-perms', myPerms.join(' '));
-                if (!can('connections.adhoc') && !can('sessions.view_all')) {
+                if (!can('connections.adhoc') && !can('sessions.view_all') && !can('folders.admin')) {
                     window.location.href = '/connections.html';
                     return;
                 }
@@ -256,7 +256,7 @@
                     tr.appendChild(tdOpen);
 
                     // Delete: owner can always delete own; admin can delete any.
-                    var canDelete = isOwn || can('sessions.view_all');
+                    var canDelete = isOwn || can('sessions.view_all') || can('folders.admin');
                     var tdDel = document.createElement('td');
                     if (canDelete) {
                         tdDel.appendChild(h('button', 'delete', { 'class': 'btn-small', 'data-delete': s.session_id }));

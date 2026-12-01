@@ -563,7 +563,7 @@ Delete a mapping.
 
 ### `GET /api/addressbook/folders`
 
-List visible folders. Filtered by OIDC group membership (admins see all).
+List visible folders. Filtered by OIDC group membership (admins see all). Each folder, here and in `GET /api/addressbook` and `.../subfolders`, carries what the caller may do to it: `can_edit`, `can_manage_access`, `can_delete` and `can_move` (see [Folder admins](roles-and-access-control.md#folder-admins)). They are for showing the right controls; every change is checked again.
 
 ### `GET /api/addressbook/folders/:scope/:folder/entries`
 
@@ -656,14 +656,17 @@ Create a folder.
 - `allowed_users` (optional): login emails of individual users who can see the folder. They need not have logged in yet. Up to 500 per folder; blanks and repeats (ignoring case) are dropped, and an entry containing spaces or control characters is refused with `400`.
 - With both lists empty the folder is admin-only. See [Folder access control](roles-and-access-control.md#folder-access-control).
 - `display_name` (optional): a title shown over the folder name in Connections and in search results, for example a customer's full name over a short folder key. The folder name stays the key used in paths and the API. Left out of the stored config when empty.
+- `admin_groups`, `admin_users` (optional): the folder's [folder admins](roles-and-access-control.md#folder-admins), by OIDC group and by login email. Setting them needs `folders.manage_access`. Left out, a folder created over an existing one keeps its stored lists.
+
+A folder admin of the parent may create a subfolder; a top-level folder needs `connections.edit`.
 
 ### `PUT /api/addressbook/folders/:scope/:folder` (admin)
 
-Update folder configuration (`allowed_groups`, `allowed_users`, `description`, `display_name`, `inherit_from_parent`). If `allowed_users` or `display_name` is left out, the stored value is kept as it is; send `[]` or `""` to clear it.
+Update folder configuration (`allowed_groups`, `allowed_users`, `description`, `display_name`, `inherit_from_parent`, `admin_groups`, `admin_users`). If `allowed_users`, `display_name`, `admin_groups` or `admin_users` is left out, the stored value is kept as it is; send `[]` or `""` to clear it. Changing `admin_groups` or `admin_users` needs `folders.manage_access`; a folder admin of the folder may change the rest.
 
 ### `GET /api/addressbook/folders/:scope/:folder/config` (admin)
 
-The folder's access settings, including `allowed_users`. The folder listings that operators can read include `allowed_groups` but never `allowed_users`.
+The folder's access settings, including `allowed_users`, `admin_groups` and `admin_users`. The folder listings that operators can read include `allowed_groups` but never `allowed_users`. Readable by `connections.edit` and the folder's folder admins.
 
 ### `DELETE /api/addressbook/folders/:scope/:folder` (admin)
 

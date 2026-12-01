@@ -169,8 +169,8 @@
     </div>
     <nav>
         <a href="/connections.html">Connections</a>
-        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc">Sessions</a>
-        <a href="/recordings.html" class="active" data-perm="recordings.view">Recordings</a>
+        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc|folders.admin">Sessions</a>
+        <a href="/recordings.html" class="active" data-perm="recordings.view|folders.admin">Recordings</a>
         <a href="/reports.html" id="reports-link" data-perm="reports.view">Reports</a>
         <a href="/docs.html">Docs</a>
         <a href="/tokens.html" id="tokens-link" data-perm="tokens.self">Tokens</a>
@@ -255,7 +255,7 @@
                 if (level >= 3) {
                     document.getElementById('reports-link').style.display = '';
                 }
-                if (level < 3) {
+                if (!(data.permissions || []).some(function (p) { return p === 'connections.adhoc' || p === 'folders.admin'; })) {
                     document.getElementById('sessions-link').style.display = 'none';
                 }
             })

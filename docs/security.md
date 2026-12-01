@@ -82,7 +82,11 @@ A session a poweruser creates from their own request (**Connect to a host** (bes
 - Site-wide recording cannot be switched off for the session, and a drive disabled in `[drive]` cannot be switched on.
 - VDI CPU, memory and idle timeout are capped at the `[vdi]` defaults.
 
-Admins (an admin API key included) and connection entries are trusted to set all of these.
+Admins (an admin API key included) and connection entries are trusted to set all of these, except entries in folders with folder admins (below).
+
+### Entries in folders with folder admins
+
+A [folder admin](roles-and-access-control.md#folder-admins) can edit every entry in their folders, so those entries are trusted no more than a poweruser's ad-hoc request, whoever connects to them. A saved entry in a folder that has folder admins, on it or above, gets the same policy: every target is fenced, the settings above are ignored (except the entry and folder it came from, so its sessions and recordings stay with the folder), recording cannot be turned off, and its pre-connect script does not run. A folder whose settings cannot be read counts as having folder admins. The policy follows the folder: removing its folder admins, or moving its entries out to a folder without any, trusts what they wrote again, so review those entries first.
 
 An ad-hoc connection may use [credential variables](credential-variables.md), but only the caller's own: they are resolved server side from the caller's My Credentials, and the values are never sent to the browser. [Folder default credentials](credential-variables.md#folder-default-credentials) never apply to one, since they belong to a folder and an ad-hoc connection has none.
 

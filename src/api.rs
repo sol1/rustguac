@@ -222,6 +222,7 @@ pub struct ListSessionsQuery {
 pub async fn list_sessions(
     State(manager): State<AppState>,
     identity: Option<Extension<AuthIdentity>>,
+    vault: Option<Extension<VaultState>>,
     axum::extract::Query(q): axum::extract::Query<ListSessionsQuery>,
 ) -> impl IntoResponse {
     let is_admin = identity
@@ -232,15 +233,47 @@ pub async fn list_sessions(
         .as_ref()
         .map(|Extension(id)| id.display_name().to_string());
     let show_all = q.all && is_admin;
+    // With ?all, a folder admin also sees the sessions made from the folders
+    // they administer.
+    let mut folder_admin = match (&identity, q.all && !is_admin) {
+        (Some(Extension(id)), true) => Some(FolderAdminCheck::new(
+            vault.as_ref().map(|Extension(v)| v.as_ref()),
+            id,
+        )),
+        _ => None,
+    };
 
-    let sessions: Vec<_> = manager
-        .list_sessions()
-        .await
-        .into_iter()
-        .filter(|s| show_all || owner.as_deref().map(|o| s.created_by == o).unwrap_or(false))
-        .map(|s| redact_share_url(s, &identity))
-        .collect();
+    let mut sessions = Vec::new();
+    for s in manager.list_sessions().await {
+        let visible = show_all
+            || owner.as_deref().is_some_and(|o| s.created_by == o)
+            || match folder_admin.as_mut() {
+                Some(check) => check.entry(s.address_book_entry.as_deref()).await,
+                None => false,
+            };
+        if visible {
+            sessions.push(redact_share_url(s, &identity));
+        }
+    }
     Json(json!(sessions))
+}
+
+/// Whether `identity` may see session `info` that is not theirs: holds
+/// `sessions.view_all`, or is folder admin of the folder it was made from.
+async fn may_view_session(
+    identity: &Option<Extension<AuthIdentity>>,
+    vault: &Option<Extension<VaultState>>,
+    info: &crate::session::SessionInfo,
+) -> bool {
+    match identity {
+        Some(Extension(id)) if id.has_perm(Perm::SessionsViewAll) => true,
+        Some(Extension(id)) => {
+            FolderAdminCheck::new(vault.as_ref().map(|Extension(v)| v.as_ref()), id)
+                .entry(info.address_book_entry.as_deref())
+                .await
+        }
+        None => false,
+    }
 }
 
 /// GET /api/sessions/:id — Get session info.
@@ -249,13 +282,11 @@ pub async fn get_session(
     State(manager): State<AppState>,
     Path(id): Path<Uuid>,
     identity: Option<Extension<AuthIdentity>>,
+    vault: Option<Extension<VaultState>>,
 ) -> impl IntoResponse {
     match manager.get_session(id).await {
         Some(info) => {
-            let is_admin = identity
-                .as_ref()
-                .map(|Extension(id)| id.has_perm(Perm::SessionsViewAll))
-                .unwrap_or(false);
+            let is_admin = may_view_session(&identity, &vault, &info).await;
             let is_owner = identity
                 .as_ref()
                 .map(|Extension(id)| info.created_by == id.display_name())
@@ -332,6 +363,7 @@ pub async fn delete_session(
     headers: axum::http::HeaderMap,
     identity: Option<Extension<AuthIdentity>>,
     trusted: Option<Extension<TrustedProxies>>,
+    vault: Option<Extension<VaultState>>,
     Path(id): Path<Uuid>,
 ) -> impl IntoResponse {
     let proxies = trusted.map(|Extension(t)| t.0).unwrap_or_default();
@@ -356,10 +388,15 @@ pub async fn delete_session(
             .into_response();
     }
 
-    // Operators can only delete their own sessions; admins can delete any
+    // Operators can only delete their own sessions; admins can delete any,
+    // and folder admins those made from their folders.
     if !id_inner.has_perm(Perm::SessionsViewAll) {
+        let folder_admin = match manager.get_session(id).await {
+            Some(info) => may_view_session(&identity, &vault, &info).await,
+            None => false,
+        };
         if let Some(creator) = manager.get_session_creator(id).await {
-            if creator != id_inner.display_name() {
+            if creator != id_inner.display_name() && !folder_admin {
                 return (
                     StatusCode::FORBIDDEN,
                     Json(json!({"error": "you can only delete your own sessions"})),
@@ -443,14 +480,12 @@ pub async fn get_session_thumbnail(
     State(manager): State<AppState>,
     Path(id): Path<Uuid>,
     identity: Option<Extension<AuthIdentity>>,
+    vault: Option<Extension<VaultState>>,
 ) -> impl IntoResponse {
     let Some(info) = manager.get_session(id).await else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let is_admin = identity
-        .as_ref()
-        .map(|Extension(id)| id.has_perm(Perm::SessionsViewAll))
-        .unwrap_or(false);
+    let is_admin = may_view_session(&identity, &vault, &info).await;
     let is_owner = identity
         .as_ref()
         .map(|Extension(id)| info.created_by == id.display_name())
@@ -1021,10 +1056,14 @@ pub struct CredentialDefaultScope(pub String);
 pub async fn list_recordings(
     State(manager): State<AppState>,
     identity: Option<Extension<AuthIdentity>>,
+    vault: Option<Extension<VaultState>>,
     mp4: Option<Extension<Arc<crate::recording_mp4::Mp4Converter>>>,
 ) -> impl IntoResponse {
-    match &identity {
-        Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => {}
+    // Without recordings.view, a folder admin sees the recordings made from
+    // the folders they administer.
+    let folder_admin = match &identity {
+        Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => None,
+        Some(Extension(id)) if id.has_perm(Perm::FoldersAdmin) => Some(id),
         _ => {
             return (
                 StatusCode::FORBIDDEN,
@@ -1032,7 +1071,7 @@ pub async fn list_recordings(
             )
                 .into_response();
         }
-    }
+    };
     let recording_path = manager.recording_path().to_path_buf();
     // Each recording's MP4 state (#241), when conversion is available here;
     // the field is left out otherwise, which is how the page knows.
@@ -1106,7 +1145,20 @@ pub async fn list_recordings(
     })
     .await
     {
-        Ok(recordings) => Json(json!(recordings)).into_response(),
+        Ok(recordings) => {
+            let Some(id) = folder_admin else {
+                return Json(json!(recordings)).into_response();
+            };
+            let mut check =
+                FolderAdminCheck::new(vault.as_ref().map(|Extension(v)| v.as_ref()), id);
+            let mut visible = Vec::new();
+            for rec in recordings {
+                if check.entry(rec["address_book_entry"].as_str()).await {
+                    visible.push(rec);
+                }
+            }
+            Json(json!(visible)).into_response()
+        }
         Err(_) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"error": "failed to list recordings"})),
@@ -1133,6 +1185,10 @@ pub async fn list_typescripts(
 ) -> impl IntoResponse {
     match &identity {
         Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => {}
+        // Typescripts carry no folder, so a folder admin is shown none.
+        Some(Extension(id)) if id.has_perm(Perm::FoldersAdmin) => {
+            return Json(json!({"path": null, "items": []})).into_response()
+        }
         _ => {
             return (
                 StatusCode::FORBIDDEN,
@@ -1556,23 +1612,12 @@ pub async fn serve_recording(
     State(manager): State<AppState>,
     Path(name): Path<String>,
     identity: Option<Extension<AuthIdentity>>,
+    vault: Option<Extension<VaultState>>,
 ) -> impl IntoResponse {
-    match &identity {
-        Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => {}
-        _ => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "requires poweruser or admin role"})),
-            )
-                .into_response();
-        }
-    }
-    if !is_safe_recording_name(&name, manager.recording_path()) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid recording name"})),
-        )
-            .into_response();
+    if let Err(resp) =
+        check_recording_read(&identity, &vault, &name, manager.recording_path()).await
+    {
+        return resp;
     }
 
     let path = manager.recording_path().join(&name);
@@ -1603,15 +1648,22 @@ pub async fn serve_recording(
 }
 
 /// The check every recording read makes (download, MP4): poweruser or
-/// admin, and a plain `.guac` name inside the recording directory.
+/// admin, or folder admin of the folder it was made from, and a plain
+/// `.guac` name inside the recording directory. To a folder admin, any
+/// other recording is not found, so its existence is not given away.
 #[allow(clippy::result_large_err)]
-fn check_recording_read(
+async fn check_recording_read(
     identity: &Option<Extension<AuthIdentity>>,
+    vault: &Option<Extension<VaultState>>,
     name: &str,
     recording_dir: &std::path::Path,
 ) -> Result<(), Response> {
-    match identity {
-        Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => {}
+    let id = match identity {
+        Some(Extension(id))
+            if id.has_perm(Perm::RecordingsView) || id.has_perm(Perm::FoldersAdmin) =>
+        {
+            id
+        }
         _ => {
             return Err((
                 StatusCode::FORBIDDEN,
@@ -1619,7 +1671,7 @@ fn check_recording_read(
             )
                 .into_response())
         }
-    }
+    };
     if !is_safe_recording_name(name, recording_dir) {
         return Err((
             StatusCode::BAD_REQUEST,
@@ -1627,7 +1679,27 @@ fn check_recording_read(
         )
             .into_response());
     }
-    Ok(())
+    if id.has_perm(Perm::RecordingsView) {
+        return Ok(());
+    }
+    let path = recording_dir.join(name);
+    let entry = tokio::task::spawn_blocking(move || crate::recording::read_meta(&path))
+        .await
+        .ok()
+        .flatten()
+        .and_then(|m| m.address_book_entry);
+    if FolderAdminCheck::new(vault.as_ref().map(|Extension(v)| v.as_ref()), id)
+        .entry(entry.as_deref())
+        .await
+    {
+        Ok(())
+    } else {
+        Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "recording not found"})),
+        )
+            .into_response())
+    }
 }
 
 fn mp4_state_json(state: &crate::recording_mp4::Mp4State) -> serde_json::Value {
@@ -1649,10 +1721,13 @@ pub async fn start_recording_mp4(
     State(manager): State<AppState>,
     Extension(mp4): Extension<Arc<crate::recording_mp4::Mp4Converter>>,
     identity: Option<Extension<AuthIdentity>>,
+    vault: Option<Extension<VaultState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
     use crate::recording_mp4::StartOutcome;
-    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()) {
+    if let Err(resp) =
+        check_recording_read(&identity, &vault, &name, manager.recording_path()).await
+    {
         return resp;
     }
     let who = identity
@@ -1695,9 +1770,12 @@ pub async fn recording_mp4_status(
     State(manager): State<AppState>,
     Extension(mp4): Extension<Arc<crate::recording_mp4::Mp4Converter>>,
     identity: Option<Extension<AuthIdentity>>,
+    vault: Option<Extension<VaultState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()) {
+    if let Err(resp) =
+        check_recording_read(&identity, &vault, &name, manager.recording_path()).await
+    {
         return resp;
     }
     Json(mp4_state_json(&mp4.state(&name))).into_response()
@@ -1708,10 +1786,13 @@ pub async fn serve_recording_mp4(
     State(manager): State<AppState>,
     Extension(mp4): Extension<Arc<crate::recording_mp4::Mp4Converter>>,
     identity: Option<Extension<AuthIdentity>>,
+    vault: Option<Extension<VaultState>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
     use crate::recording_mp4::Mp4State;
-    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()) {
+    if let Err(resp) =
+        check_recording_read(&identity, &vault, &name, manager.recording_path()).await
+    {
         return resp;
     }
     let not_yet = || {
@@ -2829,6 +2910,25 @@ impl VaultBackends {
             .await
     }
 
+    pub async fn folder_is_delegated(&self, scope: &str, folder: &str) -> Result<bool, VaultError> {
+        self.scoped(scope)
+            .await?
+            .folder_is_delegated(scope, folder)
+            .await
+    }
+
+    pub async fn resolve_folder_admin(
+        &self,
+        scope: &str,
+        folder: &str,
+        who: crate::vault::FolderSubject<'_>,
+    ) -> Result<bool, VaultError> {
+        self.scoped(scope)
+            .await?
+            .resolve_folder_admin(scope, folder, who)
+            .await
+    }
+
     // ── Per-user credential variables ──
     //
     // Credentials live in the "local" backend (cell_for_scope("instance")) or
@@ -2998,6 +3098,218 @@ fn entry_viewer(id: &AuthIdentity) -> Option<crate::vault::FolderSubject<'_>> {
     }
 }
 
+/// `entry_viewer` for entries in one folder: its folder admins bypass the
+/// entry rules there too, as they manage them.
+async fn entry_viewer_in<'a>(
+    vault: &VaultBackends,
+    scope: &str,
+    folder: &str,
+    id: &'a AuthIdentity,
+) -> Option<crate::vault::FolderSubject<'a>> {
+    // Connection editors bypass the rules already.
+    let who = entry_viewer(id)?;
+    if is_folder_admin(vault, scope, folder, id).await {
+        None
+    } else {
+        Some(who)
+    }
+}
+
+/// Whether `id` is a folder admin of `folder`: an OIDC user holding
+/// `folders.admin` and listed in `admin_groups` / `admin_users` on it or an
+/// ancestor. Both keys are needed, the role and the folder's list, and an
+/// API token capped below `folders.admin` loses it.
+async fn is_folder_admin(
+    vault: &VaultBackends,
+    scope: &str,
+    folder: &str,
+    id: &AuthIdentity,
+) -> bool {
+    if !matches!(id, AuthIdentity::User { .. }) || !id.has_perm(Perm::FoldersAdmin) {
+        return false;
+    }
+    match vault
+        .resolve_folder_admin(scope, folder, id.folder_subject())
+        .await
+    {
+        Ok(admin) => admin,
+        Err(e) => {
+            tracing::warn!(error = %e, %scope, %folder, "folder admin check failed");
+            false
+        }
+    }
+}
+
+/// Whether `id` is a folder admin of a folder strictly above `folder`, which
+/// it needs to delete, move or rename `folder` itself: a folder admin may
+/// not remove the folder their own grant sits on.
+async fn is_folder_admin_above(
+    vault: &VaultBackends,
+    scope: &str,
+    folder: &str,
+    id: &AuthIdentity,
+) -> bool {
+    match folder.trim_matches('/').rsplit_once('/') {
+        Some((parent, _)) if !parent.is_empty() => is_folder_admin(vault, scope, parent, id).await,
+        _ => false,
+    }
+}
+
+/// Connecting to a saved entry in a folder with folder admins (#231): its
+/// entries are only as trusted as those admins, so the session gets
+/// `apply_delegated_entry_policy` and the entry's pre-connect script does
+/// not run, whoever connects. A folder that cannot be checked counts as
+/// delegated.
+async fn apply_entry_delegation(
+    vault: &VaultBackends,
+    scope: &str,
+    folder: &str,
+    req: &mut CreateSessionRequest,
+    pre_connect_script: &mut Option<String>,
+    config: &crate::config::Config,
+) {
+    let delegated = vault
+        .folder_is_delegated(scope, folder)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, %scope, %folder, "folder delegation check failed");
+            true
+        });
+    if delegated {
+        crate::session::apply_delegated_entry_policy(req, config);
+        *pre_connect_script = None;
+    }
+}
+
+/// The scope and folder of an address-book entry key (`scope/folder/entry`,
+/// the folder possibly nested), as sessions and recordings carry it.
+fn entry_key_folder(key: &str) -> Option<(&str, &str)> {
+    let (scope, rest) = key.split_once('/')?;
+    let (folder, _) = rest.rsplit_once('/')?;
+    (!scope.is_empty() && !folder.is_empty()).then_some((scope, folder))
+}
+
+/// Whether `id` is a folder admin of the folder a session or recording was
+/// made from, remembering each folder's answer so a list asks Vault once
+/// per folder.
+struct FolderAdminCheck<'a> {
+    vault: Option<&'a VaultBackends>,
+    id: &'a AuthIdentity,
+    seen: std::collections::HashMap<(String, String), bool>,
+}
+
+impl<'a> FolderAdminCheck<'a> {
+    fn new(vault: Option<&'a VaultBackends>, id: &'a AuthIdentity) -> Self {
+        Self {
+            vault,
+            id,
+            seen: std::collections::HashMap::new(),
+        }
+    }
+
+    async fn entry(&mut self, entry_key: Option<&str>) -> bool {
+        if !self.id.has_perm(Perm::FoldersAdmin) {
+            return false;
+        }
+        let (Some(vault), Some((scope, folder))) =
+            (self.vault, entry_key.and_then(entry_key_folder))
+        else {
+            return false;
+        };
+        let k = (scope.to_string(), folder.to_string());
+        if let Some(&known) = self.seen.get(&k) {
+            return known;
+        }
+        let admin = is_folder_admin(vault, scope, folder, self.id).await;
+        self.seen.insert(k, admin);
+        admin
+    }
+}
+
+/// What `id` may do to `folder` itself, for the Connections page to show
+/// the right controls. The server checks each change again.
+async fn folder_rights(
+    vault: &VaultBackends,
+    scope: &str,
+    folder: &str,
+    id: &AuthIdentity,
+) -> serde_json::Value {
+    let site_edit = id.has_perm(Perm::ConnectionsEdit);
+    let site_access = id.has_perm(Perm::FoldersManageAccess);
+    // Site-wide rights cover everything a folder grant could add.
+    let admin = !(site_edit && site_access) && is_folder_admin(vault, scope, folder, id).await;
+    let above = admin && is_folder_admin_above(vault, scope, folder, id).await;
+    json!({
+        "can_edit": site_edit || admin,
+        "can_manage_access": site_access || admin,
+        "can_delete": site_edit || above,
+        "can_move": (site_edit && site_access) || above,
+    })
+}
+
+/// Adds `folder_rights` to a folder's listing.
+async fn with_folder_rights(
+    vault: &VaultBackends,
+    id: &AuthIdentity,
+    mut folder: serde_json::Value,
+) -> serde_json::Value {
+    let (scope, path) = (
+        folder["scope"].as_str().unwrap_or_default().to_string(),
+        folder["path"]
+            .as_str()
+            .or(folder["name"].as_str())
+            .unwrap_or_default()
+            .to_string(),
+    );
+    let rights = folder_rights(vault, &scope, &path, id).await;
+    if let (Some(f), Some(r)) = (folder.as_object_mut(), rights.as_object()) {
+        f.extend(r.clone());
+    }
+    folder
+}
+
+/// Whether `id` may change entries, subfolders and default credentials in
+/// `folder`: `connections.edit`, or folder admin of it.
+async fn can_edit_folder(
+    vault: &VaultBackends,
+    scope: &str,
+    folder: &str,
+    id: &AuthIdentity,
+) -> bool {
+    id.has_perm(Perm::ConnectionsEdit) || is_folder_admin(vault, scope, folder, id).await
+}
+
+/// Whether `id` may change who can open `folder` and its entries:
+/// `folders.manage_access`, or folder admin of it. Who administers a folder
+/// (`admin_groups` / `admin_users`) needs `folders.manage_access` itself.
+async fn can_manage_folder_access(
+    vault: &VaultBackends,
+    scope: &str,
+    folder: &str,
+    id: &AuthIdentity,
+) -> bool {
+    id.has_perm(Perm::FoldersManageAccess) || is_folder_admin(vault, scope, folder, id).await
+}
+
+/// The caller's name when they may edit `folder` (see `can_edit_folder`),
+/// for the audit log.
+async fn require_folder_editor(
+    identity: &Option<Extension<AuthIdentity>>,
+    vault: &VaultBackends,
+    scope: &str,
+    folder: &str,
+) -> Result<String, (StatusCode, String)> {
+    match identity {
+        Some(Extension(id)) if can_edit_folder(vault, scope, folder, id).await => {
+            Ok(id.display_name().to_string())
+        }
+        _ => Err((
+            StatusCode::FORBIDDEN,
+            "connections.edit or folder admin required".into(),
+        )),
+    }
+}
+
 /// Helper: check if the identity has group access to a folder, honouring
 /// `inherit_from_parent` on the folder's config (a subfolder may inherit
 /// access from any ancestor whose `allowed_groups` matches the caller's
@@ -3109,7 +3421,7 @@ pub async fn ab_list_folders(
         if id.has_perm(Perm::ConnectionsEdit)
             || folder_or_descendant_accessible(&vault, &folder.scope, &folder.name, who).await
         {
-            visible.push(folder);
+            visible.push(with_folder_rights(&vault, id, json!(folder)).await);
         }
     }
 
@@ -3155,15 +3467,14 @@ pub async fn ab_list_subfolders(
             // everything. Fixes #147: previously every subfolder of an
             // accessible parent was returned, so users saw folders they could
             // only click into and get "no access".
-            if id.has_perm(Perm::ConnectionsEdit) {
-                return Json(json!(subfolders)).into_response();
-            }
             let who = id.folder_subject();
             let mut visible = Vec::with_capacity(subfolders.len());
             for sf in subfolders {
                 let path = sf.path.clone().unwrap_or_else(|| sf.name.clone());
-                if folder_or_descendant_accessible(&vault, &scope, &path, who).await {
-                    visible.push(sf);
+                if id.has_perm(Perm::ConnectionsEdit)
+                    || folder_or_descendant_accessible(&vault, &scope, &path, who).await
+                {
+                    visible.push(with_folder_rights(&vault, id, json!(sf)).await);
                 }
             }
             Json(json!(visible)).into_response()
@@ -3204,12 +3515,8 @@ pub async fn ab_get_folder_defaults(
     Extension(vault): Extension<VaultState>,
     Path((scope, folder)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    if !matches!(identity, Some(Extension(ref id)) if id.has_perm(Perm::ConnectionsEdit)) {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({"error": "admin role required"})),
-        )
-            .into_response();
+    if let Err((status, msg)) = require_folder_editor(&identity, &vault, &scope, &folder).await {
+        return ab_error(status, msg);
     }
     match vault.get_folder_defaults(&scope, &folder).await {
         Ok(d) => Json(json!({ "defaults": folder_defaults_summary(&d) })).into_response(),
@@ -3258,15 +3565,9 @@ pub async fn ab_put_folder_defaults(
     Path((scope, folder)): Path<(String, String)>,
     Json(patch): Json<std::collections::BTreeMap<String, Option<DefaultCredentialsPatch>>>,
 ) -> impl IntoResponse {
-    let admin_email = match identity.as_ref() {
-        Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit) => id.display_name().to_string(),
-        _ => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response()
-        }
+    let admin_email = match require_folder_editor(&identity, &vault, &scope, &folder).await {
+        Ok(e) => e,
+        Err((status, msg)) => return ab_error(status, msg),
     };
 
     for session_type in patch.keys() {
@@ -3387,15 +3688,9 @@ pub async fn ab_delete_folder_defaults(
     Extension(vault): Extension<VaultState>,
     Path((scope, folder)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    let admin_email = match identity.as_ref() {
-        Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit) => id.display_name().to_string(),
-        _ => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response()
-        }
+    let admin_email = match require_folder_editor(&identity, &vault, &scope, &folder).await {
+        Ok(e) => e,
+        Err((status, msg)) => return ab_error(status, msg),
     };
     match vault.delete_folder_defaults(&scope, &folder).await {
         Ok(()) => {
@@ -3987,6 +4282,10 @@ pub async fn ab_list_all(
                     "display_name": folder.display_name,
                     "path_only": true,
                     "entries": [],
+                    "can_edit": false,
+                    "can_manage_access": false,
+                    "can_delete": false,
+                    "can_move": false,
                 }));
             }
             continue;
@@ -4008,23 +4307,21 @@ pub async fn ab_list_all(
             .await
             .ok()
             .flatten();
+        let viewer = entry_viewer_in(&vault, &folder.scope, &folder.name, id).await;
         let mut entries = Vec::new();
         for name in &entry_names {
             if let Ok(entry) = vault.get_entry(&folder.scope, &folder.name, name).await {
                 // Only the protocols the caller may use; none hides the entry.
-                let Some(info) = crate::vault::EntryInfo::for_viewer(
-                    name,
-                    &entry,
-                    defaults.as_ref(),
-                    entry_viewer(id),
-                ) else {
+                let Some(info) =
+                    crate::vault::EntryInfo::for_viewer(name, &entry, defaults.as_ref(), viewer)
+                else {
                     continue;
                 };
                 entries.push(info);
             }
         }
 
-        result.push(json!({
+        let folder_json = json!({
             "name": folder.name,
             "scope": folder.scope,
             "path": folder.path,
@@ -4036,7 +4333,8 @@ pub async fn ab_list_all(
             // and a user who can open a folder should not learn who else can.
             // Admins read it from GET .../config.
             "entries": entries,
-        }));
+        });
+        result.push(with_folder_rights(&vault, id, folder_json).await);
     }
 
     // `unavailable_scopes` lists scopes whose dedicated backend is down (empty
@@ -4122,15 +4420,13 @@ pub async fn ab_search_index(
             .ok()
             .map(|c| c.display_name)
             .filter(|s| !s.is_empty());
+        let viewer = entry_viewer_in(&vault, &scope, &path, id).await;
         for name in &names {
             if let Ok(entry) = vault.get_entry(&scope, &path, name).await {
                 // Only the protocols the caller may use; none hides the entry.
-                let Some(info) = crate::vault::EntryInfo::for_viewer(
-                    name,
-                    &entry,
-                    defaults.as_ref(),
-                    entry_viewer(id),
-                ) else {
+                let Some(info) =
+                    crate::vault::EntryInfo::for_viewer(name, &entry, defaults.as_ref(), viewer)
+                else {
                     continue;
                 };
                 emitted.push(json!({
@@ -4185,16 +4481,14 @@ pub async fn ab_list_entries(
         .await
         .ok()
         .flatten();
+    let viewer = entry_viewer_in(&vault, &scope, &folder, id).await;
     let mut entries = Vec::new();
     for name in &entry_names {
         if let Ok(entry) = vault.get_entry(&scope, &folder, name).await {
             // Only the protocols the caller may use; none hides the entry.
-            let Some(info) = crate::vault::EntryInfo::for_viewer(
-                name,
-                &entry,
-                defaults.as_ref(),
-                entry_viewer(id),
-            ) else {
+            let Some(info) =
+                crate::vault::EntryInfo::for_viewer(name, &entry, defaults.as_ref(), viewer)
+            else {
                 continue;
             };
             entries.push(info);
@@ -4619,9 +4913,10 @@ pub async fn ab_connect_entry(
     // The protocol to connect with, resolved to a plain single-type entry.
     // One the caller may not use is reported as missing, like one that does
     // not exist, so it does not show.
-    let Some((protocol_name, ab_entry)) =
-        ab_entry.pick_protocol(req.protocol.as_deref(), entry_viewer(&id))
-    else {
+    let Some((protocol_name, ab_entry)) = ab_entry.pick_protocol(
+        req.protocol.as_deref(),
+        entry_viewer_in(&vault, &scope, &folder, &id).await,
+    ) else {
         let msg = if req
             .protocol
             .as_deref()
@@ -4703,8 +4998,8 @@ pub async fn ab_connect_entry(
             .or_else(|| crate::preconnect::standard_port(&ab_entry.session_type)),
         user: id.display_name().to_string(),
     };
-    let pre_connect_script = ab_entry.pre_connect_script.clone();
-    let create_req = match entry_connect_request(ab_entry, req, &ab_entry_key, &folder) {
+    let mut pre_connect_script = ab_entry.pre_connect_script.clone();
+    let mut create_req = match entry_connect_request(ab_entry, req, &ab_entry_key, &folder) {
         Ok(mut r) => {
             r.address_book_protocol = Some(protocol_name.clone());
             r
@@ -4713,6 +5008,15 @@ pub async fn ab_connect_entry(
             return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg }))).into_response()
         }
     };
+    apply_entry_delegation(
+        &vault,
+        &scope,
+        &folder,
+        &mut create_req,
+        &mut pre_connect_script,
+        manager.config(),
+    )
+    .await;
 
     let proxies = trusted.map(|Extension(t)| t.0).unwrap_or_default();
     let client_ip_addr = client_ip(&headers, addr.ip(), &proxies);
@@ -4994,6 +5298,54 @@ pub struct CreateFolderRequest {
     pub scope: String,
     #[serde(default)]
     pub inherit_from_parent: bool,
+    /// Folder admins (see `FolderConfig::admin_groups`). Setting them needs
+    /// `folders.manage_access`; omitted keeps what is stored.
+    #[serde(default)]
+    pub admin_groups: Option<Vec<String>>,
+    #[serde(default)]
+    pub admin_users: Option<Vec<String>>,
+}
+
+/// The folder admin lists to store: the request's, which only
+/// `folders.manage_access` may send, or else the stored ones. `Err` is the
+/// response that refuses the request.
+#[allow(clippy::result_large_err)]
+fn folder_admin_lists(
+    id: &AuthIdentity,
+    groups: Option<Vec<String>>,
+    users: Option<Vec<String>>,
+    stored: Option<&FolderConfig>,
+) -> Result<(Vec<String>, Vec<String>), Response> {
+    let same = |new: &Option<Vec<String>>, old: Option<&Vec<String>>| {
+        new.as_ref().is_none_or(|n| {
+            let (mut a, mut b) = (n.clone(), old.cloned().unwrap_or_default());
+            a.sort();
+            b.sort();
+            a == b
+        })
+    };
+    if !id.has_perm(Perm::FoldersManageAccess)
+        && !(same(&groups, stored.map(|c| &c.admin_groups))
+            && same(&users, stored.map(|c| &c.admin_users)))
+    {
+        return Err(ab_error(
+            StatusCode::FORBIDDEN,
+            "changing who administers a folder needs folders.manage_access",
+        ));
+    }
+    let groups = match groups {
+        Some(g) => g
+            .into_iter()
+            .map(|g| g.trim().to_string())
+            .filter(|g| !g.is_empty())
+            .collect(),
+        None => stored.map(|c| c.admin_groups.clone()).unwrap_or_default(),
+    };
+    let users = match users {
+        Some(u) => normalize_allowed_users(u).map_err(|m| ab_error(StatusCode::BAD_REQUEST, m))?,
+        None => stored.map(|c| c.admin_users.clone()).unwrap_or_default(),
+    };
+    Ok((groups, users))
 }
 
 fn default_scope() -> String {
@@ -5087,23 +5439,48 @@ pub async fn ab_create_folder(
     Extension(vault): Extension<VaultState>,
     Json(req): Json<CreateFolderRequest>,
 ) -> impl IntoResponse {
-    let admin_email = match identity.as_ref() {
-        Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit) => id.display_name().to_string(),
-        _ => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response()
-        }
+    let Some(Extension(id)) = identity.as_ref() else {
+        return ab_error(StatusCode::FORBIDDEN, "admin role required");
     };
+    if let Err(e) = crate::vault::validate_path(&req.name) {
+        return ab_error(StatusCode::BAD_REQUEST, e.to_string());
+    }
+    // A folder admin may create folders under the one they administer, never
+    // at the top level.
+    let parent = req
+        .name
+        .rsplit_once('/')
+        .map(|(p, _)| p.to_string())
+        .filter(|p| !p.is_empty());
+    let parent_admin = match &parent {
+        Some(p) => is_folder_admin(&vault, &req.scope, p, id).await,
+        None => false,
+    };
+    if !id.has_perm(Perm::ConnectionsEdit) && !parent_admin {
+        return ab_error(
+            StatusCode::FORBIDDEN,
+            "connections.edit, or folder admin of the parent folder, required",
+        );
+    }
+    let admin_email = id.display_name().to_string();
 
     // Without folders.manage_access a new folder gets no access lists of its
     // own: a top-level folder is then admins and editors only, a subfolder
-    // inherits its parent's access (#294).
-    let can_manage_access = identity
-        .as_ref()
-        .is_some_and(|Extension(id)| id.has_perm(Perm::FoldersManageAccess));
+    // inherits its parent's access (#294). A folder admin may set them under
+    // their folder.
+    let can_manage_access = id.has_perm(Perm::FoldersManageAccess) || parent_admin;
+    // Creating over an existing folder keeps its admins unless the request
+    // names them.
+    let stored = match vault.get_folder_config(&req.scope, &req.name).await {
+        Ok(c) => Some(c),
+        Err(VaultError::NotFound) => None,
+        Err(e) => return ab_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    };
+    let (admin_groups, admin_users) =
+        match folder_admin_lists(id, req.admin_groups, req.admin_users, stored.as_ref()) {
+            Ok(l) => l,
+            Err(resp) => return resp,
+        };
     if !can_manage_access && (!req.allowed_groups.is_empty() || !req.allowed_users.is_empty()) {
         return ab_error(
             StatusCode::FORBIDDEN,
@@ -5127,6 +5504,8 @@ pub async fn ab_create_folder(
         description: req.description,
         display_name: req.display_name.trim().to_string(),
         inherit_from_parent: inherit,
+        admin_groups,
+        admin_users,
     };
 
     match vault
@@ -5139,6 +5518,8 @@ pub async fn ab_create_folder(
                 "allowed_groups_count": allowed_count,
                 "allowed_users_count": users_count,
                 "inherit_from_parent": inherit,
+                "admin_groups_count": config.admin_groups.len(),
+                "admin_users_count": config.admin_users.len(),
             })
             .to_string();
             log_ab_event(
@@ -5181,6 +5562,12 @@ pub struct UpdateFolderRequest {
     pub display_name: Option<String>,
     #[serde(default)]
     pub inherit_from_parent: bool,
+    /// Folder admins. Omitted means "leave as is"; changing them needs
+    /// `folders.manage_access`.
+    #[serde(default)]
+    pub admin_groups: Option<Vec<String>>,
+    #[serde(default)]
+    pub admin_users: Option<Vec<String>>,
 }
 
 /// PUT /api/addressbook/folders/:scope/:folder — Update folder config. Admin only.
@@ -5195,28 +5582,32 @@ pub async fn ab_update_folder(
     Path((scope, folder)): Path<(String, String)>,
     Json(req): Json<UpdateFolderRequest>,
 ) -> impl IntoResponse {
-    let admin_email = match identity.as_ref() {
-        Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit) => id.display_name().to_string(),
-        _ => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response()
-        }
+    let admin_email = match require_folder_editor(&identity, &vault, &scope, &folder).await {
+        Ok(e) => e,
+        Err((status, msg)) => return ab_error(status, msg),
+    };
+    let Some(Extension(id)) = identity.as_ref() else {
+        return ab_error(StatusCode::FORBIDDEN, "admin role required");
     };
 
-    // Who can open the folder only changes with folders.manage_access (#294).
-    let can_manage_access = identity
-        .as_ref()
-        .is_some_and(|Extension(id)| id.has_perm(Perm::FoldersManageAccess));
-    if !can_manage_access {
-        let current = match vault.get_folder_config(&scope, &folder).await {
-            Ok(c) => c,
-            Err(VaultError::NotFound) => {
-                return ab_error(StatusCode::NOT_FOUND, "folder not found")
-            }
-            Err(e) => return ab_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    // The stored config: its admins are kept unless the request names them,
+    // and fields the request leaves out keep their stored values.
+    let existing = match vault.get_folder_config(&scope, &folder).await {
+        Ok(existing) => Some(existing),
+        Err(VaultError::NotFound) => None,
+        Err(e) => return ab_error(StatusCode::BAD_GATEWAY, e.to_string()),
+    };
+    let (admin_groups, admin_users) =
+        match folder_admin_lists(id, req.admin_groups, req.admin_users, existing.as_ref()) {
+            Ok(l) => l,
+            Err(resp) => return resp,
+        };
+
+    // Who can open the folder only changes with folders.manage_access (#294),
+    // or for one of its folder admins.
+    if !can_manage_folder_access(&vault, &scope, &folder, id).await {
+        let Some(current) = existing.as_ref() else {
+            return ab_error(StatusCode::NOT_FOUND, "folder not found");
         };
         let same = |a: &[String], b: &[String]| {
             let (mut a, mut b) = (a.to_vec(), b.to_vec());
@@ -5239,17 +5630,6 @@ pub async fn ab_update_folder(
         }
     }
 
-    // Fields the request may leave out keep their stored values, so the
-    // stored config is read once when any of them is missing.
-    let existing = if req.allowed_users.is_none() || req.display_name.is_none() {
-        match vault.get_folder_config(&scope, &folder).await {
-            Ok(existing) => Some(existing),
-            Err(VaultError::NotFound) => None,
-            Err(e) => return ab_error(StatusCode::BAD_GATEWAY, e.to_string()),
-        }
-    } else {
-        None
-    };
     let allowed_users = match req.allowed_users {
         Some(users) => match normalize_allowed_users(users) {
             Ok(u) => u,
@@ -5273,6 +5653,8 @@ pub async fn ab_update_folder(
         description: req.description,
         display_name,
         inherit_from_parent: req.inherit_from_parent,
+        admin_groups,
+        admin_users,
     };
 
     match vault.put_folder_config(&scope, &folder, &config).await {
@@ -5282,6 +5664,8 @@ pub async fn ab_update_folder(
                 "allowed_groups_count": allowed_count,
                 "allowed_users_count": users_count,
                 "inherit_from_parent": inherit,
+                "admin_groups_count": config.admin_groups.len(),
+                "admin_users_count": config.admin_users.len(),
             })
             .to_string();
             log_ab_event(
@@ -5313,16 +5697,8 @@ pub async fn ab_get_folder_config(
     Extension(vault): Extension<VaultState>,
     Path((scope, folder)): Path<(String, String)>,
 ) -> impl IntoResponse {
-    if !identity
-        .as_ref()
-        .map(|Extension(id)| id.has_perm(Perm::ConnectionsEdit))
-        .unwrap_or(false)
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({"error": "admin role required"})),
-        )
-            .into_response();
+    if let Err((status, msg)) = require_folder_editor(&identity, &vault, &scope, &folder).await {
+        return ab_error(status, msg);
     }
 
     match vault.get_folder_config(&scope, &folder).await {
@@ -5332,6 +5708,8 @@ pub async fn ab_get_folder_config(
             "description": cfg.description,
             "display_name": cfg.display_name,
             "inherit_from_parent": cfg.inherit_from_parent,
+            "admin_groups": cfg.admin_groups,
+            "admin_users": cfg.admin_users,
         }))
         .into_response(),
         Err(crate::vault::VaultError::NotFound) => Json(json!({
@@ -5359,14 +5737,20 @@ pub async fn ab_delete_folder(
     Extension(vault): Extension<VaultState>,
     Path((scope, folder)): Path<(String, String)>,
 ) -> impl IntoResponse {
+    // A folder admin may delete folders below theirs, not the folder their
+    // grant is on.
     let admin_email = match identity.as_ref() {
-        Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit) => id.display_name().to_string(),
+        Some(Extension(id))
+            if id.has_perm(Perm::ConnectionsEdit)
+                || is_folder_admin_above(&vault, &scope, &folder, id).await =>
+        {
+            id.display_name().to_string()
+        }
         _ => {
-            return (
+            return ab_error(
                 StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
+                "connections.edit, or folder admin of a parent folder, required",
             )
-                .into_response()
         }
     };
 
@@ -5443,19 +5827,9 @@ pub async fn ab_move_folder(
     Json(req): Json<MoveFolderRequest>,
 ) -> impl IntoResponse {
     use crate::folder_move as fm;
-    let admin_email = match require_ab_admin(&identity) {
-        Ok(e) => e,
-        Err((status, msg)) => return ab_error(status, msg),
+    let Some(Extension(id)) = identity.as_ref() else {
+        return ab_error(StatusCode::FORBIDDEN, "admin role required");
     };
-    if !identity
-        .as_ref()
-        .is_some_and(|Extension(id)| id.has_perm(Perm::FoldersManageAccess))
-    {
-        return ab_error(
-            StatusCode::FORBIDDEN,
-            "moving a folder can change who can open it, which needs folders.manage_access",
-        );
-    }
     let target_scope = req.target_scope.clone().unwrap_or_else(|| scope.clone());
     let name = req
         .new_name
@@ -5465,6 +5839,23 @@ pub async fn ab_move_folder(
         .unwrap_or_else(|| fm::folder_name(&folder))
         .to_string();
     let parent = req.target_parent.trim().trim_matches('/').to_string();
+    // A folder admin may move or rename a folder below theirs to another
+    // place below a folder they administer, in the same scope; anything
+    // else needs connections.edit and folders.manage_access.
+    let site_wide = id.has_perm(Perm::ConnectionsEdit) && id.has_perm(Perm::FoldersManageAccess);
+    let delegated = !site_wide
+        && target_scope == scope
+        && !parent.is_empty()
+        && is_folder_admin_above(&vault, &scope, &folder, id).await
+        && is_folder_admin(&vault, &target_scope, &parent, id).await;
+    if !site_wide && !delegated {
+        return ab_error(
+            StatusCode::FORBIDDEN,
+            "moving a folder can change who can open it, which needs connections.edit and \
+             folders.manage_access, or folder admin of both the old and the new parent",
+        );
+    }
+    let admin_email = id.display_name().to_string();
     let target = fm::target_path(&parent, &name);
     if let Err(msg) = fm::check_paths(&scope, &folder, &target_scope, &target) {
         return ab_error(StatusCode::BAD_REQUEST, msg);
@@ -5918,27 +6309,22 @@ pub async fn ab_create_entry(
     Path((scope, folder)): Path<(String, String)>,
     Json(req): Json<CreateEntryRequest>,
 ) -> impl IntoResponse {
-    let admin_email = match identity.as_ref() {
-        Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit) => id.display_name().to_string(),
-        _ => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response()
-        }
+    let admin_email = match require_folder_editor(&identity, &vault, &scope, &folder).await {
+        Ok(e) => e,
+        Err((status, msg)) => return ab_error(status, msg),
     };
 
     let entry = match prepare_entry_body(req.entry) {
         Ok(e) => e,
         Err(msg) => return ab_error(StatusCode::BAD_REQUEST, msg),
     };
-    // Who can use the entry only changes with folders.manage_access, as for
-    // a folder: without it, a new entry has no access rule, and one written
-    // over an existing entry keeps that entry's.
-    let may_change_rules = identity
-        .as_ref()
-        .is_some_and(|Extension(id)| id.has_perm(Perm::FoldersManageAccess));
+    // Who can use the entry only changes with folders.manage_access (or for
+    // a folder admin), as for a folder: without it, a new entry has no access
+    // rule, and one written over an existing entry keeps that entry's.
+    let may_change_rules = match identity.as_ref() {
+        Some(Extension(id)) => can_manage_folder_access(&vault, &scope, &folder, id).await,
+        None => false,
+    };
     if !may_change_rules {
         let stored = match vault.get_entry(&scope, &folder, &req.name).await {
             Ok(e) => Some(e),
@@ -6438,16 +6824,19 @@ pub async fn ab_update_entry(
     Query(query): Query<EntryPutQuery>,
     Json(data): Json<AddressBookEntry>,
 ) -> impl IntoResponse {
-    let admin_email = match identity.as_ref() {
-        Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit) => id.display_name().to_string(),
-        _ => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response()
-        }
+    let admin_email = match require_folder_editor(&identity, &vault, &scope, &folder).await {
+        Ok(e) => e,
+        Err((status, msg)) => return ab_error(status, msg),
     };
+    // `?move=true` finds the entry anywhere in the scope and moves it here,
+    // credentials included: only for those who may edit every folder.
+    if query.move_
+        && !identity
+            .as_ref()
+            .is_some_and(|Extension(id)| id.has_perm(Perm::ConnectionsEdit))
+    {
+        return ab_error(StatusCode::FORBIDDEN, "move=true needs connections.edit");
+    }
     let ip = audit_client_ip(&headers, &addr, trusted.as_ref());
     // Tidied but not yet finished: an empty rule (`[]`, to clear it) must
     // reach the merge as empty, not as absent (which keeps it).
@@ -6456,9 +6845,10 @@ pub async fn ab_update_entry(
         Err(msg) => return ab_error(StatusCode::BAD_REQUEST, msg),
     };
     let external_id = data.external_id.clone();
-    let may_change_rules = identity
-        .as_ref()
-        .is_some_and(|Extension(id)| id.has_perm(Perm::FoldersManageAccess));
+    let may_change_rules = match identity.as_ref() {
+        Some(Extension(id)) => can_manage_folder_access(&vault, &scope, &folder, id).await,
+        None => false,
+    };
 
     let result = upsert_entry_as(
         vault.as_ref(),
@@ -6671,17 +7061,6 @@ fn ab_vault_error(e: VaultError) -> (StatusCode, String) {
     }
 }
 
-fn require_ab_admin(
-    identity: &Option<Extension<AuthIdentity>>,
-) -> Result<String, (StatusCode, String)> {
-    match identity {
-        Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit) => {
-            Ok(id.display_name().to_string())
-        }
-        _ => Err((StatusCode::FORBIDDEN, "admin role required".into())),
-    }
-}
-
 /// POST /api/addressbook/folders/:scope/:folder/entries/:entry/move
 ///
 /// Moves an entry with everything stored in it: the full entry is copied to
@@ -6698,10 +7077,16 @@ pub async fn ab_move_entry(
     Path((scope, folder, entry)): Path<(String, String, String)>,
     Json(req): Json<MoveEntryRequest>,
 ) -> impl IntoResponse {
-    let admin_email = match require_ab_admin(&identity) {
+    // Edit rights on the source AND the target (see `copy_stored_entry`).
+    let admin_email = match require_folder_editor(&identity, &vault, &scope, &folder).await {
         Ok(e) => e,
         Err((status, msg)) => return ab_error(status, msg),
     };
+    if let Err((status, msg)) =
+        require_folder_editor(&identity, &vault, &req.target_scope, &req.target_folder).await
+    {
+        return ab_error(status, msg);
+    }
     if req.target_scope == scope && req.target_folder == folder {
         return ab_error(StatusCode::BAD_REQUEST, "entry is already in that folder");
     }
@@ -7055,10 +7440,36 @@ pub async fn ab_bulk(
 ) -> impl IntoResponse {
     use futures_util::StreamExt;
 
-    let admin_email = match require_ab_admin(&identity) {
-        Ok(e) => e,
-        Err((status, msg)) => return ab_error(status, msg),
+    let Some(Extension(id)) = identity.as_ref() else {
+        return ab_error(StatusCode::FORBIDDEN, "admin role required");
     };
+    let admin_email = id.display_name().to_string();
+    // Without connections.edit, every source folder and the target must be
+    // one the caller administers (see `copy_stored_entry`). Checked for all
+    // of them before anything is touched, once per folder.
+    if !id.has_perm(Perm::ConnectionsEdit) {
+        let mut folders: Vec<(&str, &str)> = req
+            .items
+            .iter()
+            .take(BULK_MAX_ITEMS)
+            .map(|i| (i.scope.as_str(), i.folder.as_str()))
+            .chain(
+                req.target
+                    .iter()
+                    .map(|t| (t.scope.as_str(), t.folder.as_str())),
+            )
+            .collect();
+        folders.sort();
+        folders.dedup();
+        for (scope, folder) in folders {
+            if !is_folder_admin(&vault, scope, folder, id).await {
+                return ab_error(
+                    StatusCode::FORBIDDEN,
+                    format!("connections.edit or folder admin required for {scope}/{folder}"),
+                );
+            }
+        }
+    }
     if req.items.is_empty() {
         return ab_error(StatusCode::BAD_REQUEST, "no entries given");
     }
@@ -7141,9 +7552,12 @@ pub async fn ab_folder_paths(
     identity: Option<Extension<AuthIdentity>>,
     Extension(vault): Extension<VaultState>,
 ) -> impl IntoResponse {
-    if let Err((status, msg)) = require_ab_admin(&identity) {
-        return ab_error(status, msg);
-    }
+    // Without connections.edit, only the folders the caller administers.
+    let limited_to = match identity.as_ref() {
+        Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit) => None,
+        Some(Extension(id)) if id.has_perm(Perm::FoldersAdmin) => Some(id),
+        _ => return ab_error(StatusCode::FORBIDDEN, "admin role required"),
+    };
     let (top, unavailable) = match vault.list_all_folders().await {
         Ok(t) => t,
         Err(e) => return ab_error(StatusCode::BAD_GATEWAY, e.to_string()),
@@ -7157,6 +7571,11 @@ pub async fn ab_folder_paths(
         if let Ok(subs) = vault.list_subfolders(&scope, &path).await {
             for s in subs {
                 queue.push((scope.clone(), s.path.unwrap_or_else(|| s.name.clone())));
+            }
+        }
+        if let Some(id) = limited_to {
+            if !is_folder_admin(&vault, &scope, &path, id).await {
+                continue;
             }
         }
         folders.push(json!({ "scope": scope, "path": path }));
@@ -7183,10 +7602,16 @@ pub async fn ab_copy_entry(
     Path((scope, folder, entry)): Path<(String, String, String)>,
     Json(req): Json<MoveEntryRequest>,
 ) -> impl IntoResponse {
-    let admin_email = match require_ab_admin(&identity) {
+    // Edit rights on the source AND the target (see `copy_stored_entry`).
+    let admin_email = match require_folder_editor(&identity, &vault, &scope, &folder).await {
         Ok(e) => e,
         Err((status, msg)) => return ab_error(status, msg),
     };
+    if let Err((status, msg)) =
+        require_folder_editor(&identity, &vault, &req.target_scope, &req.target_folder).await
+    {
+        return ab_error(status, msg);
+    }
     let new_name = req.new_name.clone().unwrap_or_else(|| entry.clone());
     if req.target_scope == scope && req.target_folder == folder && new_name == entry {
         return ab_error(StatusCode::BAD_REQUEST, "copy needs a new name or folder");
@@ -7241,15 +7666,9 @@ pub async fn ab_delete_entry(
     Extension(vault): Extension<VaultState>,
     Path((scope, folder, entry)): Path<(String, String, String)>,
 ) -> impl IntoResponse {
-    let admin_email = match identity.as_ref() {
-        Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit) => id.display_name().to_string(),
-        _ => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response()
-        }
+    let admin_email = match require_folder_editor(&identity, &vault, &scope, &folder).await {
+        Ok(e) => e,
+        Err((status, msg)) => return ab_error(status, msg),
     };
 
     // Vault reports success for deleting a path that does not exist, so
@@ -7937,7 +8356,8 @@ impl FolderSource for VaultFolderSource<'_> {
             if let Ok(entry) = self.vault.get_entry(scope, path, entry_name).await {
                 // Every protocol the caller may use (#296), each resolved
                 // against the host it inherits from.
-                for (_, eff) in entry.visible_protocols(entry_viewer(self.id)) {
+                let viewer = entry_viewer_in(self.vault, scope, path, self.id).await;
+                for (_, eff) in entry.visible_protocols(viewer) {
                     for var in crate::vault::entry_credential_variables(&eff) {
                         if !out.contains(&var) {
                             out.push(var);
@@ -8450,8 +8870,8 @@ pub async fn quick_connect(
         // name (or type); without it the primary is used, as links made
         // before multi-protocol entries expect.
         let requested = query.protocol.as_deref().filter(|p| !p.trim().is_empty());
-        let Some((protocol_name, ab_entry)) = ab_entry.pick_protocol(requested, entry_viewer(&id))
-        else {
+        let viewer = entry_viewer_in(&vault, scope, folder, &id).await;
+        let Some((protocol_name, ab_entry)) = ab_entry.pick_protocol(requested, viewer) else {
             return quick_connect_error(
                 StatusCode::NOT_FOUND,
                 &match requested {
@@ -8558,14 +8978,24 @@ pub async fn quick_connect(
                 .or_else(|| crate::preconnect::standard_port(&ab_entry.session_type)),
             user: id.display_name().to_string(),
         };
-        let pre_connect_script = ab_entry.pre_connect_script.clone();
-        let create_req = match quick_connect_entry_request(ab_entry, &query, scope, folder, entry) {
-            Ok(mut r) => {
-                r.address_book_protocol = Some(protocol_name.clone());
-                r
-            }
-            Err(msg) => return quick_connect_error(StatusCode::BAD_REQUEST, &msg),
-        };
+        let mut pre_connect_script = ab_entry.pre_connect_script.clone();
+        let mut create_req =
+            match quick_connect_entry_request(ab_entry, &query, scope, folder, entry) {
+                Ok(mut r) => {
+                    r.address_book_protocol = Some(protocol_name.clone());
+                    r
+                }
+                Err(msg) => return quick_connect_error(StatusCode::BAD_REQUEST, &msg),
+            };
+        apply_entry_delegation(
+            &vault,
+            scope,
+            folder,
+            &mut create_req,
+            &mut pre_connect_script,
+            manager.config(),
+        )
+        .await;
 
         tracing::info!(
             user = %admin_name,
@@ -11935,10 +12365,11 @@ mod tests {
         assert!(!is_safe_recording_name("..guac", Path::new("/tmp")));
     }
 
-    #[test]
-    fn recording_mp4_access_matches_recording_download() {
+    #[tokio::test]
+    async fn recording_mp4_access_matches_recording_download() {
         // The MP4 endpoints (#241) share the download's check: poweruser or
-        // admin, and a plain .guac name inside the recording directory.
+        // admin, or folder admin of the recording's folder, and a plain
+        // .guac name inside the recording directory.
         let dir = std::env::temp_dir().join(format!("rustguac-rec-acl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("s.guac"), "x").unwrap();
@@ -11951,29 +12382,51 @@ mod tests {
                 perms: crate::perms::role_perms(role),
             }))
         };
-        let status = |id: &Option<Extension<AuthIdentity>>, name: &str| {
-            check_recording_read(id, name, &dir)
-                .err()
-                .map(|r| r.status())
+        let folder_admin = Some(Extension(AuthIdentity::User {
+            email: "u@example.com".into(),
+            role: "dept".into(),
+            groups: vec![],
+            roles: vec!["dept".into()],
+            perms: crate::perms::role_perms("operator")
+                .union(crate::perms::PermSet::of(&[Perm::FoldersAdmin])),
+        }));
+        let status = |id: Option<Extension<AuthIdentity>>, name: &'static str| {
+            let dir = dir.clone();
+            async move {
+                check_recording_read(&id, &None, name, &dir)
+                    .await
+                    .err()
+                    .map(|r| r.status())
+            }
         };
-        assert_eq!(status(&user("poweruser"), "s.guac"), None);
-        assert_eq!(status(&user("admin"), "s.guac"), None);
+        assert_eq!(status(user("poweruser"), "s.guac").await, None);
+        assert_eq!(status(user("admin"), "s.guac").await, None);
         assert_eq!(
-            status(&Some(Extension(AuthIdentity::ApiKey("k".into()))), "s.guac"),
+            status(Some(Extension(AuthIdentity::ApiKey("k".into()))), "s.guac").await,
             None
         );
         assert_eq!(
-            status(&user("operator"), "s.guac"),
+            status(user("operator"), "s.guac").await,
             Some(StatusCode::FORBIDDEN)
         );
         assert_eq!(
-            status(&user("viewer"), "s.guac"),
+            status(user("viewer"), "s.guac").await,
             Some(StatusCode::FORBIDDEN)
         );
-        assert_eq!(status(&None, "s.guac"), Some(StatusCode::FORBIDDEN));
+        assert_eq!(status(None, "s.guac").await, Some(StatusCode::FORBIDDEN));
+        // A folder admin gets past the role check, but a recording with no
+        // folder they administer is not found.
+        assert_eq!(
+            status(folder_admin.clone(), "s.guac").await,
+            Some(StatusCode::NOT_FOUND)
+        );
+        assert_eq!(
+            status(folder_admin, "../s.guac").await,
+            Some(StatusCode::BAD_REQUEST)
+        );
         for bad in ["../s.guac", "a/s.guac", "s.mp4", "..guac", "s.guac\0"] {
             assert_eq!(
-                status(&user("admin"), bad),
+                status(user("admin"), bad).await,
                 Some(StatusCode::BAD_REQUEST),
                 "{bad}"
             );
@@ -12036,28 +12489,66 @@ mod tests {
         assert!(validate_session_owner(&"a".repeat(321)).is_err());
     }
 
-    /// #232: moving and copying entries carries working credentials, so it
-    /// stays admin-only like every other entry change.
     #[test]
-    fn entry_move_and_copy_are_admin_only() {
-        let user = |role: &str| {
-            Some(Extension(AuthIdentity::User {
-                email: "u@example.com".into(),
-                role: role.into(),
-                groups: vec![],
-                roles: vec![role.to_string()],
-                perms: crate::perms::role_perms(role),
-            }))
-        };
-        for role in ["viewer", "operator", "poweruser"] {
-            let (status, _) = super::require_ab_admin(&user(role)).unwrap_err();
-            assert_eq!(status, StatusCode::FORBIDDEN, "{role}");
-        }
-        assert!(super::require_ab_admin(&None).is_err());
+    fn entry_keys_name_their_folder() {
         assert_eq!(
-            super::require_ab_admin(&user("admin")).unwrap(),
-            "u@example.com"
+            entry_key_folder("shared/dept/srv"),
+            Some(("shared", "dept"))
         );
+        assert_eq!(
+            entry_key_folder("shared/dept/hr/srv"),
+            Some(("shared", "dept/hr"))
+        );
+        assert_eq!(entry_key_folder("shared/srv"), None);
+        assert_eq!(entry_key_folder("srv"), None);
+        assert_eq!(entry_key_folder("/dept/srv"), None);
+    }
+
+    /// Who administers a folder changes only with folders.manage_access;
+    /// anyone else's save keeps the stored lists.
+    #[test]
+    fn folder_admin_lists_need_manage_access() {
+        let id = |perms: &[Perm]| AuthIdentity::User {
+            email: "u@example.com".into(),
+            role: "r".into(),
+            groups: vec![],
+            roles: vec![],
+            perms: crate::perms::PermSet::of(perms),
+        };
+        let stored = FolderConfig {
+            admin_groups: vec!["dept-admins".into()],
+            ..Default::default()
+        };
+        let editor = id(&[Perm::ConnectionsEdit, Perm::FoldersAdmin]);
+        // Omitted, or sent unchanged: kept.
+        assert_eq!(
+            folder_admin_lists(&editor, None, None, Some(&stored))
+                .unwrap()
+                .0,
+            ["dept-admins"]
+        );
+        assert!(folder_admin_lists(
+            &editor,
+            Some(vec!["dept-admins".into()]),
+            Some(vec![]),
+            Some(&stored)
+        )
+        .is_ok());
+        // Changed: refused.
+        let refused = folder_admin_lists(&editor, Some(vec!["me".into()]), None, Some(&stored));
+        assert_eq!(refused.unwrap_err().status(), StatusCode::FORBIDDEN);
+        assert!(folder_admin_lists(&editor, Some(vec![]), None, Some(&stored)).is_err());
+        // With folders.manage_access: set, tidied.
+        let noc = id(&[Perm::FoldersManageAccess]);
+        let (g, u) = folder_admin_lists(
+            &noc,
+            Some(vec![" it ".into(), "".into()]),
+            Some(vec!["A@example.com".into()]),
+            Some(&stored),
+        )
+        .unwrap();
+        assert_eq!(g, ["it"]);
+        assert_eq!(u, ["A@example.com"]);
     }
 
     #[test]
@@ -12522,6 +13013,7 @@ mod tests {
                 Some(crate::vault::FolderSubject {
                     email: Some("u@example.com"),
                     groups,
+                    folder_admin: false,
                 }),
             )
         };
@@ -12566,6 +13058,7 @@ mod tests {
         let who = crate::vault::FolderSubject {
             email: Some("u@example.com"),
             groups: &[],
+            folder_admin: false,
         };
         let now = serde_json::to_value(
             crate::vault::EntryInfo::for_viewer("fw01", &e, None, Some(who)).unwrap(),

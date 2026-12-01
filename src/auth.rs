@@ -157,10 +157,17 @@ impl AuthIdentity {
             AuthIdentity::ApiKey(_) => crate::vault::FolderSubject {
                 email: None,
                 groups: &[],
+                folder_admin: false,
             },
-            AuthIdentity::User { email, groups, .. } => crate::vault::FolderSubject {
+            AuthIdentity::User {
+                email,
+                groups,
+                perms,
+                ..
+            } => crate::vault::FolderSubject {
                 email: Some(email),
                 groups,
+                folder_admin: perms.contains(crate::perms::Perm::FoldersAdmin),
             },
         }
     }
