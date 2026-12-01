@@ -323,6 +323,8 @@ A folder admin of a folder, over it and every folder below it (whatever a subfol
 
 Because folder admins can edit every entry in their folders, those entries are trusted no more than they are: whoever connects to one gets the [ad-hoc policy](security.md#entries-in-folders-with-folder-admins) for a non-admin. Jump hosts, gateways and Proxmox endpoints must be inside the network allowlists, and Kerberos caches, fixed VDI accounts, sharing, Wake-on-LAN, recording rotation, typescripts and pre-connect scripts do not apply in those folders.
 
+The policy follows the folder, not who wrote the entry. Removing a folder's admins, or moving its entries to a folder without any, makes those entries trusted again, so check what they set first: jump hosts, gateways, Proxmox endpoints, Kerberos cache, VDI account, sharing, recording settings and pre-connect script.
+
 A folder admin cannot create top-level folders, use `?move=true` on an entry, set folder admins, shadow sessions, or see Reports. Moving or copying an entry, or a bulk action, needs folder admin of the source and the target, so credentials never leave a folder they cannot reach.
 
 Folder listings (`GET /api/addressbook`, `.../folders`, `.../subfolders`) carry `can_edit`, `can_manage_access`, `can_delete` and `can_move` per folder, for the Connections page to show the right controls; the server checks every change again.

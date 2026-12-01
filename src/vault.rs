@@ -1653,7 +1653,8 @@ impl VaultClient {
     /// access; other Vault errors propagate so callers can log.
     ///
     /// One walk serves both: past the point where access stops inheriting,
-    /// it goes on to the top only to look for an admin grant.
+    /// it goes on to the top only to look for an admin grant, and only for
+    /// someone who holds `folders.admin`; anyone else stops there, as before.
     pub async fn resolve_folder_access(
         &self,
         scope: &str,
@@ -1672,6 +1673,9 @@ impl VaultClient {
                 }
                 Err(VaultError::NotFound) => inheriting = false,
                 Err(e) => return Err(e),
+            }
+            if !inheriting && !who.folder_admin {
+                return Ok(false);
             }
             // Walk to parent segment; stop at the top-level folder.
             match current.rsplit_once('/') {
