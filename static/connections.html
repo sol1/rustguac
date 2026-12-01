@@ -919,11 +919,21 @@
             <div class="field-hint">When ticked, if this folder's own groups list doesn't grant a user access, the check walks up to the parent (and further ancestors if they also inherit). Uncheck to enforce this folder's groups list on its own. Top-level folders have no parent so this has no effect.</div>
             </div>
             <div id="fm-admins" style="display:none">
-            <label for="fm-admin-groups">Folder admin groups</label>
-            <textarea id="fm-admin-groups" rows="2" placeholder="dept-it-admins" spellcheck="false" autocomplete="off"></textarea>
+            <label>Folder admin groups</label>
+            <div class="chip-picker" id="fm-admin-groups-picker">
+                <div class="chip-list" id="fm-admin-groups-chips"></div>
+                <div class="chip-input-wrap">
+                    <div class="combo" id="fm-admin-groups-combo">
+                        <input type="text" id="fm-admin-groups-input" placeholder="Type or pick a group..." autocomplete="off" spellcheck="false">
+                        <div class="combo-menu" id="fm-admin-groups-menu" role="listbox"></div>
+                    </div>
+                    <button type="button" class="btn-add" id="fm-admin-groups-add">Add</button>
+                </div>
+            </div>
+            <div class="field-hint">OIDC groups whose members are folder admins: they manage this folder and everything under it (entries, subfolders, default credentials, who can open them), and see the sessions and recordings made from it. They need a role with <code>folders.admin</code> as well.</div>
             <label for="fm-admin-users">Folder admin users</label>
             <textarea id="fm-admin-users" rows="2" placeholder="jsmith@example.com" spellcheck="false" autocomplete="off"></textarea>
-            <div class="field-hint">Folder admins manage this folder and everything under it (entries, subfolders, default credentials, who can open them), and see the sessions and recordings made from it. They need a role with <code>folders.admin</code> as well. One OIDC group or login email per line.</div>
+            <div class="field-hint">Individual folder admins, by login email, one per line.</div>
             </div>
             <details class="fm-defaults" id="fm-defaults">
                 <summary>Default credentials</summary>
@@ -1897,7 +1907,6 @@
         var currentEntries = []; // entries for the currently selected folder
         var loginScriptsCache = null; // cached list from /api/login-scripts
         var knownGroupsCache = null;  // cached list from /api/auth/known-groups
-        var fmGroups = [];            // allowed_groups being edited in the folder modal
 
         function loadKnownGroups(cb) {
             if (knownGroupsCache !== null) { if (cb) cb(); return; }
@@ -1910,138 +1919,195 @@
                 .catch(function() { knownGroupsCache = []; if (cb) cb(); });
         }
 
-        function renderFmGroupChips() {
-            var list = document.getElementById('fm-groups-chips');
-            list.innerHTML = '';
-            fmGroups.forEach(function(g) {
-                var chip = document.createElement('span');
-                chip.className = 'chip';
-                chip.textContent = g;
-                var rm = document.createElement('button');
-                rm.type = 'button';
-                rm.className = 'chip-remove';
-                rm.textContent = '\u00D7';
-                rm.title = 'Remove';
-                rm.addEventListener('click', function() {
-                    fmGroups = fmGroups.filter(function(x) { return x !== g; });
-                    renderFmGroupChips();
-                    populateFmGroupOptions();
+        // A chip picker for OIDC groups: chips for the chosen ones, and an
+        // input whose menu offers the known groups (or a custom one). Used
+        // for a folder's allowed groups and its folder admin groups, each on
+        // the elements named <prefix>-picker, -chips, -combo, -input, -menu
+        // and -add.
+        function groupPicker(prefix) {
+            var el = function(part) { return document.getElementById(prefix + '-' + part); };
+            var chosen = [];
+            var active = -1; // active combo-menu index for keyboard nav
+
+            function renderChips() {
+                var list = el('chips');
+                list.innerHTML = '';
+                chosen.forEach(function(g) {
+                    var chip = document.createElement('span');
+                    chip.className = 'chip';
+                    chip.textContent = g;
+                    var rm = document.createElement('button');
+                    rm.type = 'button';
+                    rm.className = 'chip-remove';
+                    rm.textContent = '\u00D7';
+                    rm.title = 'Remove';
+                    rm.addEventListener('click', function() {
+                        chosen = chosen.filter(function(x) { return x !== g; });
+                        renderChips();
+                        populate();
+                    });
+                    chip.appendChild(rm);
+                    list.appendChild(chip);
                 });
-                chip.appendChild(rm);
-                list.appendChild(chip);
-            });
-        }
-
-        var fmComboActive = -1; // active combo-menu index for keyboard nav
-
-        function fmGroupOptionsFiltered() {
-            var q = (document.getElementById('fm-groups-input').value || '').trim().toLowerCase();
-            return (knownGroupsCache || []).filter(function(g) {
-                if (fmGroups.indexOf(g) !== -1) return false; // already selected
-                if (!q) return true;
-                return g.toLowerCase().indexOf(q) !== -1;
-            });
-        }
-
-        function populateFmGroupOptions() {
-            var menu = document.getElementById('fm-groups-menu');
-            menu.innerHTML = '';
-            var opts = fmGroupOptionsFiltered();
-            var q = (document.getElementById('fm-groups-input').value || '').trim();
-            fmComboActive = opts.length > 0 ? 0 : -1;
-
-            if (opts.length === 0 && !q) {
-                var empty = document.createElement('div');
-                empty.className = 'combo-item empty';
-                empty.textContent = (knownGroupsCache && knownGroupsCache.length === 0)
-                    ? 'No known groups yet — type a group name.'
-                    : 'All known groups already selected.';
-                menu.appendChild(empty);
-                return;
             }
 
-            opts.forEach(function(g, i) {
-                var item = document.createElement('div');
-                item.className = 'combo-item' + (i === fmComboActive ? ' active' : '');
-                item.setAttribute('role', 'option');
-                item.textContent = g;
-                item.addEventListener('mousedown', function(ev) {
-                    ev.preventDefault(); // keep input focused
-                    pickFmGroup(g);
+            function optionsFiltered() {
+                var q = (el('input').value || '').trim().toLowerCase();
+                return (knownGroupsCache || []).filter(function(g) {
+                    if (chosen.indexOf(g) !== -1) return false; // already selected
+                    if (!q) return true;
+                    return g.toLowerCase().indexOf(q) !== -1;
                 });
-                item.addEventListener('mouseenter', function() {
-                    fmComboActive = i;
-                    updateFmComboActive();
-                });
-                menu.appendChild(item);
-            });
+            }
 
-            if (q && opts.indexOf(q) === -1 && fmGroups.indexOf(q) === -1) {
-                // Show "+ add custom" row so user knows Enter will create a custom group
-                var custom = document.createElement('div');
-                custom.className = 'combo-item';
-                custom.innerHTML = '+ Add "<strong>' + escapeHtml(q) + '</strong>" <span class="combo-hint">(custom)</span>';
-                custom.addEventListener('mousedown', function(ev) {
+            function populate() {
+                var menu = el('menu');
+                menu.innerHTML = '';
+                var opts = optionsFiltered();
+                var q = (el('input').value || '').trim();
+                active = opts.length > 0 ? 0 : -1;
+
+                if (opts.length === 0 && !q) {
+                    var empty = document.createElement('div');
+                    empty.className = 'combo-item empty';
+                    empty.textContent = (knownGroupsCache && knownGroupsCache.length === 0)
+                        ? 'No known groups yet — type a group name.'
+                        : 'All known groups already selected.';
+                    menu.appendChild(empty);
+                    return;
+                }
+
+                opts.forEach(function(g, i) {
+                    var item = document.createElement('div');
+                    item.className = 'combo-item' + (i === active ? ' active' : '');
+                    item.setAttribute('role', 'option');
+                    item.textContent = g;
+                    item.addEventListener('mousedown', function(ev) {
+                        ev.preventDefault(); // keep input focused
+                        pick(g);
+                    });
+                    item.addEventListener('mouseenter', function() {
+                        active = i;
+                        updateActive();
+                    });
+                    menu.appendChild(item);
+                });
+
+                if (q && opts.indexOf(q) === -1 && chosen.indexOf(q) === -1) {
+                    // Show "+ add custom" row so user knows Enter will create a custom group
+                    var custom = document.createElement('div');
+                    custom.className = 'combo-item';
+                    custom.innerHTML = '+ Add "<strong>' + escapeHtml(q) + '</strong>" <span class="combo-hint">(custom)</span>';
+                    custom.addEventListener('mousedown', function(ev) {
+                        ev.preventDefault();
+                        pick(q);
+                    });
+                    menu.appendChild(custom);
+                }
+            }
+
+            function updateActive() {
+                var items = el('menu').querySelectorAll('.combo-item');
+                for (var i = 0; i < items.length; i++) {
+                    items[i].classList.toggle('active', i === active);
+                }
+            }
+
+            function open() {
+                el('combo').classList.add('open');
+                populate();
+            }
+            function close() {
+                el('combo').classList.remove('open');
+            }
+
+            function pick(g) {
+                g = (g || '').trim();
+                if (!g) return;
+                if (chosen.indexOf(g) === -1) chosen.push(g);
+                var inp = el('input');
+                inp.value = '';
+                renderChips();
+                populate();
+                inp.focus();
+            }
+
+            // Adds whatever is currently typed in the group input as one or
+            // more chips. Returns silently if the input is empty — the Save
+            // handler calls this to flush pending typing, and must not
+            // silently add the combo's highlighted suggestion (that caused a
+            // bug where editing any folder tacked on the first unselected
+            // known group).
+            function addFromInput() {
+                var inp = el('input');
+                var raw = (inp.value || '').trim();
+                if (!raw) return;
+                // Allow comma-separated bulk paste
+                raw.split(',').forEach(function(part) {
+                    var g = part.trim();
+                    if (g && chosen.indexOf(g) === -1) chosen.push(g);
+                });
+                inp.value = '';
+                renderChips();
+                populate();
+            }
+
+            // Explicit handler for when the user presses Enter with nothing
+            // typed: pick the currently highlighted combo suggestion.
+            function pickFromCombo() {
+                var opts = optionsFiltered();
+                if (active >= 0 && active < opts.length) {
+                    pick(opts[active]);
+                }
+            }
+
+            el('add').addEventListener('click', addFromInput);
+            var inp = el('input');
+            inp.addEventListener('focus', open);
+            inp.addEventListener('input', populate);
+            inp.addEventListener('keydown', function(ev) {
+                var opts = optionsFiltered();
+                if (ev.key === 'ArrowDown') {
                     ev.preventDefault();
-                    pickFmGroup(q);
-                });
-                menu.appendChild(custom);
-            }
-        }
-
-        function updateFmComboActive() {
-            var items = document.querySelectorAll('#fm-groups-menu .combo-item');
-            for (var i = 0; i < items.length; i++) {
-                items[i].classList.toggle('active', i === fmComboActive);
-            }
-        }
-
-        function openFmCombo() {
-            document.getElementById('fm-groups-combo').classList.add('open');
-            populateFmGroupOptions();
-        }
-        function closeFmCombo() {
-            document.getElementById('fm-groups-combo').classList.remove('open');
-        }
-
-        function pickFmGroup(g) {
-            g = (g || '').trim();
-            if (!g) return;
-            if (fmGroups.indexOf(g) === -1) fmGroups.push(g);
-            var inp = document.getElementById('fm-groups-input');
-            inp.value = '';
-            renderFmGroupChips();
-            populateFmGroupOptions();
-            inp.focus();
-        }
-
-        // Adds whatever is currently typed in the group input as one or
-        // more chips. Returns silently if the input is empty — the Save
-        // handler calls this to flush pending typing, and must not
-        // silently add the combo's highlighted suggestion (that caused a
-        // bug where editing any folder tacked on the first unselected
-        // known group).
-        function addFmGroupFromInput() {
-            var inp = document.getElementById('fm-groups-input');
-            var raw = (inp.value || '').trim();
-            if (!raw) return;
-            // Allow comma-separated bulk paste
-            raw.split(',').forEach(function(part) {
-                var g = part.trim();
-                if (g && fmGroups.indexOf(g) === -1) fmGroups.push(g);
+                    open();
+                    if (active < opts.length - 1) active++;
+                    updateActive();
+                } else if (ev.key === 'ArrowUp') {
+                    ev.preventDefault();
+                    if (active > 0) active--;
+                    updateActive();
+                } else if (ev.key === 'Enter') {
+                    ev.preventDefault();
+                    if (inp.value.trim()) {
+                        addFromInput();
+                    } else {
+                        pickFromCombo();
+                    }
+                } else if (ev.key === 'Escape') {
+                    close();
+                    inp.blur();
+                }
             });
-            inp.value = '';
-            renderFmGroupChips();
-            populateFmGroupOptions();
-        }
+            document.addEventListener('mousedown', function(ev) {
+                var combo = el('combo');
+                if (combo && !combo.contains(ev.target)) close();
+            });
 
-        // Explicit handler for when the user presses Enter with nothing
-        // typed: pick the currently highlighted combo suggestion.
-        function pickFmGroupFromCombo() {
-            var opts = fmGroupOptionsFiltered();
-            if (fmComboActive >= 0 && fmComboActive < opts.length) {
-                pickFmGroup(opts[fmComboActive]);
-            }
+            return {
+                // Replace the chosen groups (and clear anything typed).
+                set: function(groups) {
+                    chosen = (groups || []).slice();
+                    el('input').value = '';
+                    renderChips();
+                    populate();
+                },
+                // The chosen groups, with anything still typed added first.
+                get: function() {
+                    addFromInput();
+                    return chosen.slice();
+                },
+                refresh: populate
+            };
         }
 
         // GitHub #103: auto-open the user's only entry if it has
@@ -2616,14 +2682,14 @@
                 unavailableScopes = data.unavailable_scopes || [];
                 // Populate folder list and entry cache from batch response
                 folders = allFolders.map(function(f) {
-                    return {
+                    return Object.assign({
                         name: f.name,
                         scope: f.scope,
                         description: f.description || '',
                         display_name: f.display_name || '',
                         path: f.path || f.name,
                         has_children: !!f.has_children
-                    };
+                    }, folderRightsOf(f));
                 });
                 folderEntries = {};
                 folderEntryCounts = {};
@@ -2876,14 +2942,14 @@
             })
             .then(function(data) {
                 subfolderCache[key] = (data || []).map(function(sf) {
-                    return {
+                    return Object.assign({
                         name: sf.name,
                         scope: sf.scope,
                         description: sf.description || '',
                         display_name: sf.display_name || '',
                         path: sf.path || (path + '/' + sf.name),
                         has_children: !!sf.has_children
-                    };
+                    }, folderRightsOf(sf));
                 });
                 if (cb) cb();
             })
@@ -2892,6 +2958,17 @@
                 showError('Failed to load subfolders: ' + err.message);
                 if (cb) cb();
             });
+        }
+
+        // What the caller may do to a folder, from its listing (see
+        // applyFolderRights). Kept on the folder objects built from it.
+        function folderRightsOf(f) {
+            return {
+                can_edit: !!f.can_edit,
+                can_manage_access: !!f.can_manage_access,
+                can_delete: !!f.can_delete,
+                can_move: !!f.can_move
+            };
         }
 
         function findFolder(scope, path) {
@@ -3107,13 +3184,13 @@
             })
             .then(function(list) {
                 folders = (list || []).map(function(f) {
-                    return {
+                    return Object.assign({
                         name: f.name,
                         scope: f.scope,
                         description: f.description || '',
                         path: f.path || f.name,
                         has_children: !!f.has_children
-                    };
+                    }, folderRightsOf(f));
                 });
                 var parentOf = function(key) { var i = key.lastIndexOf('/'); return i < 0 ? null : key.slice(0, i); };
                 Object.keys(subfolderCache).forEach(function(k) {
@@ -4344,17 +4421,15 @@
             document.getElementById('fm-scope').value = 'shared';
             document.getElementById('fm-scope').disabled = false;
             document.getElementById('fm-error').textContent = '';
-            document.getElementById('fm-groups-input').value = '';
             document.getElementById('fm-inherit').checked = false;
             document.getElementById('fm-users').value = '';
             fmUsersLoaded = true;
-            fmGroups = [];
-            renderFmGroupChips();
+            fmAllowedGroups.set([]);
             renderFmDefaults({});
-            document.getElementById('fm-admin-groups').value = '';
+            fmAdminGroups.set([]);
             document.getElementById('fm-admin-users').value = '';
             setFolderAccessEditable(can('folders.manage_access'));
-            loadKnownGroups(populateFmGroupOptions);
+            loadKnownGroups(refreshFmGroupOptions);
             document.getElementById('folder-modal').classList.add('active');
         }
 
@@ -4370,16 +4445,14 @@
             document.getElementById('fm-scope').value = subfolderParent.scope;
             document.getElementById('fm-scope').disabled = true;
             document.getElementById('fm-error').textContent = '';
-            document.getElementById('fm-groups-input').value = '';
             document.getElementById('fm-inherit').checked = true;
             document.getElementById('fm-users').value = '';
             fmUsersLoaded = true;
-            fmGroups = [];
-            renderFmGroupChips();
-            document.getElementById('fm-admin-groups').value = '';
+            fmAllowedGroups.set([]);
+            fmAdminGroups.set([]);
             document.getElementById('fm-admin-users').value = '';
             setFolderAccessEditable(canManageAccess);
-            loadKnownGroups(populateFmGroupOptions);
+            loadKnownGroups(refreshFmGroupOptions);
             document.getElementById('folder-modal').classList.add('active');
         }
 
@@ -4401,16 +4474,14 @@
             document.getElementById('fm-error').textContent = '';
 
             // Reset chip state and kick off known-groups load, then fetch current config.
-            document.getElementById('fm-groups-input').value = '';
             document.getElementById('fm-users').value = '';
             fmUsersLoaded = false;
             fmAdminsLoaded = false;
-            fmGroups = [];
-            renderFmGroupChips();
-            document.getElementById('fm-admin-groups').value = '';
+            fmAllowedGroups.set([]);
+            fmAdminGroups.set([]);
             document.getElementById('fm-admin-users').value = '';
             setFolderAccessEditable(canManageAccess);
-            loadKnownGroups(populateFmGroupOptions);
+            loadKnownGroups(refreshFmGroupOptions);
             fetch('/api/addressbook/folders/' + encodeURIComponent(selectedFolder.scope) + '/' + encodeURIComponent(selPath) + '/config', {
                 headers: apiHeaders(),
                 credentials: 'same-origin'
@@ -4419,9 +4490,7 @@
                 return null;
             }).then(function(data) {
                 if (data && Array.isArray(data.allowed_groups)) {
-                    fmGroups = data.allowed_groups.slice();
-                    renderFmGroupChips();
-                    populateFmGroupOptions();
+                    fmAllowedGroups.set(data.allowed_groups);
                 }
                 document.getElementById('fm-inherit').checked = !!(data && data.inherit_from_parent);
                 if (data && Array.isArray(data.allowed_users)) {
@@ -4429,7 +4498,7 @@
                     fmUsersLoaded = true;
                 }
                 if (data && Array.isArray(data.admin_groups) && Array.isArray(data.admin_users)) {
-                    document.getElementById('fm-admin-groups').value = data.admin_groups.join('\n');
+                    fmAdminGroups.set(data.admin_groups);
                     document.getElementById('fm-admin-users').value = data.admin_users.join('\n');
                     fmAdminsLoaded = true;
                 }
@@ -4449,39 +4518,14 @@
             document.getElementById('folder-modal').classList.remove('active');
         });
 
-        document.getElementById('fm-groups-add').addEventListener('click', addFmGroupFromInput);
-        (function wireFmCombo() {
-            var inp = document.getElementById('fm-groups-input');
-            inp.addEventListener('focus', openFmCombo);
-            inp.addEventListener('input', populateFmGroupOptions);
-            inp.addEventListener('keydown', function(ev) {
-                var opts = fmGroupOptionsFiltered();
-                if (ev.key === 'ArrowDown') {
-                    ev.preventDefault();
-                    openFmCombo();
-                    if (fmComboActive < opts.length - 1) fmComboActive++;
-                    updateFmComboActive();
-                } else if (ev.key === 'ArrowUp') {
-                    ev.preventDefault();
-                    if (fmComboActive > 0) fmComboActive--;
-                    updateFmComboActive();
-                } else if (ev.key === 'Enter') {
-                    ev.preventDefault();
-                    if (inp.value.trim()) {
-                        addFmGroupFromInput();
-                    } else {
-                        pickFmGroupFromCombo();
-                    }
-                } else if (ev.key === 'Escape') {
-                    closeFmCombo();
-                    inp.blur();
-                }
-            });
-            document.addEventListener('mousedown', function(ev) {
-                var combo = document.getElementById('fm-groups-combo');
-                if (combo && !combo.contains(ev.target)) closeFmCombo();
-            });
-        })();
+        // The folder modal's group pickers. knownGroupsCache is filled by
+        // loadKnownGroups, after which each picker's menu is refreshed.
+        var fmAllowedGroups = groupPicker('fm-groups');
+        var fmAdminGroups = groupPicker('fm-admin-groups');
+        function refreshFmGroupOptions() {
+            fmAllowedGroups.refresh();
+            fmAdminGroups.refresh();
+        }
 
         // ── Folder default credentials (admin) ──
         var FM_DEFAULT_TYPES = ['ssh', 'rdp', 'vnc', 'web'];
@@ -4552,9 +4596,8 @@
             var name = document.getElementById('fm-name').value.trim();
             var desc = document.getElementById('fm-desc').value.trim();
             var displayName = document.getElementById('fm-display').value.trim();
-            // Include anything still typed in the group input but not chipped yet
-            addFmGroupFromInput();
-            var groups = fmGroups.slice();
+            // Includes anything still typed in a group input but not chipped yet.
+            var groups = fmAllowedGroups.get();
             var users = document.getElementById('fm-users').value.split(/[\s,;]+/).filter(function(u) { return u; });
             var lines = function(id) {
                 return document.getElementById(id).value.split(/[\s,;]+/).filter(function(v) { return v; });
@@ -4562,7 +4605,7 @@
             // Folder admins are only sent by those who may set them, and on
             // an edit only once loaded: omitted keeps the stored lists.
             var admins = (can('folders.manage_access') && (!folderEditMode || fmAdminsLoaded))
-                ? { admin_groups: lines('fm-admin-groups'), admin_users: lines('fm-admin-users') }
+                ? { admin_groups: fmAdminGroups.get(), admin_users: lines('fm-admin-users') }
                 : {};
             var scope = document.getElementById('fm-scope').value;
             var errEl = document.getElementById('fm-error');
