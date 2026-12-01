@@ -875,7 +875,12 @@ html[data-perms]:not([data-role-level="4"]):not([data-perms~="admin.users"]) [da
 html[data-perms]:not([data-role-level="4"]):not([data-perms~="admin.roles"]) [data-perm="admin.roles"],
 html[data-perms]:not([data-role-level="4"]):not([data-perms~="admin.audit"]) [data-perm="admin.audit"],
 html[data-perms]:not([data-role-level="4"]):not([data-perms~="admin.system"]) [data-perm="admin.system"],
-html[data-perms]:not([data-role-level="4"]):not([data-perms~="docs.view"]) [data-perm="docs.view"] { display: none !important; }
+html[data-perms]:not([data-role-level="4"]):not([data-perms~="docs.view"]) [data-perm="docs.view"],
+html[data-perms]:not([data-role-level="4"]):not([data-perms~="folders.admin"]) [data-perm="folders.admin"],
+/* Shown for either permission: the site-wide one, or folders.admin, which
+   sees the same pages limited to the folders it administers. */
+html[data-perms]:not([data-role-level="4"]):not([data-perms~="recordings.view"]):not([data-perms~="folders.admin"]) [data-perm="recordings.view|folders.admin"],
+html[data-perms]:not([data-role-level="4"]):not([data-perms~="connections.adhoc"]):not([data-perms~="folders.admin"]) [data-perm="connections.adhoc|folders.admin"] { display: none !important; }
 html:not([data-role-level="4"]) .admin-only { display: none !important; }
 
 /* ── Entry names ──

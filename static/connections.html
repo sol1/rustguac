@@ -759,8 +759,8 @@
     </div>
     <nav>
         <a href="/connections.html" class="active">Connections</a>
-        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc">Sessions</a>
-        <a href="/recordings.html" data-perm="recordings.view">Recordings</a>
+        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc|folders.admin">Sessions</a>
+        <a href="/recordings.html" data-perm="recordings.view|folders.admin">Recordings</a>
         <a href="/reports.html" id="reports-link" data-perm="reports.view">Reports</a>
         <a href="/docs.html">Docs</a>
         <a href="/tokens.html" id="tokens-link" data-perm="tokens.self">Tokens</a>
@@ -858,11 +858,11 @@
                     <div class="entries-toolbar">
                         <div id="entries-filters" class="list-tools"></div>
                         <div class="folder-actions-btns">
-                            <button class="btn-add" data-perm="connections.edit" id="btn-new-entry" style="display:none">+ add entry</button>
-                            <button class="btn-add" data-perm="connections.edit" id="btn-new-subfolder" style="display:none" title="Create subfolder under this folder">+ subfolder</button>
-                            <button class="btn-small" data-perm="connections.edit" id="btn-edit-folder" style="display:none" title="Edit folder settings">edit folder</button>
+                            <button class="btn-add" data-perm="connections.edit|folders.admin" id="btn-new-entry" style="display:none">+ add entry</button>
+                            <button class="btn-add" data-perm="connections.edit|folders.admin" id="btn-new-subfolder" style="display:none" title="Create subfolder under this folder">+ subfolder</button>
+                            <button class="btn-small" data-perm="connections.edit|folders.admin" id="btn-edit-folder" style="display:none" title="Edit folder settings">edit folder</button>
                             <button class="btn-small" id="btn-move-folder" style="display:none" title="Move or rename this folder, with everything in it">move folder</button>
-                            <button class="btn-small" data-perm="connections.edit" id="btn-delete-folder" style="display:none" title="Delete folder and all entries">delete folder</button>
+                            <button class="btn-small" data-perm="connections.edit|folders.admin" id="btn-delete-folder" style="display:none" title="Delete folder and all entries">delete folder</button>
                         </div>
                     </div>
                 </div>
@@ -896,7 +896,7 @@
                 <input type="text" id="fm-desc" placeholder="e.g. Infrastructure servers">
             </label>
             <div id="fm-access-note" class="field-hint" style="display:none">Who can open this folder is set by an administrator (it needs the <code>folders.manage_access</code> permission). A new folder you create is visible to administrators and connection editors; a new subfolder inherits its parent's access.</div>
-            <div id="fm-access" data-perm="folders.manage_access">
+            <div id="fm-access">
             <label>Allowed groups</label>
             <div class="chip-picker" id="fm-groups-picker">
                 <div class="chip-list" id="fm-groups-chips"></div>
@@ -917,6 +917,13 @@
                 Inherit permissions from parent folder
             </label>
             <div class="field-hint">When ticked, if this folder's own groups list doesn't grant a user access, the check walks up to the parent (and further ancestors if they also inherit). Uncheck to enforce this folder's groups list on its own. Top-level folders have no parent so this has no effect.</div>
+            </div>
+            <div id="fm-admins" style="display:none">
+            <label for="fm-admin-groups">Folder admin groups</label>
+            <textarea id="fm-admin-groups" rows="2" placeholder="dept-it-admins" spellcheck="false" autocomplete="off"></textarea>
+            <label for="fm-admin-users">Folder admin users</label>
+            <textarea id="fm-admin-users" rows="2" placeholder="jsmith@example.com" spellcheck="false" autocomplete="off"></textarea>
+            <div class="field-hint">Folder admins manage this folder and everything under it (entries, subfolders, default credentials, who can open them), and see the sessions and recordings made from it. They need a role with <code>folders.admin</code> as well. One OIDC group or login email per line.</div>
             </div>
             <details class="fm-defaults" id="fm-defaults">
                 <summary>Default credentials</summary>
@@ -1788,7 +1795,12 @@
         var myPerms = [];
         function can(p) { return myPerms.indexOf(p) >= 0; }
         // Holds connections.edit: create, edit, move and delete entries and folders.
+        var siteEdit = false;
+        // May edit the selected folder: connections.edit, or folder admin of
+        // it (see applyFolderRights).
         var canEdit = false;
+        // May change who can open the selected folder and its entries.
+        var canManageAccess = false;
         var currentUserRole = 'viewer';
         var selectedFolder = null; // { name, scope, description, path, has_children }
         var folders = []; // top-level folders from batch load
@@ -2124,7 +2136,7 @@
         function populatePreConnectDropdown(selected) {
             preConnectWanted = selected || '';
             fillPreConnectDropdown();
-            if (preConnectScriptsCache !== null || preConnectFetching || !canEdit) return;
+            if (preConnectScriptsCache !== null || preConnectFetching || !siteEdit) return;
             preConnectFetching = true;
             fetch('/api/pre-connect-scripts', { headers: apiHeaders(), credentials: 'same-origin' })
                 .then(function(r) { return r.ok ? r.json() : { scripts: [] }; })
@@ -2173,7 +2185,9 @@
             .then(function(data) {
                 if (!data) return;
                 myPerms = data.permissions || [];
-                canEdit = can('connections.edit');
+                siteEdit = can('connections.edit');
+                canEdit = siteEdit;
+                canManageAccess = can('folders.manage_access');
                 currentUserRole = data.role || 'viewer';
                 var level = roleLevel[data.role] || 0;
                 // Reconcile the server-written nav gate (see rustguac.css): the page
@@ -2186,12 +2200,9 @@
                     var els = document.querySelectorAll('[data-perm="connections.edit"]');
                     for (var i = 0; i < els.length; i++) els[i].style.display = '';
                 }
-                // Changing who can open a folder needs folders.manage_access;
-                // without it the folder form says so in place of those fields.
-                document.getElementById('fm-access-note').style.display = can('folders.manage_access') ? 'none' : '';
-                // Moving a folder can change who inherits it, so it needs both.
-                document.getElementById('btn-move-folder').style.display =
-                    (canEdit && can('folders.manage_access')) ? '' : 'none';
+                // Who administers a folder is only set with folders.manage_access.
+                document.getElementById('fm-admins').style.display = can('folders.manage_access') ? '' : 'none';
+                applyFolderRights(null);
                 // Ad-hoc connections need no Vault, so this is settled before
                 // the no-Vault return below. The button itself is search.js's.
                 canAdhoc = can('connections.adhoc');
@@ -2625,7 +2636,7 @@
                     folderEntries[key] = f.entries || [];
                     folderEntryCounts[key] = (f.entries || []).length;
                 });
-                if (folders.length === 0 && unavailableScopes.length === 0 && canEdit) {
+                if (folders.length === 0 && unavailableScopes.length === 0 && siteEdit) {
                     document.getElementById('empty-state').style.display = '';
                     document.getElementById('main-content').style.display = 'none';
                 } else if (folders.length === 0) {
@@ -3113,7 +3124,7 @@
                 });
                 var emptyEl = document.getElementById('empty-state');
                 var mainEl = document.getElementById('main-content');
-                if (folders.length === 0 && unavailableScopes.length === 0 && canEdit) {
+                if (folders.length === 0 && unavailableScopes.length === 0 && siteEdit) {
                     emptyEl.style.display = '';
                     mainEl.style.display = 'none';
                 } else {
@@ -3271,10 +3282,36 @@
             loadNext();
         };
 
+        // The controls for one folder follow what the caller may do there:
+        // site-wide permissions, or folder admin of it (the folder listings
+        // carry can_edit, can_manage_access, can_delete and can_move). The
+        // server checks every change again.
+        function applyFolderRights(f) {
+            var siteAccess = can('folders.manage_access');
+            canEdit = siteEdit || !!(f && f.can_edit);
+            canManageAccess = siteAccess || !!(f && f.can_manage_access);
+            var show = function(id, on) { document.getElementById(id).style.display = on ? '' : 'none'; };
+            show('btn-new-entry', canEdit);
+            show('btn-new-subfolder', canEdit);
+            show('btn-edit-folder', canEdit);
+            show('btn-delete-folder', siteEdit || !!(f && f.can_delete));
+            // Moving a folder can change who inherits it.
+            show('btn-move-folder', (siteEdit && siteAccess) || !!(f && f.can_move));
+        }
+
+        // Changing who can open a folder needs folders.manage_access, or
+        // folder admin of it; without it the folder form says so in place of
+        // those fields.
+        function setFolderAccessEditable(on) {
+            document.getElementById('fm-access').style.display = on ? '' : 'none';
+            document.getElementById('fm-access-note').style.display = on ? 'none' : '';
+        }
+
         function loadEntries(scope, folderPath, forceRefresh) {
             var header = document.getElementById('entries-header');
             header.style.display = '';
             var f = findFolder(scope, folderPath);
+            applyFolderRights(f);
             var dn = f && f.display_name ? f.display_name : '';
             document.getElementById('entries-title').textContent = dn || folderPath;
             document.getElementById('entries-key').textContent = dn ? folderPath : '';
@@ -4293,6 +4330,7 @@
 
         var folderEditMode = null; // null = create, {scope, name, path} = edit
         var fmUsersLoaded = false; // edit mode: has the folder's allowed_users arrived yet?
+        var fmAdminsLoaded = false; // edit mode: have its admin_groups / admin_users?
         var subfolderParent = null; // null, or { scope, path } when creating a subfolder
 
         function openNewFolder() {
@@ -4313,6 +4351,9 @@
             fmGroups = [];
             renderFmGroupChips();
             renderFmDefaults({});
+            document.getElementById('fm-admin-groups').value = '';
+            document.getElementById('fm-admin-users').value = '';
+            setFolderAccessEditable(can('folders.manage_access'));
             loadKnownGroups(populateFmGroupOptions);
             document.getElementById('folder-modal').classList.add('active');
         }
@@ -4335,6 +4376,9 @@
             fmUsersLoaded = true;
             fmGroups = [];
             renderFmGroupChips();
+            document.getElementById('fm-admin-groups').value = '';
+            document.getElementById('fm-admin-users').value = '';
+            setFolderAccessEditable(canManageAccess);
             loadKnownGroups(populateFmGroupOptions);
             document.getElementById('folder-modal').classList.add('active');
         }
@@ -4360,8 +4404,12 @@
             document.getElementById('fm-groups-input').value = '';
             document.getElementById('fm-users').value = '';
             fmUsersLoaded = false;
+            fmAdminsLoaded = false;
             fmGroups = [];
             renderFmGroupChips();
+            document.getElementById('fm-admin-groups').value = '';
+            document.getElementById('fm-admin-users').value = '';
+            setFolderAccessEditable(canManageAccess);
             loadKnownGroups(populateFmGroupOptions);
             fetch('/api/addressbook/folders/' + encodeURIComponent(selectedFolder.scope) + '/' + encodeURIComponent(selPath) + '/config', {
                 headers: apiHeaders(),
@@ -4379,6 +4427,11 @@
                 if (data && Array.isArray(data.allowed_users)) {
                     document.getElementById('fm-users').value = data.allowed_users.join('\n');
                     fmUsersLoaded = true;
+                }
+                if (data && Array.isArray(data.admin_groups) && Array.isArray(data.admin_users)) {
+                    document.getElementById('fm-admin-groups').value = data.admin_groups.join('\n');
+                    document.getElementById('fm-admin-users').value = data.admin_users.join('\n');
+                    fmAdminsLoaded = true;
                 }
             }).catch(function() {});
             renderFmDefaults({});
@@ -4503,6 +4556,14 @@
             addFmGroupFromInput();
             var groups = fmGroups.slice();
             var users = document.getElementById('fm-users').value.split(/[\s,;]+/).filter(function(u) { return u; });
+            var lines = function(id) {
+                return document.getElementById(id).value.split(/[\s,;]+/).filter(function(v) { return v; });
+            };
+            // Folder admins are only sent by those who may set them, and on
+            // an edit only once loaded: omitted keeps the stored lists.
+            var admins = (can('folders.manage_access') && (!folderEditMode || fmAdminsLoaded))
+                ? { admin_groups: lines('fm-admin-groups'), admin_users: lines('fm-admin-users') }
+                : {};
             var scope = document.getElementById('fm-scope').value;
             var errEl = document.getElementById('fm-error');
 
@@ -4525,7 +4586,8 @@
                         { allowed_groups: groups, description: desc, display_name: displayName, inherit_from_parent: document.getElementById('fm-inherit').checked },
                         // Only send the list once it has loaded: an omitted
                         // field keeps the stored list, an empty one clears it.
-                        fmUsersLoaded ? { allowed_users: users } : {}
+                        fmUsersLoaded ? { allowed_users: users } : {},
+                        admins
                     ))
                 })
                 .then(function(res) {
@@ -4547,7 +4609,7 @@
                     method: 'POST',
                     headers: apiHeaders({ 'Content-Type': 'application/json' }),
                     credentials: 'same-origin',
-                    body: JSON.stringify({ name: fullPath, allowed_groups: groups, allowed_users: users, description: desc, display_name: displayName, scope: postScope, inherit_from_parent: document.getElementById('fm-inherit').checked })
+                    body: JSON.stringify(Object.assign({ name: fullPath, allowed_groups: groups, allowed_users: users, description: desc, display_name: displayName, scope: postScope, inherit_from_parent: document.getElementById('fm-inherit').checked }, admins))
                 })
                 .then(function(res) {
                     if (!res.ok) return res.text().then(function(t) { throw new Error(t); });
@@ -5425,7 +5487,7 @@
             // Changing who can use an entry needs folders.manage_access, as
             // for a folder: without it the rules are shown, not editable, and
             // left out of the saved body so the server keeps them.
-            var mayRule = can('folders.manage_access');
+            var mayRule = canManageAccess;
             ['em-host-groups', 'em-host-users', 'em-proto-own-rule', 'em-proto-groups', 'em-proto-users'].forEach(function(id) {
                 document.getElementById(id).disabled = !mayRule;
             });
@@ -5556,7 +5618,7 @@
             // Access rules: sent in full, so a cleared list goes as [] and
             // clears the stored one (a list left out keeps it). Without
             // folders.manage_access they are left out altogether.
-            var mayRule = can('folders.manage_access');
+            var mayRule = canManageAccess;
             if (mayRule) {
                 body.allowed_groups = splitList(document.getElementById('em-host-groups').value);
                 body.allowed_users = splitList(document.getElementById('em-host-users').value);
@@ -6546,7 +6608,7 @@
             document.getElementById('em-error').textContent = '';
 
             // Editors can keep what they filled in as a saved entry.
-            var targets = canEdit && vaultReady ? adhocSaveAsTargets() : [];
+            var targets = siteEdit && vaultReady ? adhocSaveAsTargets() : [];
             var sel = document.getElementById('em-saveas-folder');
             sel.innerHTML = '';
             targets.forEach(function(f) {

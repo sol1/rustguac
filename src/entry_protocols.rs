@@ -681,7 +681,11 @@ mod tests {
     }
 
     fn who<'a>(email: Option<&'a str>, groups: &'a [String]) -> FolderSubject<'a> {
-        FolderSubject { email, groups }
+        FolderSubject {
+            email,
+            groups,
+            folder_admin: false,
+        }
     }
 
     /// An entry in the old single-protocol form with every kind of field.

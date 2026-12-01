@@ -386,6 +386,26 @@ pub fn apply_adhoc_policy(req: &mut CreateSessionRequest, is_admin: bool, config
     }
 }
 
+/// The policy for a saved entry in a folder that has folder admins (#231):
+/// they can edit it, so it is trusted no more than they are, whoever
+/// connects. It is the ad-hoc policy for a non-admin (`apply_adhoc_policy`)
+/// except that the entry stays named on the session, so its sessions and
+/// recordings stay with its folder: every target is fenced, the other
+/// entry-only fields are dropped (Kerberos cache, fixed VDI account,
+/// sharing, Wake-on-LAN, recording rotation, typescripts), recording cannot
+/// be turned off, and drive and VDI limits hold.
+pub fn apply_delegated_entry_policy(req: &mut CreateSessionRequest, config: &Config) {
+    let entry = req.address_book_entry.take();
+    let folder = req.address_book_folder.take();
+    let protocol = req.address_book_protocol.take();
+    let display = req.entry_display_name.take();
+    apply_adhoc_policy(req, false, config);
+    req.address_book_entry = entry;
+    req.address_book_folder = folder;
+    req.address_book_protocol = protocol;
+    req.entry_display_name = display;
+}
+
 /// Session status in the lifecycle.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -3375,6 +3395,30 @@ mod tests {
             vdi_username(req.container_username.as_deref(), "Mallory.X@example.com"),
             "mallory_x"
         );
+    }
+
+    #[test]
+    fn delegated_entries_are_fenced_but_keep_their_folder() {
+        let config = policy_config(VDI_LIMITS);
+        let mut req = hostile_request();
+        req.address_book_entry = Some("shared/dept/srv".into());
+        req.address_book_folder = Some("dept".into());
+        req.address_book_protocol = Some("rdp".into());
+        req.entry_display_name = Some("Server".into());
+        apply_delegated_entry_policy(&mut req, &config);
+        // Fenced and stripped like an ad-hoc request from a non-admin...
+        assert!(req.fence_all_targets);
+        assert_eq!(req.container_username, None);
+        assert_eq!(req.container_password, None);
+        assert_eq!(req.kerberos_cache, None);
+        assert_eq!(req.allow_sharing, None);
+        assert_eq!(req.max_recordings, None);
+        assert_eq!(req.record_typescript, None);
+        // ...but still named after its entry and folder.
+        assert_eq!(req.address_book_entry.as_deref(), Some("shared/dept/srv"));
+        assert_eq!(req.address_book_folder.as_deref(), Some("dept"));
+        assert_eq!(req.address_book_protocol.as_deref(), Some("rdp"));
+        assert_eq!(req.entry_display_name.as_deref(), Some("Server"));
     }
 
     #[test]

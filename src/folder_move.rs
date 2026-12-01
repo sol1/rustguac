@@ -612,6 +612,7 @@ mod tests {
                     description: String::new(),
                     display_name: String::new(),
                     inherit_from_parent: inherit,
+                    ..Default::default()
                 },
             );
         }

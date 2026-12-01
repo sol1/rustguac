@@ -23,6 +23,7 @@ The permissions and what they allow:
 | `tokens.self` | Create and revoke your own API tokens |
 | `connections.edit` | Create, edit, move, copy and delete entries and folders, and folder default credentials. Sees and connects to every folder |
 | `folders.manage_access` | Change who can open a folder (anyone with this can give themselves any folder) |
+| `folders.admin` | Folder admin of the folders whose `admin_groups` / `admin_users` name you: manage them and see their sessions and recordings (see [Folder admins](#folder-admins)) |
 | `connections.unrestricted` | Ad-hoc and link sessions skip the [ad-hoc policy](api.md#post-apisessions) |
 | `sessions.view_all` | See, thumbnail and end anyone's session |
 | `sessions.shadow` | Shadow someone else's session |
@@ -185,7 +186,7 @@ Their role, group mappings, tokens and credentials are kept. This is CLI-only on
 | `POST /api/sessions` | poweruser | Create ad-hoc sessions. Non-admins get the [ad-hoc policy](security.md#ad-hoc-sessions-from-non-admins) |
 | `GET /api/sessions` | operator | List all sessions |
 | `GET /api/sessions/:id` | operator | View session details |
-| `DELETE /api/sessions/:id` | operator | Non-admins can only delete their own sessions |
+| `DELETE /api/sessions/:id` | operator | Non-admins can only delete their own sessions, and [folder admins](#folder-admins) those made from their folders |
 
 ### Connections
 
@@ -195,9 +196,9 @@ Their role, group mappings, tokens and credentials are kept. This is CLI-only on
 | `GET /api/addressbook/folders/:scope/:folder/entries` | operator | Requires folder group access |
 | `POST .../entries/:entry/connect` | operator | Creates session from connections entry |
 | `POST /api/addressbook/adhoc/connect` | poweruser | Ad-hoc connection described as an entry (Connect to a host); the caller's own credential variables only, no folder defaults. Works without Vault |
-| `POST /api/addressbook/folders` | admin | Create folders |
-| `PUT /api/addressbook/folders/:scope/:folder` | admin | Update folder config |
-| `DELETE /api/addressbook/folders/:scope/:folder` | admin | Delete folders |
+| `POST /api/addressbook/folders` | admin | Create folders. A [folder admin](#folder-admins) of the parent may create subfolders |
+| `PUT /api/addressbook/folders/:scope/:folder` | admin | Update folder config. Folder admins of it too, except `admin_groups` / `admin_users` |
+| `DELETE /api/addressbook/folders/:scope/:folder` | admin | Delete folders. Folder admins of a folder above it too |
 | `POST /api/addressbook/folders/:scope/:folder/move` | admin | Move or rename a folder with everything under it. Needs `folders.manage_access` too |
 | `POST .../entries` | admin | Create entries. Setting `allowed_groups` / `allowed_users` needs `folders.manage_access` |
 | `PUT .../entries/:entry` | admin | Update entries. Changing `allowed_groups` / `allowed_users` needs `folders.manage_access` |
@@ -207,7 +208,7 @@ Their role, group mappings, tokens and credentials are kept. This is CLI-only on
 
 | Endpoint | Required role | Notes |
 |----------|--------------|-------|
-| `GET /api/recordings` | operator | List recordings |
+| `GET /api/recordings` | operator | List recordings. [Folder admins](#folder-admins) without `recordings.view` see those made from their folders |
 | `GET /api/recordings/:name` | operator | Download/play recording |
 | `DELETE /api/recordings/:name` | admin | Delete recording |
 
@@ -299,6 +300,32 @@ A folder per user, for example a personal VM:
 { "allowed_groups": [], "allowed_users": ["jsmith@example.com"] }
 ```
 Only jsmith (and admins) can see it. Create it with `POST /api/addressbook/folders`, add the VM as an entry, and jsmith finds it in Connections on their first login.
+
+## Folder admins
+
+`connections.edit` is site-wide. To hand a department its own folder without giving it everyone else's, make its admins **folder admins** of that folder. Two things are needed, so neither alone grants anything:
+
+1. A role holding `folders.admin`, usually with `connections.connect`, `credentials.self` and `docs.view`, mapped to the department admins' group:
+   ```
+   rustguac add-role --name dept_admin --display-name "Department admin" \
+     --perm connections.connect --perm credentials.self --perm docs.view --perm folders.admin
+   rustguac map-group --group it-dept-admins --role dept_admin
+   ```
+2. The folder's `.config` naming them in `admin_groups` (OIDC groups) or `admin_users` (login emails), set in the folder form or with `PUT .../folders/:scope/:folder`. Only `folders.manage_access` can change these lists.
+
+A folder admin of a folder, over it and every folder below it (whatever a subfolder's `inherit_from_parent` says):
+
+- sees and connects to it, and bypasses its entry and protocol rules, as `connections.edit` does;
+- creates, edits, copies, moves and deletes its entries, creates subfolders, and sets its default credentials;
+- changes who can open it and its entries (`allowed_groups`, `allowed_users`, `inherit_from_parent`, entry rules);
+- deletes, moves and renames folders below the one their grant is on, but not that folder itself, and moves only between folders they administer;
+- on the Sessions page, sees and ends the sessions made from it; on the Recordings page, lists and plays the recordings made from it. Other people's sessions and recordings elsewhere stay hidden (a recording outside their folders answers `404`), and typescripts, which name no folder, are not listed.
+
+Because folder admins can edit every entry in their folders, those entries are trusted no more than they are: whoever connects to one gets the [ad-hoc policy](security.md#entries-in-folders-with-folder-admins) for a non-admin. Jump hosts, gateways and Proxmox endpoints must be inside the network allowlists, and Kerberos caches, fixed VDI accounts, sharing, Wake-on-LAN, recording rotation, typescripts and pre-connect scripts do not apply in those folders.
+
+A folder admin cannot create top-level folders, use `?move=true` on an entry, set folder admins, shadow sessions, or see Reports. Moving or copying an entry, or a bulk action, needs folder admin of the source and the target, so credentials never leave a folder they cannot reach.
+
+Folder listings (`GET /api/addressbook`, `.../folders`, `.../subfolders`) carry `can_edit`, `can_manage_access`, `can_delete` and `can_move` per folder, for the Connections page to show the right controls; the server checks every change again.
 
 ## Entry and protocol access
 

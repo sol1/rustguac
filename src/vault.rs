@@ -56,7 +56,7 @@ impl From<reqwest::Error> for VaultError {
 // ── Data types ──
 
 /// Folder access configuration stored at `<folder>/.config` in Vault.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct FolderConfig {
     pub allowed_groups: Vec<String>,
     /// Users granted access by login email, in addition to `allowed_groups`.
@@ -79,6 +79,17 @@ pub struct FolderConfig {
     /// per-folder-only semantics until an admin opts in.
     #[serde(default)]
     pub inherit_from_parent: bool,
+    /// Folder admins by OIDC group: they manage this folder and everything
+    /// under it (entries, subfolders, default credentials, who can open
+    /// them) and see the sessions and recordings made from it, without
+    /// `connections.edit`. Always reaches down the whole subtree, whatever
+    /// a subfolder's `inherit_from_parent` says. Only `folders.manage_access`
+    /// changes it. Omitted when empty, so existing configs are unchanged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admin_groups: Vec<String>,
+    /// Folder admins by login email, matched like `allowed_users`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admin_users: Vec<String>,
 }
 
 /// Who is asking for access to a folder: their login email (absent for API
@@ -87,6 +98,9 @@ pub struct FolderConfig {
 pub struct FolderSubject<'a> {
     pub email: Option<&'a str>,
     pub groups: &'a [String],
+    /// Whether they hold `folders.admin`. Without it a folder's
+    /// `admin_groups` / `admin_users` grant them nothing, not even access.
+    pub folder_admin: bool,
 }
 
 /// Credentials a folder lends to entries that have none of their own, keyed
@@ -304,20 +318,32 @@ impl FolderConfig {
     /// Whether this folder's own settings let `who` in: a shared group, or
     /// their email in `allowed_users`. Inheritance is the caller's concern.
     pub fn grants(&self, who: FolderSubject<'_>) -> bool {
-        if self
-            .allowed_groups
-            .iter()
-            .any(|g| who.groups.iter().any(|ug| ug == g))
-        {
-            return true;
+        subject_matches(&self.allowed_groups, &self.allowed_users, who)
+    }
+
+    /// Whether this folder's own settings make `who` a folder admin. The
+    /// walk up to ancestors is the caller's concern.
+    pub fn grants_admin(&self, who: FolderSubject<'_>) -> bool {
+        who.folder_admin && subject_matches(&self.admin_groups, &self.admin_users, who)
+    }
+
+    /// Whether this folder names any folder admins.
+    pub fn has_admins(&self) -> bool {
+        !self.admin_groups.is_empty() || !self.admin_users.is_empty()
+    }
+}
+
+/// Whether `who` holds one of `groups` or has a login email in `users`
+/// (compared without regard to case).
+fn subject_matches(groups: &[String], users: &[String], who: FolderSubject<'_>) -> bool {
+    if groups.iter().any(|g| who.groups.iter().any(|ug| ug == g)) {
+        return true;
+    }
+    match who.email.map(str::trim) {
+        Some(email) if !email.is_empty() => {
+            users.iter().any(|u| u.trim().eq_ignore_ascii_case(email))
         }
-        match who.email.map(str::trim) {
-            Some(email) if !email.is_empty() => self
-                .allowed_users
-                .iter()
-                .any(|u| u.trim().eq_ignore_ascii_case(email)),
-            _ => false,
-        }
+        _ => false,
     }
 }
 
@@ -1571,16 +1597,12 @@ impl VaultClient {
         }
     }
 
-    /// Resolve whether `who` may access `folder` under `scope`.
-    ///
-    /// Checks the folder's own `allowed_groups` and `allowed_users` first
-    /// (see `FolderConfig::grants`). If neither matches and the
-    /// folder's `inherit_from_parent` is true, walks up the slash-separated
-    /// path and evaluates each ancestor's config the same way. Returns `false`
-    /// once a folder denies and doesn't inherit, or once the walk reaches the
-    /// top-level folder with no match. Missing (`NotFound`) folder configs
-    /// are treated as deny; other Vault errors propagate so callers can log.
-    pub async fn resolve_folder_access(
+    /// Resolve whether `who` is a folder admin of `folder`: it or any
+    /// ancestor lists them in `admin_groups` / `admin_users`. Unlike access,
+    /// the walk always goes to the top: `inherit_from_parent` does not cut a
+    /// subfolder out of its admins' reach. A level with no `.config` is
+    /// skipped; other Vault errors propagate.
+    pub async fn resolve_folder_admin(
         &self,
         scope: &str,
         folder: &str,
@@ -1588,16 +1610,68 @@ impl VaultClient {
     ) -> Result<bool, VaultError> {
         let mut current = folder.to_string();
         loop {
-            let config = match self.get_folder_config(scope, &current).await {
-                Ok(c) => c,
-                Err(VaultError::NotFound) => return Ok(false),
+            match self.get_folder_config(scope, &current).await {
+                Ok(c) if c.grants_admin(who) => return Ok(true),
+                Ok(_) | Err(VaultError::NotFound) => {}
                 Err(e) => return Err(e),
-            };
-            if config.grants(who) {
-                return Ok(true);
             }
-            if !config.inherit_from_parent {
-                return Ok(false);
+            match current.rsplit_once('/') {
+                Some((parent, _)) if !parent.is_empty() => current = parent.to_string(),
+                _ => return Ok(false),
+            }
+        }
+    }
+
+    /// Whether `folder` or any ancestor names folder admins (#231). Its
+    /// entries are then only as trusted as those admins, who can edit them:
+    /// see `crate::session::apply_delegated_entry_policy`. A level with no
+    /// `.config` is skipped; other Vault errors propagate.
+    pub async fn folder_is_delegated(&self, scope: &str, folder: &str) -> Result<bool, VaultError> {
+        let mut current = folder.to_string();
+        loop {
+            match self.get_folder_config(scope, &current).await {
+                Ok(c) if c.has_admins() => return Ok(true),
+                Ok(_) | Err(VaultError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+            match current.rsplit_once('/') {
+                Some((parent, _)) if !parent.is_empty() => current = parent.to_string(),
+                _ => return Ok(false),
+            }
+        }
+    }
+
+    /// Resolve whether `who` may access `folder` under `scope`.
+    ///
+    /// A folder admin of it (see `resolve_folder_admin`) always may.
+    /// Otherwise checks the folder's own `allowed_groups` and `allowed_users`
+    /// first (see `FolderConfig::grants`). If neither matches and the
+    /// folder's `inherit_from_parent` is true, walks up the slash-separated
+    /// path and evaluates each ancestor's config the same way, until a
+    /// folder denies and doesn't inherit, or the top-level folder is
+    /// reached with no match. Missing (`NotFound`) folder configs deny
+    /// access; other Vault errors propagate so callers can log.
+    ///
+    /// One walk serves both: past the point where access stops inheriting,
+    /// it goes on to the top only to look for an admin grant.
+    pub async fn resolve_folder_access(
+        &self,
+        scope: &str,
+        folder: &str,
+        who: FolderSubject<'_>,
+    ) -> Result<bool, VaultError> {
+        let mut current = folder.to_string();
+        let mut inheriting = true;
+        loop {
+            match self.get_folder_config(scope, &current).await {
+                Ok(c) => {
+                    if c.grants_admin(who) || (inheriting && c.grants(who)) {
+                        return Ok(true);
+                    }
+                    inheriting &= c.inherit_from_parent;
+                }
+                Err(VaultError::NotFound) => inheriting = false,
+                Err(e) => return Err(e),
             }
             // Walk to parent segment; stop at the top-level folder.
             match current.rsplit_once('/') {
@@ -2452,11 +2526,16 @@ mod tests {
             description: String::new(),
             display_name: String::new(),
             inherit_from_parent: false,
+            ..Default::default()
         }
     }
 
     fn who<'a>(email: Option<&'a str>, groups: &'a [String]) -> FolderSubject<'a> {
-        FolderSubject { email, groups }
+        FolderSubject {
+            email,
+            groups,
+            folder_admin: true,
+        }
     }
 
     #[test]
@@ -2771,6 +2850,138 @@ mod tests {
             *calls.lock().await,
             vec![serde_json::json!({"role_id":"test-role-id","secret_id":"legacy-secret"})]
         );
+        server.abort();
+    }
+
+    /// Folder admins: a grant reaches the whole subtree, also past a
+    /// subfolder that does not inherit access, and only there.
+    #[tokio::test]
+    async fn folder_admin_reaches_the_whole_subtree_and_nothing_else() {
+        use axum::{
+            extract::Path,
+            http::StatusCode,
+            routing::{get, post},
+            Json, Router,
+        };
+        let configs: std::collections::HashMap<&str, serde_json::Value> = [
+            (
+                "dept",
+                serde_json::json!({"allowed_groups": ["dept-users"],
+                "admin_groups": ["dept-admins"], "admin_users": ["Boss@Example.com"]}),
+            ),
+            // Isolated subfolder: its own audience only.
+            (
+                "dept/hr",
+                serde_json::json!({"allowed_groups": ["hr"], "inherit_from_parent": false}),
+            ),
+            // dept/hr/deep has no .config of its own.
+            (
+                "other",
+                serde_json::json!({"allowed_groups": ["other-users"]}),
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let configs = Arc::new(configs);
+        let app = Router::new()
+            .route(
+                "/v1/auth/approle/login",
+                post(|| async {
+                    Json(serde_json::json!({"auth":{"client_token":"t","lease_duration":300}}))
+                }),
+            )
+            .route(
+                "/v1/secret/data/rustguac/shared/{*path}",
+                get(move |Path(path): Path<String>| {
+                    let configs = configs.clone();
+                    async move {
+                        let folder = path.strip_suffix("/.config").unwrap_or("");
+                        match configs.get(folder) {
+                            Some(c) => Ok(Json(serde_json::json!({"data": {"data": c}}))),
+                            None => Err(StatusCode::NOT_FOUND),
+                        }
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let mut config = base_config();
+        config.addr = format!("http://{addr}");
+        let client = VaultClient::new(&config, "secret").await.unwrap();
+
+        let admins = vec!["dept-admins".to_string()];
+        let users = vec!["dept-users".to_string()];
+        let nobody: Vec<String> = vec![];
+        let admin = who(None, &admins);
+        let by_email = who(Some("boss@example.com"), &nobody);
+        let user = who(None, &users);
+
+        for folder in ["dept", "dept/hr", "dept/hr/deep"] {
+            assert!(
+                client
+                    .resolve_folder_admin("shared", folder, admin)
+                    .await
+                    .unwrap(),
+                "{folder}"
+            );
+            assert!(
+                client
+                    .resolve_folder_admin("shared", folder, by_email)
+                    .await
+                    .unwrap(),
+                "{folder}"
+            );
+            assert!(
+                client
+                    .resolve_folder_access("shared", folder, admin)
+                    .await
+                    .unwrap(),
+                "{folder}"
+            );
+        }
+        assert!(!client
+            .resolve_folder_admin("shared", "other", admin)
+            .await
+            .unwrap());
+        assert!(!client
+            .resolve_folder_access("shared", "other", admin)
+            .await
+            .unwrap());
+        // Listed, but without folders.admin: nothing, not even access.
+        let unprivileged = FolderSubject {
+            folder_admin: false,
+            ..admin
+        };
+        assert!(!client
+            .resolve_folder_admin("shared", "dept", unprivileged)
+            .await
+            .unwrap());
+        assert!(!client
+            .resolve_folder_access("shared", "dept/hr", unprivileged)
+            .await
+            .unwrap());
+        // dept and everything under it is delegated; other is not.
+        for folder in ["dept", "dept/hr", "dept/hr/deep"] {
+            assert!(
+                client.folder_is_delegated("shared", folder).await.unwrap(),
+                "{folder}"
+            );
+        }
+        assert!(!client.folder_is_delegated("shared", "other").await.unwrap());
+        // A plain member is no admin, and the isolated subfolder keeps them out.
+        assert!(!client
+            .resolve_folder_admin("shared", "dept", user)
+            .await
+            .unwrap());
+        assert!(client
+            .resolve_folder_access("shared", "dept", user)
+            .await
+            .unwrap());
+        assert!(!client
+            .resolve_folder_access("shared", "dept/hr", user)
+            .await
+            .unwrap());
         server.abort();
     }
 
