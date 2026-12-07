@@ -314,6 +314,10 @@ pub struct RecordingConfig {
     /// Keep at most this many recordings globally. 0 = unlimited.
     #[serde(default)]
     pub max_recordings: u32,
+    /// Delete recordings last written more than this many days ago. 0 = keep
+    /// regardless of age.
+    #[serde(default)]
+    pub max_age_days: u32,
     /// How often (in seconds) to run the rotation check. Default: 300 (5 min).
     #[serde(default = "default_rotation_interval_secs")]
     pub rotation_interval_secs: u64,
@@ -410,6 +414,7 @@ impl Default for RecordingConfig {
             enabled: true,
             max_disk_percent: default_max_disk_percent(),
             max_recordings: 0,
+            max_age_days: 0,
             rotation_interval_secs: default_rotation_interval_secs(),
             typescript_path: None,
             typescript_name: None,
