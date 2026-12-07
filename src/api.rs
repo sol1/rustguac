@@ -1296,6 +1296,7 @@ fn report_bounds(q: &ReportQuery) -> Result<(Option<String>, Option<String>), St
 
 /// GET /api/reports/sessions — Paginated session history with filters. Poweruser+ only.
 pub async fn report_sessions(
+    State(manager): State<AppState>,
     identity: Option<Extension<AuthIdentity>>,
     Extension(database): Extension<Db>,
     Query(q): Query<ReportQuery>,
@@ -1334,6 +1335,14 @@ pub async fn report_sessions(
         offset,
     ) {
         Ok((rows, total)) => {
+            // Rotation deletes recordings while their history rows stay, so
+            // say which ones can still be played. Stat calls may hit NFS.
+            let dir = manager.recording_path().to_path_buf();
+            let Ok(rows) =
+                tokio::task::spawn_blocking(move || mark_recordings_available(rows, &dir)).await
+            else {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            };
             Json(json!({"sessions": rows, "total": total, "limit": limit, "offset": offset}))
                 .into_response()
         }
@@ -1778,6 +1787,22 @@ pub async fn delete_recording(
 
 /// Validate a recording filename: must end in .guac, no path separators,
 /// and the resolved path must stay within the recording directory.
+/// Set `recording_available` on each session-history row that names a
+/// recording: true while the file is still in the recordings directory.
+fn mark_recordings_available(
+    mut rows: Vec<serde_json::Value>,
+    recording_dir: &std::path::Path,
+) -> Vec<serde_json::Value> {
+    for row in &mut rows {
+        let available = match row["recording_file"].as_str() {
+            Some(name) => is_safe_recording_name(name, recording_dir),
+            None => continue,
+        };
+        row["recording_available"] = json!(available);
+    }
+    rows
+}
+
 fn is_safe_recording_name(name: &str, recording_dir: &std::path::Path) -> bool {
     if name.is_empty()
         || name == ".guac"
@@ -11886,6 +11911,25 @@ mod tests {
         std::fs::write(&f2, b"").unwrap();
         assert!(is_safe_recording_name("session-abc123.guac", &dir));
         assert!(is_safe_recording_name("2024-01-01_recording.guac", &dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn report_rows_say_whether_their_recording_is_still_there() {
+        let dir = std::env::temp_dir().join(format!("rustguac-test-avail-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(dir.join("kept.guac"), b"").unwrap();
+        let rows = mark_recordings_available(
+            vec![
+                json!({"recording_file": "kept.guac"}),
+                json!({"recording_file": "rotated.guac"}),
+                json!({"recording_file": null}),
+            ],
+            &dir,
+        );
+        assert_eq!(rows[0]["recording_available"], true);
+        assert_eq!(rows[1]["recording_available"], false);
+        assert!(rows[2].get("recording_available").is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
