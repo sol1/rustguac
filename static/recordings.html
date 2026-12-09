@@ -722,10 +722,25 @@
                 }
             }
 
-            recording.onprogress = function(millis) {
-                duration = millis;
+            // onprogress fires once per frame while the recording loads, and a
+            // rebuild walks every frame so far, so redraw at most twice a second
+            // (a long recording has tens of thousands of frames).
+            var histogramTimer = null;
+            function showProgress() {
+                histogramTimer = null;
+                if (currentRecording !== recording) return;
                 timeEl.textContent = formatTime(currentPos) + ' / ' + formatTime(duration);
                 rebuildHistogram();
+            }
+
+            recording.onprogress = function(millis) {
+                duration = millis;
+                if (!histogramTimer) histogramTimer = setTimeout(showProgress, 500);
+            };
+
+            recording.onload = function() {
+                clearTimeout(histogramTimer);
+                showProgress();
             };
 
             recording.onplay = function() {
