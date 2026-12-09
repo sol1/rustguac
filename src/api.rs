@@ -7868,7 +7868,8 @@ trait FolderSource {
     async fn accessible(&self, scope: &str, path: &str) -> bool;
     /// Full paths of this folder's immediate subfolders.
     async fn subfolders(&self, scope: &str, path: &str) -> Vec<String>;
-    /// Credential-variable names referenced by entries in this folder.
+    /// Credential-variable names entries in this folder need at connect,
+    /// including those of folder defaults they borrow.
     async fn folder_var_names(&self, scope: &str, path: &str) -> Vec<String>;
 }
 
@@ -7934,12 +7935,23 @@ impl FolderSource for VaultFolderSource<'_> {
             .list_entries(scope, path)
             .await
             .unwrap_or_default();
+        // Variables can come from the folder's default credentials too, by the
+        // same walk the connect path lends them with.
+        let defaults = if entries.is_empty() {
+            None
+        } else {
+            self.vault
+                .effective_folder_defaults(scope, path)
+                .await
+                .ok()
+                .flatten()
+        };
         for entry_name in &entries {
             if let Ok(entry) = self.vault.get_entry(scope, path, entry_name).await {
                 // Every protocol the caller may use (#296), each resolved
                 // against the host it inherits from.
                 for (_, eff) in entry.visible_protocols(entry_viewer(self.id)) {
-                    for var in crate::vault::entry_credential_variables(&eff) {
+                    for var in crate::vault::connect_credential_variables(&eff, defaults.as_ref()) {
                         if !out.contains(&var) {
                             out.push(var);
                         }

@@ -31,6 +31,7 @@ One spec per change, named after the branch that introduced it:
 | `sessions-adhoc-modal` | #295: Sessions has no ad-hoc form or button of its own; the global button there opens the editor on Connections |
 | `adhoc-button` | #295: search.js's Connect to a host beside the box on every search page, for poweruser and admin, in place on Connections and via `#adhoc` elsewhere; never for operator, viewer, signed out or on the login page; gone on expiry and logout; shown without Vault; API key confirmed first |
 | `facet-filters` | shared facets narrow lists, persist, combine with search |
+| `folder-count-subtree` | a folder's count pill includes its subfolders' entries, so a folder of folders does not read 0 |
 | `folder-display-name` | display name over the key, modal field round-trips |
 | `themed-dialogs` | `rgConfirm`/`rgAlert` replace native dialogs |
 | `global-search` | `/` opens the overlay on every signed-in page, folder view untouched; nothing on the login page, for anonymous or viewer callers, or from a previous login's cache |

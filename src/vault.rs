@@ -166,6 +166,25 @@ pub fn apply_folder_defaults(entry: &mut AddressBookEntry, defaults: &FolderDefa
     true
 }
 
+/// The credential variables connecting to an entry needs from the user: its
+/// own, and those of the folder defaults it borrows (a default password of
+/// `$tenant_password`). Defaults are lent before variables are resolved, so a
+/// variable set only in a folder's defaults is still the user's to fill in.
+/// My Credentials lists these and the "credentials needed" marker checks them.
+pub fn connect_credential_variables(
+    e: &AddressBookEntry,
+    defaults: Option<&FolderDefaults>,
+) -> Vec<String> {
+    match defaults {
+        Some(d) if entry_takes_folder_defaults(e) => {
+            let mut lent = e.clone();
+            apply_folder_defaults(&mut lent, d);
+            entry_credential_variables(&lent)
+        }
+        _ => entry_credential_variables(e),
+    }
+}
+
 /// The entry `e` would be with folder defaults standing in for its credential
 /// variables (#297), when they may: the defaults for its type have a secret
 /// and `cover_variables` set, the entry is not set to prompt, its variables
@@ -900,6 +919,7 @@ impl EntryInfo {
             if d.has_secret() {
                 self.has_credentials = true;
                 self.inherited_credentials = true;
+                self.credential_variables = connect_credential_variables(e, defaults);
             }
         }
     }
@@ -3848,6 +3868,53 @@ mod tests {
         // And the flag is stored only when on.
         let stored = serde_json::to_value(&off["rdp"]).unwrap();
         assert!(stored.get("cover_variables").is_none());
+    }
+
+    #[test]
+    fn folder_default_variables_are_the_users_to_fill_in() {
+        let mut defaults = FolderDefaults::new();
+        defaults.insert(
+            "rdp".into(),
+            DefaultCredentials {
+                username: Some("$corp_username".into()),
+                password: Some("$corp_password".into()),
+                domain: Some("$corp_domain".into()),
+                ..Default::default()
+            },
+        );
+        let rdp = |v: serde_json::Value| -> AddressBookEntry { serde_json::from_value(v).unwrap() };
+        let corp = vec!["corp_username", "corp_password", "corp_domain"];
+
+        // A bare entry borrows the defaults, variables and all.
+        let bare = rdp(serde_json::json!({"type": "rdp", "hostname": "h"}));
+        assert_eq!(connect_credential_variables(&bare, Some(&defaults)), corp);
+        assert!(connect_credential_variables(&bare, None).is_empty());
+        // Its own username wins; the rest still come from the defaults.
+        let named = rdp(serde_json::json!({"type": "rdp", "hostname": "h", "username": "admin"}));
+        assert_eq!(
+            connect_credential_variables(&named, Some(&defaults)),
+            vec!["corp_password", "corp_domain"]
+        );
+        // An entry with its own secret, or set to prompt, borrows nothing.
+        let own =
+            rdp(serde_json::json!({"type": "rdp", "hostname": "h", "password": "$own_password"}));
+        assert_eq!(
+            connect_credential_variables(&own, Some(&defaults)),
+            vec!["own_password"]
+        );
+        let prompting =
+            rdp(serde_json::json!({"type": "rdp", "hostname": "h", "prompt_credentials": true}));
+        assert!(connect_credential_variables(&prompting, Some(&defaults)).is_empty());
+        // Defaults for another type lend nothing.
+        let ssh = rdp(serde_json::json!({"type": "ssh", "hostname": "h"}));
+        assert!(connect_credential_variables(&ssh, Some(&defaults)).is_empty());
+
+        // The listing carries them, so the page flags them until set.
+        let mut info = EntryInfo::from(("box", &bare));
+        assert!(info.credential_variables.is_empty());
+        info.apply_inherited(&bare, Some(&defaults));
+        assert!(info.inherited_credentials);
+        assert_eq!(info.credential_variables, corp);
     }
 
     #[test]

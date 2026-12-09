@@ -2734,6 +2734,68 @@
             return li;
         }
 
+        // Entries under each folder, subfolders included, from the search
+        // index (search.js), which already holds every entry the user may
+        // see. Keyed by folderKey; rebuilt once per index. `direct` counts
+        // each folder's own entries in the same index.
+        var indexCounts = null, indexCountsFor = null;
+        function indexFolderCounts() {
+            var idx = window.rgSearchIndex;
+            if (!idx) return null;
+            if (indexCountsFor !== idx) {
+                var total = {}, direct = {};
+                idx.forEach(function(r) {
+                    var parts = String(r.folderPath || '').split('/');
+                    for (var i = 1; i <= parts.length; i++) {
+                        var k = folderKey(r.scope, parts.slice(0, i).join('/'));
+                        total[k] = (total[k] || 0) + 1;
+                    }
+                    var own = folderKey(r.scope, r.folderPath);
+                    direct[own] = (direct[own] || 0) + 1;
+                });
+                indexCounts = { total: total, direct: direct };
+                indexCountsFor = idx;
+            }
+            return indexCounts;
+        }
+
+        // The count pill on a folder's name line: every entry in the folder
+        // and its subfolders, so a folder that only holds folders does not
+        // read as empty. The folder's own entries come from what this page
+        // has loaded (current right after an edit), the subfolders' from the
+        // index; until the index loads, the folder's own entries alone.
+        function paintFolderCount(nameRow, scope, path) {
+            var key = folderKey(scope, path);
+            var own = folderEntryCounts[key];
+            var counts = indexFolderCounts();
+            var below = null;
+            if (counts) below = (counts.total[key] || 0) - (counts.direct[key] || 0);
+            var span = nameRow.querySelector(':scope > .folder-count');
+            if (own === undefined && below === null) {
+                if (span) span.remove();
+                return;
+            }
+            if (own === undefined) own = counts.direct[key] || 0;
+            var count = own + (below || 0);
+            if (!span) {
+                span = document.createElement('span');
+                span.className = 'folder-count';
+                var name = nameRow.querySelector(':scope > .folder-name');
+                nameRow.insertBefore(span, name ? name.nextSibling : nameRow.firstChild);
+            }
+            span.setAttribute('data-count', count);
+            span.textContent = count;
+            var plural = function(n) { return n + (n === 1 ? ' entry' : ' entries'); };
+            span.title = below ? plural(count) + ': ' + own + ' here, ' + below + ' in subfolders' : plural(count);
+        }
+        function repaintFolderCounts() {
+            document.querySelectorAll('#folder-list li[data-path]').forEach(function(li) {
+                var nameRow = li.querySelector(':scope > .folder-row .folder-name-row');
+                if (nameRow) paintFolderCount(nameRow, li.getAttribute('data-scope'), li.getAttribute('data-path'));
+            });
+        }
+        document.addEventListener('rg-search-index-ready', repaintFolderCounts);
+
         function buildFolderNode(f, showScope) {
             var path = folderPath(f);
             var key = folderKey(f.scope, path);
@@ -2778,16 +2840,7 @@
             nameSpan.textContent = f.display_name || f.name;
             nameSpan.title = f.display_name ? f.name + (f.description ? ' \u2014 ' + f.description : '') : (f.description || f.name);
             nameRow.appendChild(nameSpan);
-            if (folderEntryCounts[key] !== undefined) {
-                // Entry count as a small right-aligned pill on the name line.
-                var count = folderEntryCounts[key];
-                var countSpan = document.createElement('span');
-                countSpan.className = 'folder-count';
-                countSpan.setAttribute('data-count', count);
-                countSpan.textContent = count;
-                countSpan.title = count + (count === 1 ? ' entry' : ' entries');
-                nameRow.appendChild(countSpan);
-            }
+            paintFolderCount(nameRow, f.scope, path);
             if (showScope) {
                 var scopeBadge = document.createElement('span');
                 scopeBadge.className = 'folder-scope';
@@ -7245,23 +7298,14 @@
         }
 
         // Update one folder's count badge in place instead of rebuilding the
-        // whole sidebar. Keeps whatever text format renderFolders() produced
-        // (only the number is swapped). Falls back to a full render when the
-        // row or its badge does not exist yet.
+        // whole sidebar. Falls back to a full render when the row does not
+        // exist yet. Ancestors' totals follow when the search index reloads.
         function updateFolderCount(scope, path, n) {
             folderEntryCounts[folderKey(scope, path)] = n;
             var li = document.querySelector('#folder-list li[data-scope="' + cssAttrEscape(scope) + '"][data-path="' + cssAttrEscape(path) + '"]');
-            var badge = null;
-            if (li) {
-                var all = li.querySelectorAll('.folder-count');
-                for (var i = 0; i < all.length; i++) {
-                    if (all[i].closest('li') === li) { badge = all[i]; break; }
-                }
-            }
-            if (!badge || !/\d/.test(badge.textContent)) { renderFolders(); return; }
-            badge.textContent = badge.textContent.replace(/\d[\d,]*/, String(n));
-            badge.setAttribute('data-count', String(n));
-            badge.title = n + ' entr' + (n === 1 ? 'y' : 'ies');
+            var nameRow = li && li.querySelector(':scope > .folder-row .folder-name-row');
+            if (!nameRow) { renderFolders(); return; }
+            paintFolderCount(nameRow, scope, path);
         }
 
         // Wrap renderFolders(): preserve the sidebar's scroll position across
