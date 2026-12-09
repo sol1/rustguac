@@ -1147,6 +1147,14 @@
                     <input type="checkbox" id="em-rdp-console" style="display:inline;width:auto;margin-right:0.4em"> Connect to the console session
                 </label>
                 <div class="field-hint">Like <code>mstsc /admin</code>: the server's console (admin) session, without RD Connection Broker load balancing. Needs an administrator account on the server.</div>
+                <label>When the browser window resizes
+                    <select id="em-rdp-resize-method">
+                        <option value="">Resize the remote desktop (default)</option>
+                        <option value="reconnect">Reconnect at the new size</option>
+                        <option value="none">Keep the remote size</option>
+                    </select>
+                </label>
+                <div class="field-hint">The default asks the server to resize in place. Choose <em>Keep the remote size</em> for servers that end the session on a resize, such as GNOME Remote Desktop, or <em>Reconnect</em> for servers that can only resize by reconnecting.</div>
                 <label>NLA Auth Package
                     <select id="em-rdp-auth-pkg">
                         <option value="">Server default (NTLM)</option>
@@ -5703,6 +5711,8 @@
                 if (layout) entry.server_layout = layout;
                 entry.ignore_cert = document.getElementById('em-rdp-ignore-cert').checked;
                 if (document.getElementById('em-rdp-console').checked) entry.rdp_console = true;
+                var resizeMethod = document.getElementById('em-rdp-resize-method').value;
+                if (resizeMethod) entry.rdp_resize_method = resizeMethod;
                 var authPkg = document.getElementById('em-rdp-auth-pkg').value;
                 if (authPkg) entry.auth_pkg = authPkg;
                 var kdcUrl = document.getElementById('em-rdp-kdc-url').value.trim();
@@ -5933,6 +5943,7 @@
                     document.getElementById('em-rdp-layout').value = entryData.server_layout || '';
                     document.getElementById('em-rdp-ignore-cert').checked = !!entryData.ignore_cert;
                     document.getElementById('em-rdp-console').checked = !!entryData.rdp_console;
+                    document.getElementById('em-rdp-resize-method').value = entryData.rdp_resize_method || '';
                     document.getElementById('em-rdp-auth-pkg').value = entryData.auth_pkg || '';
                     document.getElementById('em-rdp-kdc-url').value = entryData.kdc_url || '';
                     document.getElementById('em-rdp-monitors').value = entryData.max_monitors || 1;
@@ -6148,6 +6159,7 @@
             document.getElementById('em-rdp-layout').value = '';
             document.getElementById('em-rdp-ignore-cert').checked = false;
             document.getElementById('em-rdp-console').checked = false;
+            document.getElementById('em-rdp-resize-method').value = '';
             document.getElementById('em-rdp-auth-pkg').value = '';
             document.getElementById('em-rdp-kdc-url').value = '';
             document.getElementById('em-rdp-prompt-creds').checked = false;

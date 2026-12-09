@@ -178,6 +178,10 @@ pub async fn cmd_import_guacamole(
             banner: None,
             enable_gfx: None,
             rdp_console: param_map.get("console").map(|v| *v == "true"),
+            rdp_resize_method: param_map
+                .get("resize-method")
+                .filter(|v| !v.is_empty())
+                .map(|v| v.to_string()),
             enable_desktop_composition: None,
             enable_wallpaper: None,
             enable_theming: None,

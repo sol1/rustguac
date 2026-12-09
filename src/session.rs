@@ -136,6 +136,9 @@ pub struct CreateSessionRequest {
     /// RDP: connect to the console (admin) session.
     #[serde(default)]
     pub rdp_console: Option<bool>,
+    /// RDP: resize method (`display-update`, `reconnect`, `none`).
+    #[serde(default)]
+    pub rdp_resize_method: Option<String>,
     /// Enable desktop composition (DWM) for RDP.
     pub enable_desktop_composition: Option<bool>,
     /// Show the remote desktop wallpaper (RDP).
@@ -1406,6 +1409,7 @@ impl SessionManager {
                     disable_paste: req.disable_paste.unwrap_or(false),
                     enable_gfx: req.enable_gfx.unwrap_or(false),
                     console: req.rdp_console.unwrap_or(false),
+                    resize_method: req.rdp_resize_method.clone(),
                     enable_desktop_composition: req.enable_desktop_composition.unwrap_or(false),
                     enable_wallpaper: req.enable_wallpaper.unwrap_or(false),
                     enable_theming: req.enable_theming.unwrap_or(false),
@@ -1942,6 +1946,7 @@ impl SessionManager {
                     disable_paste: req.disable_paste.unwrap_or(false),
                     enable_gfx: true,
                     console: false,
+                    resize_method: None,
                     enable_desktop_composition: true,
                     enable_wallpaper: false,
                     enable_theming: false,

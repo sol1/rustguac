@@ -445,6 +445,10 @@ pub struct AddressBookEntry {
     /// Also bypasses RD Connection Broker load balancing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rdp_console: Option<bool>,
+    /// RDP: how a browser resize reaches the server: `display-update`
+    /// (default), `reconnect` or `none`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rdp_resize_method: Option<String>,
     /// Enable desktop composition (DWM). Improves video overlay rendering in RDP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub enable_desktop_composition: Option<bool>,
@@ -744,6 +748,9 @@ pub struct EntryInfo {
     /// RDP: connect to the console (admin) session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rdp_console: Option<bool>,
+    /// RDP: resize method (`display-update`, `reconnect`, `none`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rdp_resize_method: Option<String>,
     /// Enable desktop composition (DWM).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enable_desktop_composition: Option<bool>,
@@ -959,6 +966,7 @@ impl From<(&str, &AddressBookEntry)> for EntryInfo {
             credential_variables: entry_credential_variables(e),
             enable_gfx: e.enable_gfx,
             rdp_console: e.rdp_console,
+            rdp_resize_method: e.rdp_resize_method.clone(),
             enable_desktop_composition: e.enable_desktop_composition,
             enable_wallpaper: e.enable_wallpaper,
             enable_theming: e.enable_theming,

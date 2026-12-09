@@ -242,6 +242,7 @@ The `jump_hosts` array defines an ordered chain of SSH bastion hops. Each hop co
 | `server_layout` | string | RDP | Keyboard layout, a guacd keymap name such as `de-ch-qwertz` (see [keyboard layout](overview.md#keyboard-layout)). Default: guacd's, US English |
 | `ignore_cert` | boolean | RDP | Ignore TLS certificate errors |
 | `rdp_console` | boolean | RDP | Connect to the console (admin) session, like `mstsc /admin`. Also skips RD Connection Broker load balancing |
+| `rdp_resize_method` | string | RDP | What a browser resize does: `display-update` (default) resizes in place, `reconnect` reconnects at the new size, `none` keeps the remote size (for servers such as GNOME Remote Desktop that end the session on a resize) |
 | `auth_pkg` | string | RDP | NLA auth package: `kerberos`, `ntlm`, or empty (negotiate) |
 | `kdc_url` | string | RDP | Kerberos KDC or KDC Proxy URL |
 | `kerberos_cache` | string | RDP | Path to Kerberos credential cache (advanced) |
@@ -755,6 +756,7 @@ Create a connection entry. The body includes a `name` field plus all entry field
 | `server_layout` | string | RDP | Keyboard layout, a guacd keymap name such as `de-ch-qwertz`. Empty uses the connecting user's own layout if they have set one, otherwise guacd's default (US English) |
 | `ignore_cert` | boolean | RDP | Ignore certificate errors |
 | `rdp_console` | boolean | RDP | Connect to the console (admin) session, like `mstsc /admin`. Also skips RD Connection Broker load balancing |
+| `rdp_resize_method` | string | RDP | What a browser resize does: `display-update` (default) resizes in place, `reconnect` reconnects at the new size, `none` keeps the remote size (for servers such as GNOME Remote Desktop that end the session on a resize) |
 | `auth_pkg` | string | RDP | NLA auth package |
 | `kdc_url` | string | RDP | Kerberos KDC URL |
 | `color_depth` | integer | RDP | Color depth |

@@ -229,6 +229,19 @@ impl SpiceParams {
 }
 
 /// The value guacd gets for one SSH connect argument.
+/// guacd's `resize-method` for an RDP connection. `display-update` resizes in
+/// place and is the default; `reconnect` reconnects at the new size, and
+/// `none` leaves the remote size alone (for servers such as GNOME Remote
+/// Desktop that end the session on a display update, #384). guacd spells
+/// `none` as an empty value. Anything else falls back to the default.
+pub fn rdp_resize_method(value: Option<&str>) -> &'static str {
+    match value.map(str::trim) {
+        Some("reconnect") => "reconnect",
+        Some("none") => "",
+        _ => "display-update",
+    }
+}
+
 fn ssh_arg_value(name: &str, p: &SshParams) -> String {
     match name {
         "hostname" => p.hostname.clone(),
@@ -414,6 +427,8 @@ pub struct RdpParams {
     pub enable_gfx: bool,
     /// Connect to the console (admin) session, like `mstsc /admin`.
     pub console: bool,
+    /// How a browser resize reaches the server; see [`rdp_resize_method`].
+    pub resize_method: Option<String>,
     /// Enable desktop composition (DWM). Required for smooth video overlay rendering.
     pub enable_desktop_composition: bool,
     /// Show the remote desktop wallpaper. Disabled by default to save bandwidth.
@@ -537,7 +552,7 @@ pub async fn connect_and_handshake(
                 "enable-menu-animations" => "false".into(),
                 "disable-bitmap-caching" => "false".into(),
                 "disable-offscreen-caching" => "false".into(),
-                "resize-method" => "display-update".into(),
+                "resize-method" => rdp_resize_method(p.resize_method.as_deref()).into(),
                 "secondary-monitors" => p.secondary_monitors.to_string(),
                 "read-only" => "false".into(),
                 "gateway-hostname" => p.gateway_hostname.clone().unwrap_or_default(),
@@ -850,6 +865,16 @@ impl std::error::Error for GuacdError {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rdp_resize_method_defaults_to_display_update() {
+        assert_eq!(rdp_resize_method(None), "display-update");
+        assert_eq!(rdp_resize_method(Some("")), "display-update");
+        assert_eq!(rdp_resize_method(Some("bogus")), "display-update");
+        assert_eq!(rdp_resize_method(Some("display-update")), "display-update");
+        assert_eq!(rdp_resize_method(Some("reconnect")), "reconnect");
+        assert_eq!(rdp_resize_method(Some("none")), "");
+    }
 
     fn names(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
