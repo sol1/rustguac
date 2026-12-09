@@ -78,7 +78,7 @@ gear menu. The dialog:
 
 The Connections page surfaces missing credentials before a connection fails:
 
-- A **"credentials needed"** pill marks entries that reference a variable you have not set yet.
+- A **"credentials needed"** pill marks entries that need a variable you have not set yet, whether the entry or its [folder default credentials](#folder-default-credentials) name it.
 - A dismissible banner reports how many credentials are still to set up. The dismissal is remembered across refreshes and only reappears if a genuinely new unset credential shows up.
 
 ## Graceful degradation
@@ -138,7 +138,7 @@ path "secret/metadata/rustguac/users/*" {
 |--------|------|------|-------------|
 | `GET` | `/api/me/credentials` | operator+ | List own saved variables (passwords masked) |
 | `PUT` | `/api/me/credentials` | operator+ | Save/update own variables |
-| `GET` | `/api/credential-variables` | operator+ | List all variables used across accessible entries |
+| `GET` | `/api/credential-variables` | operator+ | List all variables used across accessible entries, including those in the folder default credentials they borrow, each with `entry_count`, the number of entries that need it |
 
 ## Folder default credentials
 

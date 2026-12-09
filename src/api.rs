@@ -7869,7 +7869,8 @@ trait FolderSource {
     /// Full paths of this folder's immediate subfolders.
     async fn subfolders(&self, scope: &str, path: &str) -> Vec<String>;
     /// Credential-variable names entries in this folder need at connect,
-    /// including those of folder defaults they borrow.
+    /// including those of folder defaults they borrow: each name once per
+    /// entry that needs it, so the caller can count entries.
     async fn folder_var_names(&self, scope: &str, path: &str) -> Vec<String>;
 }
 
@@ -7949,14 +7950,16 @@ impl FolderSource for VaultFolderSource<'_> {
         for entry_name in &entries {
             if let Ok(entry) = self.vault.get_entry(scope, path, entry_name).await {
                 // Every protocol the caller may use (#296), each resolved
-                // against the host it inherits from.
+                // against the host it inherits from; a name once per entry.
+                let mut names: Vec<String> = Vec::new();
                 for (_, eff) in entry.visible_protocols(entry_viewer(self.id)) {
                     for var in crate::vault::connect_credential_variables(&eff, defaults.as_ref()) {
-                        if !out.contains(&var) {
-                            out.push(var);
+                        if !names.contains(&var) {
+                            names.push(var);
                         }
                     }
                 }
+                out.extend(names);
             }
         }
         out
@@ -11773,6 +11776,26 @@ mod tests {
             got.is_empty(),
             "must not collect variables from folders the user cannot access"
         );
+    }
+
+    #[tokio::test]
+    async fn credential_var_counts_are_entries_not_folders() {
+        // My Credentials shows "(3 entries)": two entries in one folder and
+        // one in another use corp_password. It used to count folders (2).
+        let fake = FakeFolders {
+            access: std::collections::HashSet::from([sp("shared", "a"), sp("shared", "b")]),
+            subs: std::collections::HashMap::new(),
+            vars: std::collections::HashMap::from([
+                (
+                    sp("shared", "a"),
+                    vec!["corp_password".to_string(), "corp_password".to_string()],
+                ),
+                (sp("shared", "b"), vec!["corp_password".to_string()]),
+            ]),
+        };
+        let got =
+            gather_credential_variables(&fake, vec![sp("shared", "a"), sp("shared", "b")]).await;
+        assert_eq!(got.get("corp_password").copied(), Some(3));
     }
 
     #[test]
