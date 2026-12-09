@@ -784,8 +784,27 @@ async fn send_handshake(
     Ok(())
 }
 
-/// Read a single complete instruction from an async stream.
+/// How long the handshake waits for guacd's next instruction. guacd answers
+/// at once; silence means it is still waiting on an instruction it could not
+/// parse, so give up rather than leave the caller pending.
+const HANDSHAKE_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Read a single complete instruction from an async stream, giving up after
+/// [`HANDSHAKE_READ_TIMEOUT`].
 async fn read_instruction(
+    stream: &mut (impl AsyncRead + Unpin),
+) -> Result<Instruction, GuacdError> {
+    tokio::time::timeout(HANDSHAKE_READ_TIMEOUT, read_instruction_inner(stream))
+        .await
+        .map_err(|_| {
+            GuacdError::Connection(format!(
+                "guacd sent nothing for {}s during the handshake",
+                HANDSHAKE_READ_TIMEOUT.as_secs()
+            ))
+        })?
+}
+
+async fn read_instruction_inner(
     stream: &mut (impl AsyncRead + Unpin),
 ) -> Result<Instruction, GuacdError> {
     let mut parser = InstructionParser::new();

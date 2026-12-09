@@ -49,15 +49,16 @@ impl Instruction {
                 .map_err(|_| ParseError::InvalidLength)?;
             remaining = &remaining[dot_pos + 1..];
 
-            // Extract element value (length is in bytes per Guacamole spec)
-            if remaining.len() < len {
-                return Err(ParseError::Truncated);
-            }
-            if !remaining.is_char_boundary(len) {
-                return Err(ParseError::Truncated);
-            }
-            elements.push(remaining[..len].to_string());
-            remaining = &remaining[len..];
+            // Extract element value. The length counts Unicode characters
+            // (code points), not bytes, as guacd's parser does.
+            let byte_len = remaining
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(remaining.len()))
+                .nth(len)
+                .ok_or(ParseError::Truncated)?;
+            elements.push(remaining[..byte_len].to_string());
+            remaining = &remaining[byte_len..];
 
             // Check for separator or end
             if remaining.is_empty() {
@@ -89,10 +90,9 @@ impl fmt::Display for Instruction {
 }
 
 fn encode_element(s: &str) -> String {
-    // Length is the number of UTF-8 bytes (matching guacamole-common-js behavior
-    // for the server-side protocol; the JS side counts UTF-16 code units but
-    // guacd uses byte length).
-    format!("{}.{}", s.len(), s)
+    // The length prefix counts Unicode characters (code points), not UTF-8
+    // bytes: guacd's parser reads that many characters (#377).
+    format!("{}.{}", s.chars().count(), s)
 }
 
 #[derive(Debug)]
@@ -370,19 +370,31 @@ mod tests {
     }
 
     #[test]
-    fn parse_rejects_split_multibyte_char() {
-        // '€' is three bytes (E2 82 AC). Claiming length 2 would split the
-        // char on a non-boundary — parser must reject rather than panic.
-        let bad = "2.€";
-        let err = Instruction::parse(bad).unwrap_err();
+    fn parse_rejects_length_longer_than_multibyte_data() {
+        // '€' is one character (three bytes); a length of 3 counts
+        // characters, so the element is truncated.
+        let err = Instruction::parse("3.€").unwrap_err();
         assert!(matches!(err, ParseError::Truncated));
     }
 
     #[test]
     fn parse_accepts_correct_multibyte_length() {
-        // Correct byte-length for '€' is 3.
-        let inst = Instruction::parse("3.€").unwrap();
+        // The length counts characters: '€' is 1.
+        let inst = Instruction::parse("1.€,2.é’").unwrap();
         assert_eq!(inst.opcode, "€");
+        assert_eq!(inst.args, vec!["é’"]);
+    }
+
+    #[test]
+    fn encode_counts_characters_not_bytes() {
+        // #377: a password with a typographic apostrophe, an accent or an
+        // emoji must carry its length in characters, as guacd expects.
+        let inst = Instruction::new("connect", vec!["Example’2026".into(), "é😀".into()]);
+        let wire = inst.encode();
+        assert_eq!(wire, "7.connect,12.Example’2026,2.é😀;");
+        let back = Instruction::parse(&wire).unwrap();
+        assert_eq!(back, inst);
+        assert_eq!(last_instruction_boundary(wire.as_bytes()), Some(wire.len()));
     }
 
     #[test]
