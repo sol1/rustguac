@@ -275,6 +275,7 @@ Controls session recording behaviour and disk management.
 | `enabled` | bool | `true` | Whether recording is enabled globally. |
 | `max_disk_percent` | integer | `80` | Delete oldest recordings when disk usage exceeds this percent. 0 = disabled. |
 | `max_recordings` | integer | `0` | Keep at most this many recordings globally. 0 = unlimited. |
+| `max_age_days` | integer | `0` | Delete recordings last written more than this many days ago. A recording still being written is kept until its session ends (at most `session_max_duration_secs`). 0 = keep regardless of age. |
 | `rotation_interval_secs` | integer | `300` | How often (seconds) to run the rotation check. |
 | `typescript_path` | string | (unset) | Directory for SSH typescript (raw terminal text) files. Unset = disabled. See below. |
 | `typescript_name` | string | `{connection}-{user}-{date}-{time}` | Filename template for typescripts. Tokens listed below. |
@@ -293,6 +294,7 @@ Controls session recording behaviour and disk management.
 enabled = true
 max_disk_percent = 80
 max_recordings = 1000
+max_age_days = 90
 rotation_interval_secs = 300
 ```
 

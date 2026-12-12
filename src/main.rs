@@ -1575,12 +1575,16 @@ async fn run_server(config: Config, database: Db) {
     // Spawn recording rotation background task
     {
         let rec_config = manager.recording_config();
-        if rec_config.max_disk_percent > 0 || rec_config.max_recordings > 0 {
+        if rec_config.max_disk_percent > 0
+            || rec_config.max_recordings > 0
+            || rec_config.max_age_days > 0
+        {
             let interval_secs = rec_config.rotation_interval_secs.max(30);
             tracing::info!(
-                "Recording rotation enabled (max_disk={}%, max_count={}, interval={}s)",
+                "Recording rotation enabled (max_disk={}%, max_count={}, max_age={}d, interval={}s)",
                 rec_config.max_disk_percent,
                 rec_config.max_recordings,
+                rec_config.max_age_days,
                 interval_secs
             );
             let rot_manager = manager.clone();
