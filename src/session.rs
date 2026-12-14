@@ -2689,6 +2689,10 @@ impl SessionManager {
     /// Reap active sessions that have exceeded the max duration.
     /// Returns the number of sessions reaped.
     pub async fn reap_expired_sessions(&self) -> usize {
+        // 0 means no limit (#388), not "every session has already expired".
+        if self.config.session_max_duration_secs == 0 {
+            return 0;
+        }
         let max_duration = std::time::Duration::from_secs(self.config.session_max_duration_secs);
         let now = Utc::now();
         let mut to_delete = Vec::new();
@@ -3845,6 +3849,19 @@ mod tests {
             .await
             .insert(id, Arc::new(Mutex::new(session)));
         id
+    }
+
+    #[tokio::test]
+    async fn max_duration_zero_disables_the_reaper() {
+        // #388: 0 is documented as "no limit", but it reaped every session.
+        for (limit, expect) in [(0u64, 0usize), (60, 1)] {
+            let mut mgr = new_manager_for_tests();
+            mgr.config.session_max_duration_secs = limit;
+            let mut session = seed_test_session("owner-secret");
+            session.created_at = Utc::now() - chrono::Duration::hours(1);
+            insert_session(&mgr, session).await;
+            assert_eq!(mgr.reap_expired_sessions().await, expect, "limit {limit}");
+        }
     }
 
     #[tokio::test]

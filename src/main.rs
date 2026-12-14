@@ -1428,12 +1428,16 @@ async fn run_server(config: Config, database: Db) {
     });
 
     // Log session max duration setting
-    let max_dur_hours = config.session_max_duration_secs as f64 / 3600.0;
-    tracing::info!(
-        "Session max duration: {:.1}h ({}s)",
-        max_dur_hours,
-        config.session_max_duration_secs
-    );
+    if config.session_max_duration_secs == 0 {
+        tracing::info!("Session max duration: disabled");
+    } else {
+        let max_dur_hours = config.session_max_duration_secs as f64 / 3600.0;
+        tracing::info!(
+            "Session max duration: {:.1}h ({}s)",
+            max_dur_hours,
+            config.session_max_duration_secs
+        );
+    }
 
     // Store drive config for shutdown cleanup (before config is moved)
     let shutdown_drive_config = config.drive.clone();
