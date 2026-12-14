@@ -2133,10 +2133,6 @@ fn build_vault_http_client(config: &VaultConfig) -> Result<reqwest::Client, Vaul
             .map_err(|e| VaultError::Auth(format!("failed to create HTTP client: {}", e)));
     }
 
-    // Ensure ring crypto provider is available (needed when building rustls ClientConfig
-    // directly rather than through reqwest's builder).
-    let _ = rustls::crypto::ring::default_provider().install_default();
-
     // Build a rustls ClientConfig directly — this bypasses reqwest::Identity::from_pem()
     // which can fail with the rustls backend for valid PKCS#8 keys from OpenBao/Vault PKI.
     let mut root_store = rustls::RootCertStore::empty();
@@ -2223,11 +2219,11 @@ fn build_vault_http_client(config: &VaultConfig) -> Result<reqwest::Client, Vaul
         );
 
         let builder = if config.tls_skip_verify {
-            rustls::ClientConfig::builder()
+            tls_client_builder()
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoVerifier))
         } else {
-            rustls::ClientConfig::builder().with_root_certificates(root_store)
+            tls_client_builder().with_root_certificates(root_store)
         };
 
         builder
@@ -2241,12 +2237,12 @@ fn build_vault_http_client(config: &VaultConfig) -> Result<reqwest::Client, Vaul
     } else {
         // CA cert only (no mTLS) or tls_skip_verify
         if config.tls_skip_verify {
-            rustls::ClientConfig::builder()
+            tls_client_builder()
                 .dangerous()
                 .with_custom_certificate_verifier(Arc::new(NoVerifier))
                 .with_no_client_auth()
         } else {
-            rustls::ClientConfig::builder()
+            tls_client_builder()
                 .with_root_certificates(root_store)
                 .with_no_client_auth()
         }
@@ -2293,10 +2289,21 @@ impl rustls::client::danger::ServerCertVerifier for NoVerifier {
     }
 
     fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-        rustls::crypto::ring::default_provider()
+        rustls::crypto::aws_lc_rs::default_provider()
             .signature_verification_algorithms
             .supported_schemes()
     }
+}
+
+/// A rustls client config builder on the aws-lc-rs provider (post-quantum key
+/// exchange preferred), TLS 1.2 and 1.3. Named explicitly rather than taken
+/// from the process default, which rustls 0.23.49 deprecates.
+pub fn tls_client_builder() -> rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier> {
+    rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .expect("aws-lc-rs supports TLS 1.2 and 1.3")
 }
 
 /// Validate that a folder or entry name is safe (alphanumeric, hyphens, underscores, dots — no path traversal).

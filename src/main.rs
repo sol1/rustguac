@@ -276,7 +276,7 @@ enum Command {
 async fn main() {
     // Install rustls crypto provider before any TLS usage (reqwest, axum-server, etc.)
     // Required when both ring and aws-lc-rs features are present.
-    rustls::crypto::ring::default_provider()
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .expect("Failed to install rustls crypto provider");
 
@@ -2092,7 +2092,7 @@ fn build_guacd_tls(config: &Config) -> Option<tokio_rustls::TlsConnector> {
             .unwrap_or_else(|e| panic!("Failed to add guacd cert to root store: {}", e));
     }
 
-    let tls_config = tokio_rustls::rustls::ClientConfig::builder()
+    let tls_config = vault::tls_client_builder()
         .with_root_certificates(root_store)
         .with_no_client_auth();
 
