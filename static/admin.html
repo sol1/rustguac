@@ -53,7 +53,9 @@
         <div class="status-card"><div class="label">Disk Usage</div><div class="value" id="ss-disk">—</div></div>
         <div class="status-card"><div class="label">Vault</div><div class="value" id="ss-vault">—</div></div>
         <div class="status-card"><div class="label">Features</div><div class="value" id="ss-features" style="font-size:1em"></div></div>
+        <div class="status-card"><div class="label">Web Sessions</div><div class="value" id="ss-web" style="font-size:1em">—</div><div class="detail" id="ss-web-detail"></div></div>
     </div>
+    <div id="ss-web-warnings"></div>
 
     </section>
 
@@ -581,6 +583,48 @@
                 feat += '<span class="feat-tag ' + (d.features.tls ? 'feat-on' : 'feat-off') + '">TLS</span>';
                 feat += '<span class="feat-tag ' + (d.vault.configured ? 'feat-on' : 'feat-off') + '">Vault</span>';
                 document.getElementById('ss-features').innerHTML = feat;
+            });
+            loadWebStatus();
+        }
+
+        // Web sessions: which modes can run here, warnings for missing parts.
+        function loadWebStatus() {
+            fetch('/api/web/status', { headers: apiHeaders(), credentials: 'same-origin' })
+            .then(function(r) { return r.ok ? r.json() : null; })
+            .then(function(w) {
+                if (!w) return;
+                var c = w.container, h = w.host;
+                var modeName = w.default_mode === 'host' ? 'Host' : 'Containers';
+                var valueEl = document.getElementById('ss-web');
+                valueEl.textContent = modeName + ' (' + w.default_browser + ')';
+                var detail = [];
+                detail.push('Containers: ' + (c.runtime ? c.runtime : 'unavailable'));
+                detail.push('Host: ' + (!w.allow_host_mode ? 'off' : (h.ready ? 'available' : 'missing parts')));
+                detail.push('Proxy: ' + w.default_proxy + (w.proxy_filter ? '' : ' (unfiltered)'));
+                document.getElementById('ss-web-detail').textContent = detail.join(' \u00b7 ');
+                var warn = [];
+                if (!c.runtime) {
+                    warn.push((w.default_mode === 'container' ? 'Web sessions run in containers by default, but the container runtime is not reachable: ' : 'Container mode is unavailable: ') + (c.error || 'unknown error') + '.');
+                } else {
+                    var missing = c.images.filter(function(i) { return !i.present; }).map(function(i) { return i.image; });
+                    if (missing.length) warn.push('Not pulled yet: ' + missing.join(', ') + (c.ready ? ' (pulled on first use).' : '. Pull them, or set [web] pull_images = true.'));
+                }
+                if (w.allow_host_mode && !h.ready) {
+                    var parts = [];
+                    if (!h.xvnc.found) parts.push(h.xvnc.path);
+                    if (!h.chromium.found) parts.push(h.chromium.path);
+                    warn.push((w.default_mode === 'host' ? 'Web sessions run on this host by default, but ' : 'Host mode is allowed, but ') + parts.join(' and ') + (parts.length > 1 ? ' are' : ' is') + ' missing.');
+                }
+                var ok = (w.default_mode === 'container' ? c.ready : h.ready);
+                valueEl.style.color = ok ? 'var(--accent)' : 'var(--primary)';
+                var box = document.getElementById('ss-web-warnings');
+                box.innerHTML = '';
+                warn.forEach(function(t) {
+                    var d = document.createElement('div');
+                    d.className = 'web-warning';
+                    d.textContent = t;
+                    box.appendChild(d);
+                });
             });
         }
 

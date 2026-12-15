@@ -1305,6 +1305,39 @@
                     <input type="text" id="em-banner" placeholder="Shown before session starts (user must click Continue)">
                 </label>
                 <div style="margin-top:1em;padding-top:0.8em;border-top:1px solid var(--border)">
+                    <label>Runs in
+                        <select id="em-web-mode">
+                            <option value="">Site default</option>
+                            <option value="container">A container</option>
+                            <option value="host">This host (no container)</option>
+                        </select>
+                    </label>
+                    <label>Browser
+                        <select id="em-web-browser">
+                            <option value="">Site default</option>
+                            <option value="chromium">Chromium</option>
+                            <option value="firefox">Firefox</option>
+                        </select>
+                    </label>
+                    <div id="em-web-proxy-fields">
+                        <label>Proxy route
+                            <select id="em-web-proxy">
+                                <option value="">Site default</option>
+                                <option value="direct">Direct from rustguac</option>
+                            </select>
+                        </label>
+                        <label>Filtering
+                            <select id="em-web-proxy-filter">
+                                <option value="">Site default</option>
+                                <option value="on">rustguac applies allowed domains and networks</option>
+                                <option value="off">Off: the upstream proxy filters everything</option>
+                            </select>
+                        </label>
+                    </div>
+                    <div class="field-hint">A container has no network of its own: everything it opens goes through rustguac's proxy, and nothing is kept after the session. This host runs Chromium as the rustguac user, as before 1.16.</div>
+                    <div id="em-web-warnings"></div>
+                </div>
+                <div style="margin-top:1em;padding-top:0.8em;border-top:1px solid var(--border)">
                     <label style="cursor:pointer;color:var(--accent);font-size:0.95em" id="em-automation-toggle">
                         <span id="em-automation-arrow">&#9654;</span> Automation
                     </label>
@@ -1321,7 +1354,7 @@
                                 <option value="">None</option>
                             </select>
                         </label>
-                        <div class="field-hint">Server-side script from the scripts directory. Receives CDP port and credentials as env vars. Runs after Chromium spawns.</div>
+                        <div class="field-hint">Server-side script from the scripts directory. Receives CDP port and credentials as env vars. Runs after Chromium starts (Chromium only).</div>
                         <div style="margin-top:0.8em;padding-top:0.8em;border-top:1px solid var(--border)">
                             <label style="cursor:pointer;color:var(--accent);font-size:0.95em" id="em-autofill-toggle">
                                 <span id="em-autofill-arrow">&#9654;</span> Autofill
@@ -1339,7 +1372,7 @@
                         <span id="em-allowed-domains-arrow">&#9654;</span> Allowed Domains
                     </label>
                     <div id="em-allowed-domains-fields" style="display:none">
-                        <div class="field-hint" style="margin-bottom:0.5em">Restrict which domains the browser can reach. When set, all other domains are blocked via DNS. Leave empty to allow all sites.</div>
+                        <div class="field-hint" style="margin-bottom:0.5em">Restrict which domains the browser can reach. In a container, rustguac's proxy refuses every other host; on this host, Chromium blocks them in its DNS. A domain also allows its subdomains; <code>*.example.com</code> allows subdomains only. Leave empty to allow all sites (the server's allowed networks still apply).</div>
                         <div id="em-allowed-domains-list"></div>
                         <button type="button" id="em-allowed-domains-add" style="margin-top:0.3em;padding:0.3em 0.8em;font-size:0.85em;background:var(--input);color:var(--accent);border:1px solid var(--border);border-radius:4px;cursor:pointer">+ Add domain</button>
                     </div>
@@ -4956,6 +4989,7 @@
             else if (val === 'web') {
                 document.getElementById('em-web-fields').style.display = '';
                 loadLoginScripts(function() { populateLoginScriptDropdown(''); });
+                loadWebRuntime();
             }
             else if (val === 'vdi') document.getElementById('em-vdi-fields').style.display = '';
             // Show drive option for SSH and RDP only
@@ -5135,6 +5169,105 @@
         });
 
         // Toggle Allowed Domains fields visibility
+        // ── Web sessions: mode, browser and proxy per entry (1.16) ──
+        var webRuntime = null;      // /api/web/status, fetched once per page
+        var webRuntimeWanted = null; // values to select once the status is in
+
+        function loadWebRuntime(values) {
+            webRuntimeWanted = values || null;
+            if (webRuntime) { applyWebRuntime(); return; }
+            fetch('/api/web/status', { headers: apiHeaders(), credentials: 'same-origin' })
+            .then(function(r) { return r.ok ? r.json() : null; })
+            .then(function(w) { webRuntime = w; applyWebRuntime(); })
+            .catch(function() { applyWebRuntime(); });
+        }
+
+        function setOptionLabel(sel, value, text) {
+            for (var i = 0; i < sel.options.length; i++) {
+                if (sel.options[i].value === value) { sel.options[i].textContent = text; return; }
+            }
+        }
+
+        function applyWebRuntime() {
+            var w = webRuntime;
+            var modeSel = document.getElementById('em-web-mode');
+            var browserSel = document.getElementById('em-web-browser');
+            var proxySel = document.getElementById('em-web-proxy');
+            var filterSel = document.getElementById('em-web-proxy-filter');
+            if (w) {
+                setOptionLabel(modeSel, '', 'Site default (' + (w.default_mode === 'host' ? 'this host' : 'a container') + ')');
+                setOptionLabel(browserSel, '', 'Site default (' + (w.default_browser === 'firefox' ? 'Firefox' : 'Chromium') + ')');
+                setOptionLabel(proxySel, '', 'Site default (' + (w.default_proxy === 'direct' ? 'direct' : w.default_proxy) + ')');
+                setOptionLabel(filterSel, '', 'Site default (' + (w.proxy_filter ? 'on' : 'off') + ')');
+                // Upstream names from [web.upstreams].
+                while (proxySel.options.length > 2) proxySel.remove(2);
+                (w.upstreams || []).forEach(function(name) {
+                    var o = document.createElement('option');
+                    o.value = name;
+                    o.textContent = 'Through ' + name;
+                    proxySel.appendChild(o);
+                });
+            }
+            if (webRuntimeWanted) {
+                var want = webRuntimeWanted;
+                // Keep a stored value the select doesn't list (e.g. an upstream
+                // since removed from config) so saving doesn't silently drop it.
+                [[modeSel, want.mode], [browserSel, want.browser], [proxySel, want.proxy], [filterSel, want.filter]].forEach(function(p) {
+                    var sel = p[0], v = p[1] || '';
+                    var found = false;
+                    for (var i = 0; i < sel.options.length; i++) if (sel.options[i].value === v) found = true;
+                    if (!found) {
+                        var o = document.createElement('option');
+                        o.value = v;
+                        o.textContent = v + ' (not configured)';
+                        sel.appendChild(o);
+                    }
+                    sel.value = v;
+                });
+                webRuntimeWanted = null;
+            }
+            updateWebRuntimeWarnings();
+        }
+
+        function updateWebRuntimeWarnings() {
+            var w = webRuntime;
+            var box = document.getElementById('em-web-warnings');
+            box.innerHTML = '';
+            var mode = document.getElementById('em-web-mode').value || (w ? w.default_mode : 'container');
+            var browser = document.getElementById('em-web-browser').value || (w ? w.default_browser : 'chromium');
+            var proxy = document.getElementById('em-web-proxy').value || (w ? w.default_proxy : 'direct');
+            var filterV = document.getElementById('em-web-proxy-filter').value;
+            var filter = filterV ? filterV === 'on' : (w ? w.proxy_filter : true);
+            document.getElementById('em-web-proxy-fields').style.display = mode === 'host' ? 'none' : '';
+            var warn = [];
+            if (w) {
+                if (mode === 'container' && !w.container.ready) {
+                    warn.push('Containers are not available on this server: ' + (w.container.error || 'the browser images are missing and pull_images is off') + '. This entry will not open until that is fixed.');
+                } else if (mode === 'container') {
+                    var img = (w.container.images || []).filter(function(i) { return i.browser === browser; })[0];
+                    if (img && !img.present) warn.push(img.image + ' is not on this server yet; the first session pulls it, which can take a minute.');
+                }
+                if (mode === 'host' && !w.allow_host_mode) warn.push('Host mode is turned off on this server ([web] allow_host_mode), so this entry will not open.');
+                else if (mode === 'host' && !w.host.ready) warn.push('Xvnc or Chromium is missing on this server, so host mode will not start.');
+                if (mode === 'container' && proxy !== 'direct' && (w.upstreams || []).indexOf(proxy) < 0) warn.push('The proxy "' + proxy + '" is not defined in [web.upstreams] on this server.');
+            }
+            if (mode === 'host' && browser === 'firefox') warn.push('Host mode runs Chromium only. Choose a container for Firefox.');
+            if (browser === 'firefox' && document.getElementById('em-login-script').value) warn.push('Login scripts drive Chromium only.');
+            if (mode === 'host') warn.push('On this host the browser runs as the rustguac user, and allowed domains are only enforced inside Chromium.');
+            if (mode !== 'host' && !filter && proxy === 'direct') warn.push('Filtering can only be turned off when traffic goes through an upstream proxy.');
+            if (mode !== 'host' && !filter && proxy !== 'direct') warn.push('rustguac will not apply this entry\'s allowed domains or the server\'s allowed networks: the upstream proxy decides everything.');
+            warn.forEach(function(t) {
+                var d = document.createElement('div');
+                d.className = 'web-warning';
+                d.textContent = t;
+                box.appendChild(d);
+            });
+        }
+
+        ['em-web-mode', 'em-web-browser', 'em-web-proxy', 'em-web-proxy-filter', 'em-login-script'].forEach(function(id) {
+            document.getElementById(id).addEventListener('change', updateWebRuntimeWarnings);
+        });
+
         document.getElementById('em-allowed-domains-toggle').addEventListener('click', function() {
             var fields = document.getElementById('em-allowed-domains-fields');
             var arrow = document.getElementById('em-allowed-domains-arrow');
@@ -5840,6 +5973,14 @@
                 if (wpw) entry.password = wpw;
                 var ls = document.getElementById('em-login-script').value.trim();
                 if (ls) entry.login_script = ls;
+                var wm = document.getElementById('em-web-mode').value;
+                if (wm) entry.web_mode = wm;
+                var wb = document.getElementById('em-web-browser').value;
+                if (wb) entry.browser = wb;
+                var wp = document.getElementById('em-web-proxy').value;
+                if (wp) entry.web_proxy = wp;
+                var wf = document.getElementById('em-web-proxy-filter').value;
+                if (wf) entry.web_proxy_filter = (wf === 'on');
                 // Serialize autofill rows
                 var afValid = autofillRows.filter(function(r) { return r.url && r.url.trim(); });
                 if (afValid.length > 0) {
@@ -6037,6 +6178,12 @@
                     document.getElementById('em-banner').value = entryData.banner || '';
                     document.getElementById('em-web-username').value = entryData.username || '';
                     loadLoginScripts(function() { populateLoginScriptDropdown(entryData.login_script || ''); });
+                    loadWebRuntime({
+                        mode: entryData.web_mode || '',
+                        browser: entryData.browser || '',
+                        proxy: entryData.web_proxy || '',
+                        filter: entryData.web_proxy_filter === true ? 'on' : (entryData.web_proxy_filter === false ? 'off' : '')
+                    });
                     // Auto-expand automation if any automation fields are set
                     if (entryData.username || entryData.login_script || entryData.autofill) {
                         document.getElementById('em-automation-fields').style.display = '';
@@ -6261,6 +6408,10 @@
             document.getElementById('em-web-username').value = '';
             document.getElementById('em-web-password').value = '';
             document.getElementById('em-login-script').value = '';
+            ['em-web-mode', 'em-web-browser', 'em-web-proxy', 'em-web-proxy-filter'].forEach(function(id) {
+                document.getElementById(id).value = '';
+            });
+            document.getElementById('em-web-warnings').innerHTML = '';
             document.getElementById('em-automation-fields').style.display = 'none';
             document.getElementById('em-automation-arrow').innerHTML = '&#9654;';
             autofillRows = [];

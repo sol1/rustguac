@@ -809,6 +809,31 @@ pub async fn create_ws_ticket(
     (StatusCode::OK, Json(json!({"ticket": ticket})))
 }
 
+/// GET /api/web/status: which web session modes can run here, the site
+/// defaults and the upstream proxy names. For the entry editor (connections
+/// editors), ad-hoc users and the admin page.
+pub async fn web_status(
+    State(manager): State<AppState>,
+    identity: Option<Extension<AuthIdentity>>,
+) -> impl IntoResponse {
+    let allowed = identity
+        .as_ref()
+        .map(|Extension(id)| {
+            id.has_perm(Perm::ConnectionsEdit)
+                || id.has_perm(Perm::AdminSystem)
+                || id.has_perm(Perm::ConnectionsAdhoc)
+        })
+        .unwrap_or(false);
+    if !allowed {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "insufficient permissions"})),
+        )
+            .into_response();
+    }
+    Json(manager.web().status().await).into_response()
+}
+
 /// GET /api/system/status — System info for admin panel. Admin only.
 pub async fn system_status(
     State(manager): State<AppState>,

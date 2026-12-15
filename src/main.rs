@@ -1783,6 +1783,7 @@ async fn run_server(config: Config, database: Db) {
         )
         // Login scripts listing
         .route("/api/login-scripts", get(api::list_login_scripts))
+        .route("/api/web/status", get(api::web_status))
         .route(
             "/api/pre-connect-scripts",
             get(api::list_pre_connect_scripts),

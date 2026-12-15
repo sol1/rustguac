@@ -1195,3 +1195,12 @@ html:not([data-role-level="4"]) .admin-only { display: none !important; }
 .um-kb { padding: 0 var(--s-3) var(--s-2); }
 .um-kb select { width: 100%; }
 .um-kb-hint { margin-top: var(--s-1); font-size: var(--fz-xs); color: var(--text-dim); }
+
+/* Web sessions: a mode's parts are missing (admin page, entry editor). */
+.web-warning {
+    margin: 0.5em 0;
+    padding: 0.5em 0.8em;
+    border-left: 3px solid var(--primary);
+    background: var(--input);
+    font-size: 0.9em;
+}
