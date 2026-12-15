@@ -4,7 +4,7 @@ FROM debian:trixie-slim
 RUN apt-get update \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         tigervnc-standalone-server firefox-esr socat ca-certificates \
-        fonts-dejavu-core fonts-liberation2 fonts-noto-color-emoji \
+        fonts-dejavu-core fonts-liberation2 fonts-noto-color-emoji fonts-wqy-microhei \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /usr/lib/firefox-esr/distribution /home/browser \
     && rm -f /usr/lib/firefox-esr/distribution/policies.json \

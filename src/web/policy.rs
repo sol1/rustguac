@@ -56,6 +56,7 @@ fn chromium(input: &PolicyInput) -> Value {
         "DefaultBrowserSettingEnabled": false,
         "MetricsReportingEnabled": false,
         "BackgroundModeEnabled": false,
+        "ComponentUpdatesEnabled": false,
         "SafeBrowsingProtectionLevel": 0,
         "SpellCheckServiceEnabled": false,
         "TranslateEnabled": false,
