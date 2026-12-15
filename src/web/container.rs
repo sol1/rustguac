@@ -462,6 +462,15 @@ impl ContainerDriver {
         } else {
             None
         };
+        // Chromium opens DevTools before its first tab. A login script that
+        // connects in that gap finds no page, opens its own and drives that
+        // one while the user watches the session's tab, so wait for the tab.
+        if let Some(port) = cdp_port {
+            if let Err(e) = wait_for_cdp_page(port, ready).await {
+                tracing::warn!(session_id = %spec.session_id, error = %e,
+                    "Browser tab not visible over DevTools yet; starting the login script anyway");
+            }
+        }
 
         tracing::info!(session_id = %spec.session_id, container = %name,
             browser = choice.browser.as_str(), vnc_port, filter = choice.filter,
@@ -656,6 +665,39 @@ async fn wait_for_vnc(sock: &Path, limit: Duration) -> Result<(), String> {
         .map_err(|_| format!("no VNC display after {} s", limit.as_secs()))
 }
 
+/// Wait until DevTools on `port` lists a page with a web URL (the session's
+/// first tab).
+async fn wait_for_cdp_page(port: u16, limit: Duration) -> Result<(), String> {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!("http://127.0.0.1:{}/json/list", port);
+    let attempt = async {
+        loop {
+            if let Ok(resp) = client.get(&url).send().await {
+                if let Ok(targets) = resp.json::<Vec<serde_json::Value>>().await {
+                    if targets.iter().any(cdp_target_is_tab) {
+                        return;
+                    }
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(limit, attempt)
+        .await
+        .map_err(|_| format!("no tab after {} s", limit.as_secs()))
+}
+
+fn cdp_target_is_tab(t: &serde_json::Value) -> bool {
+    t["type"] == "page"
+        && t["url"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
+}
+
 /// Relay a fresh loopback TCP port to a Unix socket until `cancel` fires.
 async fn relay(sock: PathBuf, cancel: CancellationToken) -> std::io::Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
@@ -713,6 +755,23 @@ mod tests {
     /// Needs a container runtime and locally built images:
     ///   RG_WEB_TEST_CHROMIUM=zz-rgweb-chromium:dev RG_WEB_TEST_FIREFOX=zz-rgweb-firefox:dev \
     ///     cargo test web::container -- --ignored --nocapture
+    #[test]
+    fn cdp_tab_detection() {
+        use serde_json::json;
+        assert!(cdp_target_is_tab(
+            &json!({"type": "page", "url": "https://x.test/"})
+        ));
+        assert!(!cdp_target_is_tab(
+            &json!({"type": "page", "url": "chrome://omnibox-popup.top-chrome/"})
+        ));
+        assert!(!cdp_target_is_tab(
+            &json!({"type": "page", "url": "about:blank"})
+        ));
+        assert!(!cdp_target_is_tab(
+            &json!({"type": "service_worker", "url": "https://x.test/sw.js"})
+        ));
+    }
+
     #[tokio::test]
     #[ignore]
     async fn container_session_end_to_end() {

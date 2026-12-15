@@ -264,7 +264,10 @@ impl BrowserManager {
             "--noerrdialogs",
             "--disable-infobars",
             "--disable-translate",
-            "--disable-features=TranslateUI,VizDisplayCompositor,AutofillServerCommunication,MediaRouter,PasswordImport",
+            // WebUIOmnibox*: Chromium 156+ keeps hidden omnibox popup pages
+            // that DevTools clients list as pages, so a login script taking
+            // the first page drove an invisible one.
+            "--disable-features=TranslateUI,VizDisplayCompositor,AutofillServerCommunication,MediaRouter,PasswordImport,WebUIOmniboxPopup,WebUIOmniboxFullPopup,WebUIOmniboxAimPopup",
             // GPU / rendering — safe for headless VMs without GPU
             "--disable-gpu",
             "--disable-gpu-compositing",

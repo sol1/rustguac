@@ -20,7 +20,7 @@ set -- \
     --noerrdialogs \
     --disable-infobars \
     --disable-translate \
-    --disable-features=TranslateUI,AutofillServerCommunication,MediaRouter,PasswordImport \
+    --disable-features=TranslateUI,AutofillServerCommunication,MediaRouter,PasswordImport,WebUIOmniboxPopup,WebUIOmniboxFullPopup,WebUIOmniboxAimPopup \
     --disable-background-networking \
     --disable-component-update \
     --disable-sync \

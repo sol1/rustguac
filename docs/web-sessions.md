@@ -494,7 +494,11 @@ async function main() {
 
     console.log(`[login] Connecting to CDP on port ${creds.cdpPort}...`);
     const browser = await connectCDP(creds.cdpPort);
-    const page = browser.contexts()[0]?.pages()[0];
+    // The session's tab. Chromium can list internal chrome:// pages too,
+    // which the user never sees, so skip those.
+    const pages = browser.contexts()[0]?.pages() || [];
+    const page = pages.find(p => /^https?:/.test(p.url()))
+        || pages.find(p => !p.url().startsWith('chrome'));
     if (!page) {
         console.error('[login] No page found');
         await browser.close();
