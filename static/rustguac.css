@@ -346,6 +346,7 @@ tbody tr:last-child td { border-bottom: none; }
 .status-completed { color: var(--status-completed); }
 .status-error { color: var(--status-error); }
 .status-expired { color: var(--status-expired); }
+.status-interrupted { color: var(--status-expired); }
 .status-disabled { color: var(--primary); }
 
 /* ── Session type badges ─────────────────────────────── */
