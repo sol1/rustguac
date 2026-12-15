@@ -194,7 +194,9 @@ EOF
 RUN chown rustguac:rustguac /opt/rustguac && \
     chown -R rustguac:rustguac /opt/rustguac/data /opt/rustguac/recordings \
     /opt/rustguac/tls /opt/rustguac/certs /opt/rustguac/drives \
-    /opt/rustguac/scripts /opt/rustguac/vdi-homes /opt/rustguac/config.toml.default
+    /opt/rustguac/scripts /opt/rustguac/vdi-homes /opt/rustguac/config.toml.default && \
+    mkdir -p /run/rustguac/web && chown -R rustguac:rustguac /run/rustguac && \
+    chmod 0700 /run/rustguac/web
 
 COPY entrypoint.sh /opt/rustguac/entrypoint.sh
 RUN chmod +x /opt/rustguac/entrypoint.sh

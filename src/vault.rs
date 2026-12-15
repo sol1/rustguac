@@ -437,10 +437,22 @@ pub struct AddressBookEntry {
     /// $USERNAME and $PASSWORD are substituted from the entry's credentials.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofill: Option<String>,
-    /// Allowed domains for web sessions. When set, Chromium can only reach
-    /// these domains (plus localhost). Uses --host-rules to block all others.
+    /// Allowed domains for web sessions. Container mode: enforced by
+    /// rustguac's proxy. Host mode: Chromium `--host-rules`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_domains: Option<Vec<String>>,
+    /// Web: "chromium" or "firefox"; unset = site default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<String>,
+    /// Web: "container" or "host"; unset = site default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_mode: Option<String>,
+    /// Web: "direct" or an `[web.upstreams]` name; unset = site default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_proxy: Option<String>,
+    /// Web: false relays to the upstream unfiltered; unset = site default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_proxy_filter: Option<bool>,
     /// VNC: resize the server's screen to the browser window. Off unless set:
     /// only servers with a virtual screen (Xvnc, TigerVNC) can resize.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -743,6 +755,14 @@ pub struct EntryInfo {
     /// Allowed domains for web sessions.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allowed_domains: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_proxy: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_proxy_filter: Option<bool>,
     /// VNC: resize the server's screen to the browser window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vnc_resize: Option<bool>,
@@ -978,6 +998,10 @@ impl From<(&str, &AddressBookEntry)> for EntryInfo {
             login_script: e.login_script.clone(),
             autofill: e.autofill.clone(),
             allowed_domains: e.allowed_domains.clone(),
+            browser: e.browser.clone(),
+            web_mode: e.web_mode.clone(),
+            web_proxy: e.web_proxy.clone(),
+            web_proxy_filter: e.web_proxy_filter,
             vnc_resize: e.vnc_resize,
             vnc_network: e.vnc_network.clone(),
             disable_copy: e.disable_copy,

@@ -1,0 +1,11 @@
+#!/bin/sh
+# Start Firefox for a rustguac web session. $1 = URL.
+# Proxy and lockdown come from policy.json (linked into distribution/).
+set -eu
+PROFILE="$HOME/profile"
+mkdir -p "$PROFILE"
+if [ -d /run/rg/seed ]; then
+    cp -R /run/rg/seed/. "$PROFILE/"
+fi
+exec firefox-esr --no-remote --profile "$PROFILE" --kiosk \
+    --width "$RG_WIDTH" --height "$RG_HEIGHT" "$1"

@@ -1,0 +1,43 @@
+#!/bin/sh
+# Start Chromium for a rustguac web session. $1 = URL.
+set -eu
+PROFILE="$HOME/profile"
+mkdir -p "$PROFILE"
+if [ -d /run/rg/seed ]; then
+    cp -R /run/rg/seed/. "$PROFILE/"
+fi
+
+set -- \
+    --kiosk \
+    --no-first-run \
+    --no-default-browser-check \
+    --noerrdialogs \
+    --disable-infobars \
+    --disable-translate \
+    --disable-features=TranslateUI,AutofillServerCommunication,MediaRouter,PasswordImport \
+    --disable-background-networking \
+    --disable-component-update \
+    --disable-sync \
+    --disable-breakpad \
+    --disable-crash-reporter \
+    --disable-dev-shm-usage \
+    --disable-gpu \
+    --disable-gpu-compositing \
+    --disable-software-rasterizer \
+    --use-gl=angle \
+    --use-angle=swiftshader \
+    --in-process-gpu \
+    --password-store=basic \
+    --proxy-server=http://127.0.0.1:3128 \
+    "--proxy-bypass-list=<-loopback>" \
+    --window-position=0,0 \
+    "--window-size=${RG_WIDTH},${RG_HEIGHT}" \
+    "--user-data-dir=$PROFILE" \
+    "$@"
+
+if [ "${RG_CDP:-0}" = 1 ]; then
+    set -- --remote-debugging-address=127.0.0.1 --remote-debugging-port=9222 "$@"
+    socat UNIX-LISTEN:/run/rg/cdp.sock,fork,mode=600 TCP:127.0.0.1:9222 &
+fi
+
+exec chromium "$@"

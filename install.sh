@@ -616,6 +616,9 @@ WorkingDirectory=$PREFIX
 ExecStart=$PREFIX/bin/rustguac --config $PREFIX/config.toml serve
 Restart=on-failure
 RestartSec=5
+# /run/rustguac/web holds the sockets of container web sessions.
+RuntimeDirectory=rustguac
+RuntimeDirectoryMode=0750
 Environment=RUST_LOG=info
 
 [Install]

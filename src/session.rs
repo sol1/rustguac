@@ -1,9 +1,10 @@
-use crate::browser::{BrowserManager, BrowserSession};
+use crate::browser::BrowserManager;
 use crate::config::{Config, DriveConfig};
 use crate::drive;
 use crate::guacd;
 use crate::guacd::GuacdStream;
 use crate::tunnel;
+use crate::web::{WebManager, WebSession};
 use chrono::{DateTime, Utc};
 use ipnetwork::IpNetwork;
 use rand::RngExt;
@@ -117,6 +118,19 @@ pub struct CreateSessionRequest {
     pub autofill: Option<String>,
     /// Allowed domains for web sessions. When set, Chromium can only reach these domains.
     pub allowed_domains: Option<Vec<String>>,
+    /// Web: browser to run ("chromium" or "firefox"); unset = site default.
+    #[serde(default)]
+    pub browser: Option<String>,
+    /// Web: "container" or "host"; unset = site default. Entries only: an
+    /// ad-hoc request always gets the site's mode and proxy settings.
+    #[serde(default, skip_deserializing)]
+    pub web_mode: Option<String>,
+    /// Web: "direct" or an `[web.upstreams]` name. Entries only.
+    #[serde(default, skip_deserializing)]
+    pub web_proxy: Option<String>,
+    /// Web: whether rustguac's proxy filters. Entries only.
+    #[serde(default, skip_deserializing)]
+    pub web_proxy_filter: Option<bool>,
     /// Disable clipboard copy (server → client).
     /// VNC: ask the server to resize its screen to the browser window.
     /// Off by default: only servers with a virtual screen (Xvnc, TigerVNC)
@@ -284,6 +298,9 @@ impl CreateSessionRequest {
         self.wol_broadcast_addr = None;
         self.wol_udp_port = None;
         self.wol_wait_time = None;
+        self.web_mode = None;
+        self.web_proxy = None;
+        self.web_proxy_filter = None;
     }
 
     /// Fields that only say how the session is drawn in this browser, not
@@ -478,7 +495,7 @@ pub struct Session {
     pub active_connections: u32,
     pub created_by: String,
     pub cancel: CancellationToken,
-    pub browser_session: Option<BrowserSession>,
+    pub web_session: Option<WebSession>,
     /// Connection params for deferred guacd connection (ephemeral keypair sessions).
     /// When set, the guacd connection is established when the WebSocket connects
     /// instead of at session creation time.
@@ -958,7 +975,7 @@ impl Session {
 pub struct SessionManager {
     sessions: Arc<RwLock<HashMap<Uuid, Arc<Mutex<Session>>>>>,
     config: Config,
-    browser_manager: Arc<BrowserManager>,
+    web: Arc<WebManager>,
     guacd_tls: Option<TlsConnector>,
     db: Option<crate::db::Db>,
     vdi_driver: Option<Arc<dyn crate::vdi::VdiDriver>>,
@@ -1012,11 +1029,26 @@ impl SessionManager {
         ));
 
         let vdi_driver = Self::init_vdi_driver(&config);
+        let web = Arc::new(WebManager::new(
+            config.web.clone(),
+            browser_manager,
+            config.xvnc_path.clone(),
+            config.chromium_path.clone(),
+        ));
+        web.container_driver()
+            .set_rules(crate::web::container::NetworkRules {
+                allowed_networks: config
+                    .web_allowed_networks
+                    .iter()
+                    .filter_map(|n| n.parse().ok())
+                    .collect(),
+                denied_addrs: crate::web::own_addrs(&config.guacd_addr, &config.listen_addr),
+            });
 
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
             config,
-            browser_manager,
+            web,
             guacd_tls,
             db: None,
             vdi_driver,
@@ -1123,6 +1155,10 @@ impl SessionManager {
     }
 
     /// Read-only access to the config.
+    pub fn web(&self) -> Arc<WebManager> {
+        Arc::clone(&self.web)
+    }
+
     pub fn config(&self) -> &Config {
         &self.config
     }
@@ -1218,13 +1254,14 @@ impl SessionManager {
         let mut proxmox_tunnels: Vec<tunnel::SshTunnel> = Vec::new();
         let mut printing_enabled = false;
         let mut printing_method = None;
+        let mut web_choice: Option<crate::web::WebChoice> = None;
 
         let (
             mut conn_params,
             hostname,
             username,
             url,
-            mut browser_session,
+            mut web_session,
             banner_override,
             session_drive_path,
             container_id,
@@ -1827,12 +1864,33 @@ impl SessionManager {
                 )
                 .await?;
 
+                let choice = crate::web::resolve(
+                    &self.config.web,
+                    &crate::web::WebRequest {
+                        mode: req.web_mode.as_deref(),
+                        browser: req.browser.as_deref(),
+                        proxy: req.web_proxy.as_deref(),
+                        proxy_filter: req.web_proxy_filter,
+                    },
+                )
+                .map_err(SessionError::ValidationError)?;
+                if req.login_script.is_some()
+                    && choice.browser != crate::config::WebBrowser::Chromium
+                {
+                    return Err(SessionError::ValidationError(
+                        "login scripts need Chromium".into(),
+                    ));
+                }
+
                 tracing::info!(
                     session_id = %session_id,
                     url = %url,
+                    mode = choice.mode.as_str(),
+                    browser = choice.browser.as_str(),
                     has_login_script = req.login_script.is_some(),
                     "Creating new web session"
                 );
+                web_choice = Some(choice);
 
                 // Defer browser spawning — we may need to rewrite the URL
                 // if jump hosts are configured (tunnel gets set up below).
@@ -2042,7 +2100,7 @@ impl SessionManager {
         // For Web: tunnels to the URL's host:port and rewrites the browser URL.
         // Proxmox is excluded: it tunnels its own PVE API + SPICE-proxy hops
         // in-branch (the routing token / proxy field don't fit this rewrite).
-        let is_web = url.is_some() && browser_session.is_none();
+        let is_web = url.is_some() && web_session.is_none();
         let is_proxmox = matches!(req.session_type, SessionType::Proxmox);
         let ssh_tunnels = if !jump_hops.is_empty() && !is_proxmox {
             let (target_host, target_port) = if is_web {
@@ -2133,31 +2191,52 @@ impl SessionManager {
         };
 
         // For web sessions, spawn the browser now (after tunnels are set up).
-        // If a tunnel is active, rewrite the URL to go through it.
+        // Host mode: a tunnel means rewriting the URL to the tunnel's local
+        // end. Container mode keeps the URL; its proxy sends the URL's
+        // host:port into the tunnel.
         if is_web {
-            let browser_url = if let Some((_, ref final_addr)) = ssh_tunnels {
-                let parsed = Url::parse(url.as_ref().unwrap()).unwrap();
-                let scheme = parsed.scheme();
-                let path_and_query = if let Some(q) = parsed.query() {
-                    format!("{}?{}", parsed.path(), q)
-                } else {
-                    parsed.path().to_string()
-                };
-                let rewritten = format!(
-                    "{}://127.0.0.1:{}{}",
-                    scheme,
-                    final_addr.port(),
-                    path_and_query,
-                );
-                tracing::info!(
-                    session_id = %session_id,
-                    original_url = %url.as_ref().unwrap(),
-                    rewritten_url = %rewritten,
-                    "Rewrote web session URL to use SSH tunnel"
-                );
-                rewritten
-            } else {
-                url.as_ref().unwrap().clone()
+            let choice = web_choice
+                .as_ref()
+                .expect("web sessions settle their mode before this");
+            let original_url = url.as_ref().unwrap();
+            let host_mode = choice.mode == crate::config::WebMode::Host;
+            let mut tunnel_map = HashMap::new();
+            let browser_url = match ssh_tunnels {
+                Some((_, ref final_addr)) if host_mode => {
+                    let parsed = Url::parse(original_url).unwrap();
+                    let scheme = parsed.scheme();
+                    let path_and_query = if let Some(q) = parsed.query() {
+                        format!("{}?{}", parsed.path(), q)
+                    } else {
+                        parsed.path().to_string()
+                    };
+                    let rewritten = format!(
+                        "{}://127.0.0.1:{}{}",
+                        scheme,
+                        final_addr.port(),
+                        path_and_query,
+                    );
+                    tracing::info!(
+                        session_id = %session_id,
+                        original_url = %original_url,
+                        rewritten_url = %rewritten,
+                        "Rewrote web session URL to use SSH tunnel"
+                    );
+                    rewritten
+                }
+                Some((_, ref final_addr)) => {
+                    let parsed = Url::parse(original_url).unwrap();
+                    if let Some(host) = parsed.host_str() {
+                        let port = parsed.port_or_known_default().unwrap_or(80);
+                        let host = host
+                            .trim_start_matches('[')
+                            .trim_end_matches(']')
+                            .to_ascii_lowercase();
+                        tunnel_map.insert((host, port), *final_addr);
+                    }
+                    original_url.clone()
+                }
+                None => original_url.clone(),
             };
 
             let need_cdp = req.login_script.is_some();
@@ -2169,32 +2248,38 @@ impl SessionManager {
                 req.password.as_deref(),
             );
 
+            let sid = session_id.to_string();
             let browser = self
-                .browser_manager
+                .web
                 .spawn(
-                    &browser_url,
-                    width,
-                    height,
-                    need_cdp,
-                    autofill_creds.as_deref(),
-                    req.allowed_domains.as_deref(),
+                    choice,
+                    &crate::web::SpawnSpec {
+                        session_id: &sid,
+                        url: &browser_url,
+                        width,
+                        height,
+                        need_cdp,
+                        autofill: autofill_creds.as_deref(),
+                        allowed_domains: req.allowed_domains.as_deref(),
+                        tunnels: tunnel_map,
+                    },
                 )
                 .await
-                .map_err(|e| SessionError::BrowserSpawn(e.to_string()))?;
+                .map_err(SessionError::BrowserSpawn)?;
 
-            let vnc_port = browser.vnc_port;
+            let vnc_port = browser.vnc_port();
             tracing::info!(
                 session_id = %session_id,
                 vnc_port = %vnc_port,
-                display = %browser.display,
-                "Browser processes ready, connecting guacd via VNC"
+                mode = browser.mode().as_str(),
+                "Browser ready, connecting guacd via VNC"
             );
 
             // Update the VNC params with the actual port
             if let guacd::ConnectionParams::Vnc(ref mut p) = conn_params {
                 p.port = vnc_port;
             }
-            browser_session = Some(browser);
+            web_session = Some(browser);
         }
 
         let mut ssh_tunnels = ssh_tunnels.map(|(t, _)| t).unwrap_or_default();
@@ -2226,8 +2311,8 @@ impl SessionManager {
             let (stream, connection_id) = match handshake_result {
                 Ok(result) => result,
                 Err(e) => {
-                    if let Some(mut bs) = browser_session {
-                        self.browser_manager.kill(&mut bs).await;
+                    if let Some(mut ws) = web_session {
+                        self.web.kill(&mut ws).await;
                     }
                     if let Some(path) = session_drive_path.as_ref() {
                         drive::cleanup_session_dir(path.clone(), session_id, 0).await;
@@ -2249,11 +2334,11 @@ impl SessionManager {
 
         // Spawn login script if configured (web sessions with CDP port)
         let login_script_handle =
-            if let (Some(ref script), Some(ref bs)) = (&req.login_script, &browser_session) {
-                if let Some(cdp_port) = bs.cdp_port {
-                    match self.browser_manager.run_login_script(
+            if let (Some(ref script), Some(ref bs)) = (&req.login_script, &web_session) {
+                if let Some(cdp_port) = bs.cdp_port() {
+                    match self.web.host_manager().run_login_script(
                         script,
-                        bs.display,
+                        bs.display(),
                         cdp_port,
                         url.as_deref().unwrap_or(""),
                         req.username.as_deref(),
@@ -2323,7 +2408,7 @@ impl SessionManager {
             active_connections: 0,
             created_by,
             cancel: CancellationToken::new(),
-            browser_session,
+            web_session,
             deferred_params,
             drive_path: session_drive_path,
             tunnels: ssh_tunnels,
@@ -2375,7 +2460,7 @@ impl SessionManager {
 
         // Spawn timeout task for pending sessions
         let sessions_ref = Arc::clone(&self.sessions);
-        let browser_mgr = Arc::clone(&self.browser_manager);
+        let browser_mgr = Arc::clone(&self.web);
         let timeout_secs = self.config.session_pending_timeout_secs;
         let (cleanup_on_close, retention_secs) = drive_cleanup_settings(&self.config.drive);
         tokio::spawn(async move {
@@ -2639,7 +2724,7 @@ impl SessionManager {
             if session.status == SessionStatus::Active {
                 session.status = SessionStatus::Completed;
                 let (c, r) = drive_cleanup_settings(&self.config.drive);
-                cleanup_browser(&self.browser_manager, &mut session, c, r).await;
+                cleanup_browser(&self.web, &mut session, c, r).await;
                 tracing::info!(session_id = %id, "Session completed");
             }
         }
@@ -2653,7 +2738,7 @@ impl SessionManager {
             session.status = SessionStatus::Error;
             session.guacd_stream = None;
             let (c, r) = drive_cleanup_settings(&self.config.drive);
-            cleanup_browser(&self.browser_manager, &mut session, c, r).await;
+            cleanup_browser(&self.web, &mut session, c, r).await;
         }
     }
 
@@ -2743,7 +2828,7 @@ impl SessionManager {
             session.status = SessionStatus::Completed;
             session.guacd_stream = None;
             let (c, r) = drive_cleanup_settings(&self.config.drive);
-            cleanup_browser(&self.browser_manager, &mut session, c, r).await;
+            cleanup_browser(&self.web, &mut session, c, r).await;
             tracing::info!(session_id = %id, "Session terminated by API");
             true
         } else {
@@ -3015,7 +3100,7 @@ fn parse_autofill_credentials(
 /// gets its own per-UUID subdirectory under `drive_path`, so even with
 /// cleanup_on_close=false the next session sees an empty drive view.
 async fn cleanup_browser(
-    browser_manager: &BrowserManager,
+    web: &WebManager,
     session: &mut Session,
     cleanup_on_close: bool,
     retention_secs: u64,
@@ -3025,10 +3110,10 @@ async fn cleanup_browser(
         handle.abort();
     }
 
-    if let Some(ref mut bs) = session.browser_session {
-        browser_manager.kill(bs).await;
+    if let Some(ref mut ws) = session.web_session {
+        web.kill(ws).await;
     }
-    session.browser_session = None;
+    session.web_session = None;
 
     // Clean up per-session drive directory if configured to do so.
     if let Some(drive_path) = session.drive_path.take() {
@@ -3871,7 +3956,7 @@ mod tests {
             active_connections: 0,
             created_by: "alice".into(),
             cancel: CancellationToken::new(),
-            browser_session: None,
+            web_session: None,
             deferred_params: None,
             drive_path: None,
             tunnels: Vec::new(),

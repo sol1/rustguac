@@ -640,7 +640,7 @@ fn encrypt_chromium_password(plaintext: &str) -> Result<Vec<u8>, String> {
 /// Creates the `{profile_dir}/Default/Login Data` SQLite database with the
 /// `logins` table and inserts encrypted credentials for each (origin_url,
 /// username, password) tuple.
-fn populate_login_data(
+pub(crate) fn populate_login_data(
     profile_dir: &Path,
     credentials: &[(String, String, String)],
 ) -> Result<(), String> {

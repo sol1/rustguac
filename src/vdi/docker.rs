@@ -55,7 +55,7 @@ fn mount_is_nosuid_nodev(path: &std::path::Path) -> Option<bool> {
 
 /// Whether a `/version` answer comes from Podman (its compat API names its
 /// engine component "Podman Engine").
-fn version_is_podman(v: &bollard::models::SystemVersion) -> bool {
+pub(crate) fn version_is_podman(v: &bollard::models::SystemVersion) -> bool {
     v.components
         .iter()
         .flatten()

@@ -647,6 +647,247 @@ pub struct Config {
     pub recording: Option<RecordingConfig>,
     pub vdi: Option<VdiConfig>,
     pub rdp: Option<RdpConfig>,
+    /// Web sessions (#365): container or host mode, images, proxy.
+    /// Missing section = all defaults (container mode).
+    #[serde(default)]
+    pub web: WebConfig,
+}
+
+/// Where a web session's browser runs.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WebMode {
+    /// A container per session with no network; traffic goes through
+    /// rustguac's filtering proxy.
+    #[default]
+    Container,
+    /// Xvnc and Chromium as the rustguac user on this host (before 1.16).
+    Host,
+}
+
+impl WebMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WebMode::Container => "container",
+            WebMode::Host => "host",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "container" => Some(WebMode::Container),
+            "host" => Some(WebMode::Host),
+            _ => None,
+        }
+    }
+}
+
+/// The browser a web session runs.
+#[derive(Debug, Deserialize, Serialize, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WebBrowser {
+    #[default]
+    Chromium,
+    Firefox,
+}
+
+impl WebBrowser {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WebBrowser::Chromium => "chromium",
+            WebBrowser::Firefox => "firefox",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "chromium" => Some(WebBrowser::Chromium),
+            "firefox" => Some(WebBrowser::Firefox),
+            _ => None,
+        }
+    }
+}
+
+/// Images for container mode, one per browser.
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct WebImages {
+    #[serde(default = "default_web_image_chromium")]
+    pub chromium: String,
+    #[serde(default = "default_web_image_firefox")]
+    pub firefox: String,
+}
+
+impl Default for WebImages {
+    fn default() -> Self {
+        Self {
+            chromium: default_web_image_chromium(),
+            firefox: default_web_image_firefox(),
+        }
+    }
+}
+
+impl WebImages {
+    pub fn for_browser(&self, browser: WebBrowser) -> &str {
+        match browser {
+            WebBrowser::Chromium => &self.chromium,
+            WebBrowser::Firefox => &self.firefox,
+        }
+    }
+}
+
+/// `[web]`: how web sessions run.
+#[derive(Debug, Deserialize, Serialize, Clone)]
+pub struct WebConfig {
+    /// Mode for entries that don't choose one, and for ad-hoc sessions.
+    #[serde(default)]
+    pub default_mode: WebMode,
+    /// Whether entries may choose host mode. Default: true.
+    #[serde(default = "default_true")]
+    pub allow_host_mode: bool,
+    /// Browser for entries that don't choose one.
+    #[serde(default)]
+    pub default_browser: WebBrowser,
+    /// Container runtime API socket (Docker or Podman).
+    #[serde(default = "default_docker_socket")]
+    pub docker_socket: String,
+    #[serde(default)]
+    pub images: WebImages,
+    /// Pull a missing image on first use. Default: true.
+    #[serde(default = "default_true")]
+    pub pull_images: bool,
+    /// Per-session socket directories live here. Keep it short: a Unix
+    /// socket path must fit in 108 bytes.
+    #[serde(default = "default_web_socket_dir")]
+    pub socket_dir: PathBuf,
+    /// Memory limit per browser container, MB.
+    #[serde(default = "default_web_memory_limit_mb")]
+    pub memory_limit_mb: u64,
+    /// CPU limit per browser container (cores). 0 = no limit.
+    #[serde(default = "default_web_cpu_limit")]
+    pub cpu_limit: f64,
+    /// Process limit per browser container.
+    #[serde(default = "default_web_pids_limit")]
+    pub pids_limit: i64,
+    /// /dev/shm size per browser container, MB.
+    #[serde(default = "default_web_shm_size_mb")]
+    pub shm_size_mb: u64,
+    /// Seconds to wait for a new container's display.
+    #[serde(default = "default_web_ready_timeout_secs")]
+    pub ready_timeout_secs: u64,
+    /// Default proxy route for container sessions: "direct" (rustguac's
+    /// proxy connects out itself) or the name of an `[web.upstreams]` entry.
+    #[serde(default = "default_web_proxy")]
+    pub proxy: String,
+    /// Whether rustguac's proxy applies the entry's rules (allowed_domains,
+    /// web_allowed_networks). false relays everything to the upstream
+    /// untouched, so the upstream (e.g. Squid) does all the filtering.
+    #[serde(default = "default_true")]
+    pub proxy_filter: bool,
+    /// Named upstream HTTP proxies, `name = "host:port"`.
+    #[serde(default)]
+    pub upstreams: std::collections::BTreeMap<String, String>,
+}
+
+impl Default for WebConfig {
+    fn default() -> Self {
+        Self {
+            default_mode: WebMode::default(),
+            allow_host_mode: true,
+            default_browser: WebBrowser::default(),
+            docker_socket: default_docker_socket(),
+            images: WebImages::default(),
+            pull_images: true,
+            socket_dir: default_web_socket_dir(),
+            memory_limit_mb: default_web_memory_limit_mb(),
+            cpu_limit: default_web_cpu_limit(),
+            pids_limit: default_web_pids_limit(),
+            shm_size_mb: default_web_shm_size_mb(),
+            ready_timeout_secs: default_web_ready_timeout_secs(),
+            proxy: default_web_proxy(),
+            proxy_filter: true,
+            upstreams: Default::default(),
+        }
+    }
+}
+
+impl WebConfig {
+    /// Check the section hangs together. Returns operator-facing text.
+    pub fn validate(&self) -> Result<(), String> {
+        if self.default_mode == WebMode::Host && !self.allow_host_mode {
+            return Err("[web] default_mode = \"host\" needs allow_host_mode = true".into());
+        }
+        if self.default_mode == WebMode::Host && self.default_browser != WebBrowser::Chromium {
+            return Err(
+                "[web] host mode runs Chromium only; default_browser must be chromium".into(),
+            );
+        }
+        for (name, addr) in &self.upstreams {
+            if name == "direct" || name.is_empty() {
+                return Err(format!("[web.upstreams] cannot use the name {:?}", name));
+            }
+            if crate::web::split_host_port(addr).is_none() {
+                return Err(format!(
+                    "[web.upstreams] {} = {:?} is not host:port",
+                    name, addr
+                ));
+            }
+        }
+        if self.proxy != "direct" && !self.upstreams.contains_key(&self.proxy) {
+            return Err(format!(
+                "[web] proxy = {:?} is not \"direct\" or an [web.upstreams] name",
+                self.proxy
+            ));
+        }
+        if !self.proxy_filter && self.proxy == "direct" {
+            return Err(
+                "[web] proxy_filter = false needs proxy set to an [web.upstreams] name".into(),
+            );
+        }
+        // Room for "/<36-char uuid>/proxy.sock" inside the 108-byte limit.
+        if self.socket_dir.as_os_str().len() > 60 {
+            return Err(format!(
+                "[web] socket_dir {} is too long for Unix socket paths (60 bytes at most)",
+                self.socket_dir.display()
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn default_web_image_chromium() -> String {
+    format!("sol1/rustguac-web-chromium:{}", env!("CARGO_PKG_VERSION"))
+}
+
+fn default_web_image_firefox() -> String {
+    format!("sol1/rustguac-web-firefox:{}", env!("CARGO_PKG_VERSION"))
+}
+
+fn default_web_socket_dir() -> PathBuf {
+    PathBuf::from("/run/rustguac/web")
+}
+
+fn default_web_memory_limit_mb() -> u64 {
+    1024
+}
+
+fn default_web_cpu_limit() -> f64 {
+    1.0
+}
+
+fn default_web_pids_limit() -> i64 {
+    512
+}
+
+fn default_web_shm_size_mb() -> u64 {
+    256
+}
+
+fn default_web_ready_timeout_secs() -> u64 {
+    20
+}
+
+fn default_web_proxy() -> String {
+    "direct".into()
 }
 
 /// RDP-wide defaults applied when an address book entry (or ad-hoc
@@ -1404,6 +1645,7 @@ impl Default for Config {
             recording: None,
             vdi: None,
             rdp: None,
+            web: WebConfig::default(),
         }
     }
 }

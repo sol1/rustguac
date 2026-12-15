@@ -21,6 +21,7 @@ mod session;
 mod tunnel;
 mod vault;
 mod vdi;
+mod web;
 mod websocket;
 
 use crate::api::{
@@ -299,6 +300,10 @@ async fn main() {
                 std::process::exit(1);
             }
             if let Err(msg) = config.validate_oidc_role(&database) {
+                eprintln!("[config] ERROR: {}", msg);
+                std::process::exit(1);
+            }
+            if let Err(msg) = config.web.validate() {
                 eprintln!("[config] ERROR: {}", msg);
                 std::process::exit(1);
             }
@@ -1464,6 +1469,16 @@ async fn run_server(config: Config, database: Db) {
         guacd_tls,
         database.clone(),
     ));
+
+    // Web sessions: clear containers a crash left behind, then say which
+    // modes can run here.
+    {
+        let web = manager.web();
+        tokio::spawn(async move {
+            web.container_driver().sweep().await;
+            web.log_status().await;
+        });
+    }
 
     // Spawn background task to reap sessions that exceed max duration
     {
