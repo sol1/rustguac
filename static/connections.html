@@ -1336,6 +1336,32 @@
                     </div>
                     <div class="field-hint">A container has no network of its own: everything it opens goes through rustguac's proxy, and nothing is kept after the session. This host runs Chromium as the rustguac user, as before 1.16.</div>
                     <div id="em-web-warnings"></div>
+                    <div id="em-web-policy-section" class="adhoc-hide" style="margin-top:0.8em">
+                        <label style="cursor:pointer;color:var(--accent);font-size:0.95em" id="em-web-policy-toggle">
+                            <span id="em-web-policy-arrow">&#9654;</span> Browser settings
+                        </label>
+                        <div id="em-web-policy-fields" style="display:none">
+                            <div class="field-hint" style="margin-bottom:0.5em">Container mode only. Left empty, rustguac's defaults apply.</div>
+                            <label style="margin-top:0.4em">
+                                <input type="checkbox" id="em-web-kiosk" checked style="display:inline;width:auto;margin-right:0.4em"> Kiosk mode (no address bar, tabs or window controls; default on)
+                            </label>
+                            <label>Blocked URLs <span style="color:var(--text-muted);font-size:0.85em">(one pattern per line, e.g. <code>example.com/admin</code>)</span>
+                                <textarea id="em-web-url-block" rows="3" placeholder="example.com/admin"></textarea>
+                            </label>
+                            <label>Allowed URLs <span style="color:var(--text-muted);font-size:0.85em">(exceptions to the blocked list, one per line)</span>
+                                <textarea id="em-web-url-allow" rows="2" placeholder="example.com/admin/help"></textarea>
+                            </label>
+                            <div class="field-hint">A browser-level second layer. Which hosts can be reached at all is set by Allowed Domains below and the server's allowed networks.</div>
+                            <label>Trusted CA certificates <span style="color:var(--text-muted);font-size:0.85em">(PEM, for sites signed by an internal CA)</span>
+                                <textarea id="em-web-ca" rows="4" placeholder="-----BEGIN CERTIFICATE-----"></textarea>
+                            </label>
+                            <div class="field-hint">Added to the browser's own roots for this entry only. Server-wide CAs go in <code>[web] ca_certs</code>.</div>
+                            <label>Extra browser policy <span style="color:var(--text-muted);font-size:0.85em">(JSON object, for the entry's browser)</span>
+                                <textarea id="em-web-policy-json" rows="4" placeholder='{"HomepageLocation": "https://intranet.example.com"}'></textarea>
+                            </label>
+                            <div class="field-hint">Chromium or Firefox enterprise policy names. Anything rustguac sets itself (proxy, DevTools, downloads, printing and the like) can't be changed here and is ignored.</div>
+                        </div>
+                    </div>
                 </div>
                 <div style="margin-top:1em;padding-top:0.8em;border-top:1px solid var(--border)">
                     <label style="cursor:pointer;color:var(--accent);font-size:0.95em" id="em-automation-toggle">
@@ -5229,6 +5255,42 @@
             updateWebRuntimeWarnings();
         }
 
+        function webLines(id) {
+            return document.getElementById(id).value.split('\n').map(function(l) { return l.trim(); }).filter(Boolean);
+        }
+
+        // The entry's web_policy object, or null when everything is default.
+        function readWebPolicy() {
+            var p = {};
+            if (!document.getElementById('em-web-kiosk').checked) p.kiosk = false;
+            var bl = webLines('em-web-url-block'); if (bl.length) p.url_blocklist = bl;
+            var al = webLines('em-web-url-allow'); if (al.length) p.url_allowlist = al;
+            var ca = document.getElementById('em-web-ca').value.trim(); if (ca) p.ca_certs = ca;
+            var pj = document.getElementById('em-web-policy-json').value.trim(); if (pj) p.extra_json = pj;
+            return Object.keys(p).length ? p : null;
+        }
+
+        function fillWebPolicy(p) {
+            p = p || {};
+            document.getElementById('em-web-kiosk').checked = p.kiosk !== false;
+            document.getElementById('em-web-url-block').value = (p.url_blocklist || []).join('\n');
+            document.getElementById('em-web-url-allow').value = (p.url_allowlist || []).join('\n');
+            document.getElementById('em-web-ca').value = p.ca_certs || '';
+            document.getElementById('em-web-policy-json').value = p.extra_json || '';
+            var any = !!(p.kiosk === false || (p.url_blocklist || []).length || (p.url_allowlist || []).length || p.ca_certs || p.extra_json);
+            document.getElementById('em-web-policy-fields').style.display = any ? '' : 'none';
+            document.getElementById('em-web-policy-arrow').innerHTML = any ? '&#9660;' : '&#9654;';
+        }
+
+        document.getElementById('em-web-policy-toggle').addEventListener('click', function() {
+            var f = document.getElementById('em-web-policy-fields');
+            var open = f.style.display === 'none';
+            f.style.display = open ? '' : 'none';
+            document.getElementById('em-web-policy-arrow').innerHTML = open ? '&#9660;' : '&#9654;';
+        });
+
+        document.getElementById('em-web-policy-json').addEventListener('input', updateWebRuntimeWarnings);
+
         function updateWebRuntimeWarnings() {
             var w = webRuntime;
             var box = document.getElementById('em-web-warnings');
@@ -5239,6 +5301,7 @@
             var filterV = document.getElementById('em-web-proxy-filter').value;
             var filter = filterV ? filterV === 'on' : (w ? w.proxy_filter : true);
             document.getElementById('em-web-proxy-fields').style.display = mode === 'host' ? 'none' : '';
+            document.getElementById('em-web-policy-section').style.display = mode === 'host' ? 'none' : '';
             var warn = [];
             if (w) {
                 if (mode === 'container' && !w.container.ready) {
@@ -5250,6 +5313,13 @@
                 if (mode === 'host' && !w.allow_host_mode) warn.push('Host mode is turned off on this server ([web] allow_host_mode), so this entry will not open.');
                 else if (mode === 'host' && !w.host.ready) warn.push('Xvnc or Chromium is missing on this server, so host mode will not start.');
                 if (mode === 'container' && proxy !== 'direct' && (w.upstreams || []).indexOf(proxy) < 0) warn.push('The proxy "' + proxy + '" is not defined in [web.upstreams] on this server.');
+            }
+            var pj = document.getElementById('em-web-policy-json').value.trim();
+            if (pj && mode !== 'host') {
+                try {
+                    var parsed = JSON.parse(pj);
+                    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) warn.push('Extra browser policy must be a JSON object.');
+                } catch (e) { warn.push('Extra browser policy is not valid JSON: ' + e.message); }
             }
             if (mode === 'host' && browser === 'firefox') warn.push('Host mode runs Chromium only. Choose a container for Firefox.');
             if (browser === 'firefox' && document.getElementById('em-login-script').value) warn.push('Login scripts drive Chromium only.');
@@ -5981,6 +6051,8 @@
                 if (wp) entry.web_proxy = wp;
                 var wf = document.getElementById('em-web-proxy-filter').value;
                 if (wf) entry.web_proxy_filter = (wf === 'on');
+                var wpol = readWebPolicy();
+                if (wpol) entry.web_policy = wpol;
                 // Serialize autofill rows
                 var afValid = autofillRows.filter(function(r) { return r.url && r.url.trim(); });
                 if (afValid.length > 0) {
@@ -6178,6 +6250,7 @@
                     document.getElementById('em-banner').value = entryData.banner || '';
                     document.getElementById('em-web-username').value = entryData.username || '';
                     loadLoginScripts(function() { populateLoginScriptDropdown(entryData.login_script || ''); });
+                    fillWebPolicy(entryData.web_policy || null);
                     loadWebRuntime({
                         mode: entryData.web_mode || '',
                         browser: entryData.browser || '',
@@ -6412,6 +6485,7 @@
                 document.getElementById(id).value = '';
             });
             document.getElementById('em-web-warnings').innerHTML = '';
+            fillWebPolicy(null);
             document.getElementById('em-automation-fields').style.display = 'none';
             document.getElementById('em-automation-arrow').innerHTML = '&#9654;';
             autofillRows = [];

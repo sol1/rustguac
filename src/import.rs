@@ -175,6 +175,7 @@ pub async fn cmd_import_guacamole(
             web_mode: None,
             web_proxy: None,
             web_proxy_filter: None,
+            web_policy: None,
             vnc_resize: None,
             vnc_network: None,
             disable_copy: None,

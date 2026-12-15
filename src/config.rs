@@ -790,6 +790,10 @@ pub struct WebConfig {
     /// (contrib/web-images/apparmor-rustguac-web) to keep AppArmor.
     #[serde(default)]
     pub apparmor_profile: Option<String>,
+    /// PEM files of CA certificates every container web session trusts, on
+    /// top of the browser's own roots (#323). Read at each session start.
+    #[serde(default)]
+    pub ca_certs: Vec<PathBuf>,
     /// Named upstream HTTP proxies, `name = "host:port"`.
     #[serde(default)]
     pub upstreams: std::collections::BTreeMap<String, String>,
@@ -818,6 +822,7 @@ impl Default for WebConfig {
             proxy: default_web_proxy(),
             proxy_filter: true,
             apparmor_profile: None,
+            ca_certs: Vec::new(),
             upstreams: Default::default(),
             section_present: false,
         }

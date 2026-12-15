@@ -8,6 +8,8 @@
 #   url          the page to open
 #   policy.json  browser policy (linked into the browser's policy directory)
 #   seed/        optional profile files copied in before start (autofill)
+#   ca/*.pem     optional CA certificates (Chromium gets them by policy,
+#                Firefox installs them from here)
 # This script starts Xvnc on /run/rg/vnc.sock, relays 127.0.0.1:3128 to
 # proxy.sock, and runs the browser (/usr/local/bin/rg-browser).
 set -eu

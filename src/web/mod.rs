@@ -230,6 +230,8 @@ pub struct SpawnSpec<'a> {
     pub need_cdp: bool,
     pub autofill: Option<&'a [(String, String, String)]>,
     pub allowed_domains: Option<&'a [String]>,
+    /// Container mode: the entry's browser settings.
+    pub policy: Option<&'a policy::WebEntryPolicy>,
     /// Container mode: target `(host, port)` -> local SSH tunnel endpoint.
     pub tunnels: std::collections::HashMap<(String, u16), std::net::SocketAddr>,
 }

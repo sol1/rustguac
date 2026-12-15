@@ -309,13 +309,22 @@ impl ContainerDriver {
         let fail = |e: String| (e, None::<String>);
 
         // Files the container reads at start.
-        let pol = policy::build(
-            choice.browser,
-            &policy::PolicyInput {
-                need_cdp: spec.need_cdp,
-            },
-        );
+        let entry = spec.policy.cloned().unwrap_or_default();
+        let input = self.policy_input(&entry, spec.need_cdp).map_err(fail)?;
+        let (pol, ignored) = policy::build(choice.browser, &input);
+        if !ignored.is_empty() {
+            tracing::warn!(session_id = %spec.session_id, keys = ?ignored,
+                "Entry's extra browser policy sets keys rustguac controls; those were ignored");
+        }
         write_private(&dir.join("policy.json"), pol.to_string().as_bytes()).map_err(fail)?;
+        let ca_files = policy::ca_files(&input);
+        if !ca_files.is_empty() {
+            let ca_dir = dir.join("ca");
+            std::fs::create_dir(&ca_dir).map_err(|e| fail(e.to_string()))?;
+            for (name, pem) in &ca_files {
+                write_private(&ca_dir.join(name), pem.as_bytes()).map_err(fail)?;
+            }
+        }
         write_private(&dir.join("url"), spec.url.as_bytes()).map_err(fail)?;
         if let (Some(creds), WebBrowser::Chromium) = (spec.autofill, choice.browser) {
             let seed = dir.join("seed");
@@ -390,6 +399,7 @@ impl ContainerDriver {
                 format!("RG_WIDTH={}", spec.width),
                 format!("RG_HEIGHT={}", spec.height),
                 format!("RG_CDP={}", if spec.need_cdp { 1 } else { 0 }),
+                format!("RG_KIOSK={}", if entry.kiosk() { 1 } else { 0 }),
             ]),
             labels: Some(labels),
             host_config: Some(host_config),
@@ -452,6 +462,33 @@ impl ContainerDriver {
             vnc_port,
             cdp_port,
             cancel: cancel.clone(),
+        })
+    }
+
+    /// Policy inputs from the site's CA files and the entry's settings.
+    fn policy_input(
+        &self,
+        entry: &policy::WebEntryPolicy,
+        need_cdp: bool,
+    ) -> Result<policy::PolicyInput, String> {
+        let mut ca_der = Vec::new();
+        for path in &self.cfg.ca_certs {
+            let pem = std::fs::read_to_string(path)
+                .map_err(|e| format!("[web] ca_certs: cannot read {}: {}", path.display(), e))?;
+            ca_der.extend(policy::parse_pem_certs(
+                &pem,
+                &format!("[web] ca_certs {}", path.display()),
+            )?);
+        }
+        if let Some(pem) = entry.ca_certs.as_deref() {
+            ca_der.extend(policy::parse_pem_certs(pem, "the entry's CA certificates")?);
+        }
+        Ok(policy::PolicyInput {
+            need_cdp,
+            url_blocklist: entry.url_blocklist.clone(),
+            url_allowlist: entry.url_allowlist.clone(),
+            ca_der,
+            extra: entry.extra()?,
         })
     }
 
@@ -735,6 +772,7 @@ mod tests {
                         need_cdp: false,
                         autofill: None,
                         allowed_domains: None,
+                        policy: None,
                         tunnels: HashMap::new(),
                     },
                 )

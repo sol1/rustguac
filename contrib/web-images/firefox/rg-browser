@@ -7,5 +7,8 @@ mkdir -p "$PROFILE"
 if [ -d /run/rg/seed ]; then
     cp -R /run/rg/seed/. "$PROFILE/"
 fi
-exec firefox-esr --no-remote --profile "$PROFILE" --kiosk \
-    --width "$RG_WIDTH" --height "$RG_HEIGHT" "$1"
+if [ "${RG_KIOSK:-1}" = 1 ]; then
+    set -- --kiosk "$1"
+fi
+exec firefox-esr --no-remote --profile "$PROFILE" \
+    --width "$RG_WIDTH" --height "$RG_HEIGHT" "$@"

@@ -211,6 +211,43 @@ web_allowed_networks = ["10.0.0.0/8", "172.16.0.0/12"]
 
 In container mode rustguac's proxy applies this to every address a page connects to, not only the URL's host. In host mode it is checked once, for the URL's host, when the session starts. See [Domain allowlisting](#domain-allowlisting) for the per-entry restriction.
 
+### Browser settings per entry
+
+Container mode only. In the editor, expand **Browser settings** under Runs in / Browser. Left empty, rustguac's defaults apply.
+
+| Setting | Default | What it does |
+|---------|---------|--------------|
+| **Kiosk mode** | On | No address bar, tabs or window controls. Off opens a normal maximised window, where the user can type URLs (still limited by allowed domains and networks). |
+| **Blocked URLs** | none | URL patterns the browser refuses, on top of rustguac's own (`file://`, `chrome://`, `about:config` and the like). Chromium [URLBlocklist](https://chromeenterprise.google/policies/#URLBlocklist) / Firefox WebsiteFilter syntax, e.g. `example.com/admin`. |
+| **Allowed URLs** | none | Exceptions to the blocked list. |
+| **Trusted CA certificates** | none | PEM certificates the browser trusts for this entry, for sites signed by an internal CA. Server-wide CAs go in `[web] ca_certs`. |
+| **Extra browser policy** | none | A JSON object of Chromium or Firefox enterprise policies, for anything the other settings don't cover. Keys rustguac sets itself (proxy, DevTools, downloads, printing, sign-in and so on) are ignored, and the log names them. |
+
+Blocked and allowed URLs are a browser-level second layer. Which hosts can be reached at all is decided by rustguac's proxy from allowed domains and `web_allowed_networks`.
+
+In the entry JSON these are one object, every key optional:
+
+```json
+"web_policy": {
+  "kiosk": false,
+  "url_blocklist": ["example.com/admin"],
+  "url_allowlist": ["example.com/admin/help"],
+  "ca_certs": "-----BEGIN CERTIFICATE-----\n...",
+  "extra_json": "{\"HomepageLocation\": \"https://intranet.example.com\"}"
+}
+```
+
+### Trusting an internal CA
+
+Sites signed by a private CA open without certificate errors once the CA is trusted, and no one has to turn off certificate checks:
+
+```toml
+[web]
+ca_certs = ["/opt/rustguac/certs/internal-root.pem"]
+```
+
+or per entry, in **Browser settings, Trusted CA certificates**. Chromium gets them through its `CACertificates` policy, Firefox through `Certificates.Install`. Container mode only.
+
 ### Choosing mode, browser and proxy per entry
 
 The entry editor's **Runs in**, **Browser**, **Proxy route** and **Filtering** settings each start at **Site default**, which follows `[web]` in `config.toml` (the label shows what that currently is). The editor warns when a choice can't run on this server, for example containers chosen with Docker unreachable, or Firefox with host mode.
@@ -741,6 +778,7 @@ When creating entries via the Vault connections (UI or API), the same fields are
 | `browser` | `"chromium"`, `"firefox"` | `[web] default_browser` (`"chromium"` unless set) |
 | `web_proxy` | `"direct"` or a `[web.upstreams]` name | `[web] proxy` (`"direct"` unless set) |
 | `web_proxy_filter` | `true`, `false` | `[web] proxy_filter` (`true` unless set) |
+| `web_policy` | object, see [Browser settings per entry](#browser-settings-per-entry) | rustguac's defaults (kiosk on, no extra rules) |
 
 ## Troubleshooting
 

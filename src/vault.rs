@@ -453,6 +453,9 @@ pub struct AddressBookEntry {
     /// Web: false relays to the upstream unfiltered; unset = site default.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub web_proxy_filter: Option<bool>,
+    /// Web, container mode: kiosk, URL lists, CA certificates, extra policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_policy: Option<crate::web::policy::WebEntryPolicy>,
     /// VNC: resize the server's screen to the browser window. Off unless set:
     /// only servers with a virtual screen (Xvnc, TigerVNC) can resize.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -763,6 +766,8 @@ pub struct EntryInfo {
     pub web_proxy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_proxy_filter: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_policy: Option<crate::web::policy::WebEntryPolicy>,
     /// VNC: resize the server's screen to the browser window.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vnc_resize: Option<bool>,
@@ -1002,6 +1007,7 @@ impl From<(&str, &AddressBookEntry)> for EntryInfo {
             web_mode: e.web_mode.clone(),
             web_proxy: e.web_proxy.clone(),
             web_proxy_filter: e.web_proxy_filter,
+            web_policy: e.web_policy.clone(),
             vnc_resize: e.vnc_resize,
             vnc_network: e.vnc_network.clone(),
             disable_copy: e.disable_copy,

@@ -8,25 +8,140 @@
 //! The proxy settings are always set and locked: the container has no
 //! network, so a browser without them reaches nothing at all.
 
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
 
 use crate::config::WebBrowser;
 
 /// Address of the in-container relay to rustguac's proxy.
 pub const PROXY_ADDR: &str = "127.0.0.1:3128";
 
+/// Where the container sees the session's CA files (Firefox reads them by path).
+pub const CA_DIR_IN_CONTAINER: &str = "/run/rg/ca";
+
+/// An entry's browser settings (entry field `web_policy`). Container mode
+/// only; host mode uses the machine-wide Chromium policy.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WebEntryPolicy {
+    /// Kiosk mode: no address bar, tabs or window controls. Default: on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kiosk: Option<bool>,
+    /// URL patterns the browser refuses, on top of rustguac's own
+    /// (Chromium URLBlocklist / Firefox WebsiteFilter syntax).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub url_blocklist: Vec<String>,
+    /// URL patterns allowed even when a blocklist pattern matches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub url_allowlist: Vec<String>,
+    /// PEM certificates the browser trusts for this entry's sites (#323).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_certs: Option<String>,
+    /// More policy for the entry's browser, as a JSON object. Merged under
+    /// rustguac's own: a key rustguac sets is ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extra_json: Option<String>,
+}
+
+impl WebEntryPolicy {
+    pub fn kiosk(&self) -> bool {
+        self.kiosk.unwrap_or(true)
+    }
+
+    /// The extra policy as a JSON object (a Firefox `{"policies": {...}}`
+    /// wrapper is unwrapped). Errors are user-facing.
+    pub fn extra(&self) -> Result<Map<String, Value>, String> {
+        let Some(raw) = self.extra_json.as_deref().filter(|s| !s.trim().is_empty()) else {
+            return Ok(Map::new());
+        };
+        match serde_json::from_str::<Value>(raw) {
+            Ok(Value::Object(mut m)) => {
+                if m.len() == 1 {
+                    if let Some(Value::Object(inner)) = m.remove("policies") {
+                        return Ok(inner);
+                    }
+                }
+                Ok(m)
+            }
+            Ok(_) => Err("the entry's extra browser policy must be a JSON object".into()),
+            Err(e) => Err(format!(
+                "the entry's extra browser policy is not valid JSON: {}",
+                e
+            )),
+        }
+    }
+}
+
+/// Parse PEM text into DER certificates. Errors are user-facing.
+pub fn parse_pem_certs(pem: &str, what: &str) -> Result<Vec<Vec<u8>>, String> {
+    let certs: Result<Vec<_>, _> = rustls_pemfile::certs(&mut pem.as_bytes()).collect();
+    let certs = certs.map_err(|e| format!("{}: not valid PEM: {}", what, e))?;
+    if certs.is_empty() && !pem.trim().is_empty() {
+        return Err(format!("{}: no PEM certificates found", what));
+    }
+    Ok(certs.into_iter().map(|c| c.as_ref().to_vec()).collect())
+}
+
 /// Per-session inputs to the policy.
 #[derive(Debug, Default)]
 pub struct PolicyInput {
     /// Login scripts drive the browser over DevTools.
     pub need_cdp: bool,
+    pub url_blocklist: Vec<String>,
+    pub url_allowlist: Vec<String>,
+    /// CA certificates (DER), site-wide then the entry's.
+    pub ca_der: Vec<Vec<u8>>,
+    /// Extra policy from the entry, merged under ours.
+    pub extra: Map<String, Value>,
 }
 
-pub fn build(browser: WebBrowser, input: &PolicyInput) -> Value {
-    match browser {
+/// Build the browser's policy. Returns it with the extra keys that were
+/// ignored because rustguac sets them.
+pub fn build(browser: WebBrowser, input: &PolicyInput) -> (Value, Vec<String>) {
+    let mut base = match browser {
         WebBrowser::Chromium => chromium(input),
         WebBrowser::Firefox => firefox(input),
+    };
+    let target = match browser {
+        WebBrowser::Chromium => base.as_object_mut(),
+        WebBrowser::Firefox => base.get_mut("policies").and_then(|p| p.as_object_mut()),
     }
+    .expect("policy is an object");
+    let mut ignored = Vec::new();
+    for (k, v) in &input.extra {
+        if target.contains_key(k) {
+            ignored.push(k.clone());
+        } else {
+            target.insert(k.clone(), v.clone());
+        }
+    }
+    (base, ignored)
+}
+
+/// File names for the CA files Firefox installs (`ca/0.pem`, ...).
+pub fn ca_file_name(i: usize) -> String {
+    format!("{}.pem", i)
+}
+
+fn pem_of(der: &[u8]) -> String {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD.encode(der);
+    let mut out = String::from("-----BEGIN CERTIFICATE-----\n");
+    for chunk in b64.as_bytes().chunks(64) {
+        out.push_str(std::str::from_utf8(chunk).unwrap_or_default());
+        out.push('\n');
+    }
+    out.push_str("-----END CERTIFICATE-----\n");
+    out
+}
+
+/// The CA files to write into the session directory's `ca/`.
+pub fn ca_files(input: &PolicyInput) -> Vec<(String, String)> {
+    input
+        .ca_der
+        .iter()
+        .enumerate()
+        .map(|(i, d)| (ca_file_name(i), pem_of(d)))
+        .collect()
 }
 
 fn chromium(input: &PolicyInput) -> Value {
@@ -62,14 +177,59 @@ fn chromium(input: &PolicyInput) -> Value {
         "TranslateEnabled": false,
         "PromotionalTabsEnabled": false,
         "ExtensionInstallBlocklist": ["*"],
-        "URLBlocklist": [
-            "file://*", "chrome://*", "chrome-extension://*", "view-source:*", "javascript:*"
-        ],
-        "URLAllowlist": ["chrome://policy"],
+        "URLBlocklist": chromium_blocklist(input),
+        "URLAllowlist": chromium_allowlist(input),
+        "CACertificates": chromium_cas(input),
     })
 }
 
-fn firefox(_input: &PolicyInput) -> Value {
+fn chromium_blocklist(input: &PolicyInput) -> Vec<String> {
+    let mut v: Vec<String> = [
+        "file://*",
+        "chrome://*",
+        "chrome-extension://*",
+        "view-source:*",
+        "javascript:*",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    v.extend(input.url_blocklist.iter().cloned());
+    v
+}
+
+fn chromium_allowlist(input: &PolicyInput) -> Vec<String> {
+    let mut v = vec!["chrome://policy".to_string()];
+    v.extend(input.url_allowlist.iter().cloned());
+    v
+}
+
+fn chromium_cas(input: &PolicyInput) -> Vec<String> {
+    use base64::Engine;
+    input
+        .ca_der
+        .iter()
+        .map(|d| base64::engine::general_purpose::STANDARD.encode(d))
+        .collect()
+}
+
+fn firefox(input: &PolicyInput) -> Value {
+    let mut block: Vec<String> = [
+        "file:///*",
+        "about:config",
+        "about:debugging*",
+        "about:profiles",
+        "about:addons",
+        "about:policies",
+        "about:support",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    block.extend(input.url_blocklist.iter().cloned());
+    let install: Vec<String> = (0..input.ca_der.len())
+        .map(|i| format!("{}/{}", CA_DIR_IN_CONTAINER, ca_file_name(i)))
+        .collect();
     json!({
         "policies": {
             "Proxy": {
@@ -114,11 +274,10 @@ fn firefox(_input: &PolicyInput) -> Value {
                 "MoreFromMozilla": false, "Locked": true
             },
             "WebsiteFilter": {
-                "Block": [
-                    "file:///*", "about:config", "about:debugging*", "about:profiles",
-                    "about:addons", "about:policies", "about:support"
-                ]
+                "Block": block,
+                "Exceptions": input.url_allowlist,
             },
+            "Certificates": { "Install": install },
         }
     })
 }
@@ -129,13 +288,72 @@ mod tests {
 
     #[test]
     fn proxy_is_always_set_and_locked() {
-        let c = build(WebBrowser::Chromium, &PolicyInput::default());
+        let (c, _) = build(WebBrowser::Chromium, &PolicyInput::default());
         assert_eq!(c["ProxySettings"]["ProxyServer"], "http://127.0.0.1:3128");
         assert_eq!(c["DeveloperToolsAvailability"], 2);
-        let c = build(WebBrowser::Chromium, &PolicyInput { need_cdp: true });
+        let input = PolicyInput {
+            need_cdp: true,
+            ..Default::default()
+        };
+        let (c, _) = build(WebBrowser::Chromium, &input);
         assert_eq!(c["DeveloperToolsAvailability"], 1);
-        let f = build(WebBrowser::Firefox, &PolicyInput::default());
+        let (f, _) = build(WebBrowser::Firefox, &PolicyInput::default());
         assert_eq!(f["policies"]["Proxy"]["Locked"], true);
         assert_eq!(f["policies"]["Proxy"]["HTTPProxy"], PROXY_ADDR);
+    }
+
+    #[test]
+    fn entry_lists_cas_and_extra_merge_under_ours() {
+        let mut extra = Map::new();
+        extra.insert("PrintingEnabled".into(), json!(true));
+        extra.insert("ProxySettings".into(), json!({"ProxyMode": "direct"}));
+        extra.insert("HomepageLocation".into(), json!("https://x.test"));
+        let input = PolicyInput {
+            url_blocklist: vec!["example.com/admin".into()],
+            url_allowlist: vec!["example.com/admin/help".into()],
+            ca_der: vec![vec![1, 2, 3]],
+            extra,
+            ..Default::default()
+        };
+        let (c, ignored) = build(WebBrowser::Chromium, &input);
+        assert_eq!(c["PrintingEnabled"], false);
+        assert_eq!(c["ProxySettings"]["ProxyMode"], "fixed_servers");
+        assert_eq!(c["HomepageLocation"], "https://x.test");
+        assert!(ignored.contains(&"PrintingEnabled".to_string()));
+        assert!(ignored.contains(&"ProxySettings".to_string()));
+        let bl = c["URLBlocklist"].as_array().unwrap();
+        assert!(bl.contains(&json!("file://*")) && bl.contains(&json!("example.com/admin")));
+        assert_eq!(c["CACertificates"][0], "AQID");
+
+        let (f, _) = build(WebBrowser::Firefox, &input);
+        let p = &f["policies"];
+        assert_eq!(p["Certificates"]["Install"][0], "/run/rg/ca/0.pem");
+        assert_eq!(
+            p["WebsiteFilter"]["Exceptions"][0],
+            "example.com/admin/help"
+        );
+        assert!(p["WebsiteFilter"]["Block"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("example.com/admin")));
+        assert_eq!(p["HomepageLocation"], "https://x.test");
+        assert!(ca_files(&input)[0]
+            .1
+            .starts_with("-----BEGIN CERTIFICATE-----\nAQID\n"));
+    }
+
+    #[test]
+    fn extra_json_parsing() {
+        let mut p = WebEntryPolicy::default();
+        assert!(p.extra().unwrap().is_empty());
+        assert!(p.kiosk());
+        p.extra_json = Some(r#"{"policies": {"HomepageLocation": "x"}}"#.into());
+        assert!(p.extra().unwrap().contains_key("HomepageLocation"));
+        p.extra_json = Some("[1]".into());
+        assert!(p.extra().is_err());
+        p.extra_json = Some("{nope".into());
+        assert!(p.extra().is_err());
+        assert!(parse_pem_certs("garbage", "x").is_err());
+        assert!(parse_pem_certs("", "x").unwrap().is_empty());
     }
 }

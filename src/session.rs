@@ -131,6 +131,10 @@ pub struct CreateSessionRequest {
     /// Web: whether rustguac's proxy filters. Entries only.
     #[serde(default, skip_deserializing)]
     pub web_proxy_filter: Option<bool>,
+    /// Web: the entry's browser settings (kiosk, URL lists, CA, extra
+    /// policy). Entries only; container mode only.
+    #[serde(default, skip_deserializing)]
+    pub web_policy: Option<crate::web::policy::WebEntryPolicy>,
     /// Disable clipboard copy (server → client).
     /// VNC: ask the server to resize its screen to the browser window.
     /// Off by default: only servers with a virtual screen (Xvnc, TigerVNC)
@@ -301,6 +305,7 @@ impl CreateSessionRequest {
         self.web_mode = None;
         self.web_proxy = None;
         self.web_proxy_filter = None;
+        self.web_policy = None;
     }
 
     /// Fields that only say how the session is drawn in this browser, not
@@ -2261,6 +2266,7 @@ impl SessionManager {
                         need_cdp,
                         autofill: autofill_creds.as_deref(),
                         allowed_domains: req.allowed_domains.as_deref(),
+                        policy: req.web_policy.as_ref(),
                         tunnels: tunnel_map,
                     },
                 )

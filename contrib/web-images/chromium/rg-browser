@@ -7,8 +7,14 @@ if [ -d /run/rg/seed ]; then
     cp -R /run/rg/seed/. "$PROFILE/"
 fi
 
+if [ "${RG_KIOSK:-1}" = 1 ]; then
+    WINDOW=--kiosk
+else
+    WINDOW=--start-maximized
+fi
+
 set -- \
-    --kiosk \
+    "$WINDOW" \
     --no-first-run \
     --no-default-browser-check \
     --noerrdialogs \
