@@ -1589,6 +1589,28 @@ pub fn insert_session_history(
     Ok(())
 }
 
+/// Mark every history row still `active` as `interrupted`. At startup (after a
+/// crash or kill) nothing from the previous process is live, but when it ended
+/// is unknown, so `ended_at` stays empty; during a clean shutdown it is now.
+/// Returns how many rows changed.
+pub fn mark_interrupted_sessions(db: &Db, ended_now: bool) -> rusqlite::Result<usize> {
+    let conn = db.lock().unwrap();
+    if ended_now {
+        conn.execute(
+            "UPDATE session_history
+             SET status = 'interrupted', ended_at = datetime('now'),
+                 duration_secs = MAX(0, CAST(strftime('%s','now') - strftime('%s', started_at) AS INTEGER))
+             WHERE status = 'active'",
+            [],
+        )
+    } else {
+        conn.execute(
+            "UPDATE session_history SET status = 'interrupted' WHERE status = 'active'",
+            [],
+        )
+    }
+}
+
 /// Mark a session as ended in the history table.
 pub fn end_session_history(
     db: &Db,
@@ -2067,6 +2089,39 @@ mod tests {
             query_session_history(&db, None, None, Some("ssh"), None, None, 100, 0).unwrap();
         assert_eq!(total, 1);
         assert_eq!(rows[0]["session_type"], "ssh");
+    }
+
+    #[test]
+    fn interrupted_marks_only_active_rows() {
+        let db = test_db();
+        for id in ["done", "live", "pending"] {
+            insert_session_history(&db, id, "ssh", "h", None, "", "u", None, None, None).unwrap();
+        }
+        end_session_history(&db, "done", "completed", 60, None).unwrap();
+        // Startup sweep: end time unknown.
+        assert_eq!(mark_interrupted_sessions(&db, false).unwrap(), 2);
+        let (rows, _) = query_session_history(&db, None, None, None, None, None, 100, 0).unwrap();
+        for r in &rows {
+            let want = if r["session_id"] == "done" {
+                "completed"
+            } else {
+                "interrupted"
+            };
+            assert_eq!(r["status"], want);
+        }
+        assert!(rows
+            .iter()
+            .filter(|r| r["status"] == "interrupted")
+            .all(|r| r["ended_at"].is_null()));
+        // Nothing left to mark.
+        assert_eq!(mark_interrupted_sessions(&db, true).unwrap(), 0);
+
+        insert_session_history(&db, "shut", "ssh", "h", None, "", "u", None, None, None).unwrap();
+        assert_eq!(mark_interrupted_sessions(&db, true).unwrap(), 1);
+        let (rows, _) = query_session_history(&db, None, None, None, None, None, 100, 0).unwrap();
+        let shut = rows.iter().find(|r| r["session_id"] == "shut").unwrap();
+        assert_eq!(shut["status"], "interrupted");
+        assert!(!shut["ended_at"].is_null(), "clean shutdown records when");
     }
 
     #[test]

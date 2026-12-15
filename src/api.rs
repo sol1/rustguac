@@ -117,6 +117,7 @@ pub async fn create_session(
             );
             let status = match &e {
                 crate::session::SessionError::ValidationError(_) => StatusCode::BAD_REQUEST,
+                crate::session::SessionError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
                 _ => StatusCode::BAD_GATEWAY,
             };
             (status, Json(json!({ "error": msg }))).into_response()
@@ -4772,6 +4773,7 @@ pub async fn ab_connect_entry(
             tracing::error!(user = %admin_name, error = %msg, "Address book session creation failed");
             let status = match &e {
                 crate::session::SessionError::ValidationError(_) => StatusCode::BAD_REQUEST,
+                crate::session::SessionError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
                 _ => StatusCode::BAD_GATEWAY,
             };
             (status, Json(json!({"error": msg}))).into_response()
@@ -4976,6 +4978,7 @@ pub async fn ab_adhoc_connect(
             tracing::error!(user = %user, target = %target, error = %msg, "Ad-hoc session creation failed");
             let status = match &e {
                 crate::session::SessionError::ValidationError(_) => StatusCode::BAD_REQUEST,
+                crate::session::SessionError::ShuttingDown => StatusCode::SERVICE_UNAVAILABLE,
                 _ => StatusCode::BAD_GATEWAY,
             };
             (status, Json(json!({ "error": msg }))).into_response()

@@ -308,6 +308,8 @@ async fn handle_ws(
 
     // Run the bidirectional proxy
     let start = Instant::now();
+    // Lets a shutdown wait until this session's history row is written.
+    let _proxy_guard = manager.proxy_guard();
     let proxy_outcome = proxy_ws_guacd(ws, guacd_stream, recording_file, cancel).await;
     let elapsed = start.elapsed();
     let server_disconnected = proxy_outcome.server_disconnected;
@@ -354,7 +356,7 @@ async fn handle_ws(
         }
     };
 
-    let status_str;
+    let mut status_str;
     if mark_error {
         manager.error_session(session_id).await;
         status_str = "error";
@@ -371,6 +373,11 @@ async fn handle_ws(
         } else {
             status_str = "completed";
         }
+    }
+
+    // Cancelled because rustguac is stopping, not ended by anyone.
+    if matches!(proxy_result, ProxyResult::Cancelled) && manager.is_shutting_down() {
+        status_str = "interrupted";
     }
 
     // VDI container lifecycle on session end

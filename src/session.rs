@@ -962,6 +962,22 @@ pub struct SessionManager {
     guacd_tls: Option<TlsConnector>,
     db: Option<crate::db::Db>,
     vdi_driver: Option<Arc<dyn crate::vdi::VdiDriver>>,
+    /// Set once shutdown starts: no new sessions, and sessions cancelled from
+    /// here on are recorded as interrupted.
+    shutting_down: std::sync::atomic::AtomicBool,
+    /// WebSocket proxies still running, so shutdown can wait for them to
+    /// write their history row and close their recording.
+    live_proxies: std::sync::atomic::AtomicUsize,
+}
+
+/// Held by a WebSocket handler from the start of its proxy until its history
+/// row is written. See [`SessionManager::shutdown_all`].
+pub struct ProxyGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+
+impl Drop for ProxyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 impl SessionManager {
@@ -1004,7 +1020,53 @@ impl SessionManager {
             guacd_tls,
             db: None,
             vdi_driver,
+            shutting_down: std::sync::atomic::AtomicBool::new(false),
+            live_proxies: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// True once [`Self::shutdown_all`] has started.
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Count a WebSocket proxy as live until the guard is dropped.
+    pub fn proxy_guard(&self) -> ProxyGuard<'_> {
+        self.live_proxies
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        ProxyGuard(&self.live_proxies)
+    }
+
+    /// End every session for a clean stop (SIGTERM). New sessions are refused,
+    /// each session is cancelled and its browser processes and drive cleaned up
+    /// as on a terminate, and the WebSocket proxies get up to `wait` to record
+    /// history (as interrupted) and close their recordings. VDI containers are
+    /// left running: they are found again by name after a restart. Rows still
+    /// active after that (sessions nobody had connected to yet) are marked
+    /// interrupted. Returns how many sessions were ended.
+    pub async fn shutdown_all(&self, wait: std::time::Duration) -> usize {
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let ids: Vec<Uuid> = self.sessions.read().await.keys().copied().collect();
+        for id in &ids {
+            self.delete_session(*id).await;
+        }
+        let deadline = tokio::time::Instant::now() + wait;
+        while self.live_proxies.load(std::sync::atomic::Ordering::SeqCst) > 0
+            && tokio::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let left = self.live_proxies.load(std::sync::atomic::Ordering::SeqCst);
+        if left > 0 {
+            tracing::warn!(left, "Shutdown: some sessions did not finish in time");
+        }
+        if let Some(ref db) = self.db {
+            if let Err(e) = crate::db::mark_interrupted_sessions(db, true) {
+                tracing::warn!(error = %e, "Shutdown: could not mark sessions interrupted");
+            }
+        }
+        ids.len()
     }
 
     fn init_vdi_driver(config: &Config) -> Option<Arc<dyn crate::vdi::VdiDriver>> {
@@ -1071,6 +1133,9 @@ impl SessionManager {
         req: CreateSessionRequest,
         created_by: String,
     ) -> Result<SessionInfo, SessionError> {
+        if self.is_shutting_down() {
+            return Err(SessionError::ShuttingDown);
+        }
         // Taken before any field of the request is moved out below.
         let reuse_fingerprint = req.reuse_fingerprint();
 
@@ -3145,6 +3210,7 @@ pub enum SessionError {
     ValidationError(String),
     BrowserSpawn(String),
     VdiError(String),
+    ShuttingDown,
 }
 
 /// Pure token-matching helper — constant-time comparison of a provided
@@ -3849,6 +3915,31 @@ mod tests {
             .await
             .insert(id, Arc::new(Mutex::new(session)));
         id
+    }
+
+    #[tokio::test]
+    async fn shutdown_ends_sessions_and_waits_for_proxies() {
+        let mgr = Arc::new(new_manager_for_tests());
+        insert_session(&mgr, seed_test_session("a")).await;
+        insert_session(&mgr, seed_test_session("b")).await;
+        // A proxy still writing its history row for 150 ms.
+        let held = {
+            let mgr = mgr.clone();
+            tokio::spawn(async move {
+                let _guard = mgr.proxy_guard();
+                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let started = std::time::Instant::now();
+        assert_eq!(mgr.shutdown_all(std::time::Duration::from_secs(5)).await, 2);
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(100),
+            "waited for the proxy"
+        );
+        assert!(mgr.is_shutting_down());
+        assert!(mgr.sessions.read().await.is_empty());
+        held.await.unwrap();
     }
 
     #[tokio::test]
@@ -4731,6 +4822,7 @@ impl std::fmt::Display for SessionError {
             SessionError::ValidationError(msg) => write!(f, "validation error: {}", msg),
             SessionError::BrowserSpawn(msg) => write!(f, "browser spawn failed: {}", msg),
             SessionError::VdiError(msg) => write!(f, "VDI error: {}", msg),
+            SessionError::ShuttingDown => write!(f, "rustguac is shutting down"),
         }
     }
 }

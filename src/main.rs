@@ -1448,6 +1448,17 @@ async fn run_server(config: Config, database: Db) {
     let trusted_proxy_cidrs = config.trusted_proxies.clone();
 
     // Create session manager
+    // Nothing from a previous process is live any more. Rows it left active
+    // (a crash, a kill, a power cut) would otherwise stay active forever.
+    match db::mark_interrupted_sessions(&database, false) {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(
+            "Marked {} session(s) from the previous run as interrupted",
+            n
+        ),
+        Err(e) => tracing::warn!(error = %e, "Could not mark previous sessions interrupted"),
+    }
+
     let manager: AppState = Arc::new(SessionManager::new_with_db(
         config,
         guacd_tls,
@@ -1893,7 +1904,7 @@ async fn run_server(config: Config, database: Db) {
         .layer(Extension(database.clone()));
 
     // Unauthenticated stateful routes
-    let unauth_routes = unauthenticated_stateful_routes(manager, database.clone());
+    let unauth_routes = unauthenticated_stateful_routes(manager.clone(), database.clone());
 
     // Branded HTML page routes (served from memory with site_title/logo baked in)
     let html_routes = Router::new()
@@ -2015,6 +2026,32 @@ async fn run_server(config: Config, database: Db) {
         .with_interval(std::time::Duration::from_secs(10))
         .with_retries(3);
 
+    // SIGTERM (systemctl stop, docker stop) or SIGINT: end the sessions
+    // cleanly, then stop the listener.
+    let stop = tokio_util::sync::CancellationToken::new();
+    {
+        let stop = stop.clone();
+        let manager = manager.clone();
+        let signal = shutdown_signal();
+        tokio::spawn(async move {
+            signal.await;
+            let n = manager
+                .shutdown_all(std::time::Duration::from_secs(10))
+                .await;
+            tracing::info!(sessions = n, "Sessions ended, stopping the listener");
+            stop.cancel();
+        });
+    }
+    // Connections still open this long after the sessions ended (a slow
+    // client, a stuck request) don't hold the stop up any longer.
+    let stopped = {
+        let stop = stop.clone();
+        async move {
+            stop.cancelled().await;
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        }
+    };
+
     if let Some((cert_path, key_path)) = server_tls {
         use axum_server::tls_rustls::RustlsConfig;
 
@@ -2036,8 +2073,18 @@ async fn run_server(config: Config, database: Db) {
             tracing::warn!(error = %e, "failed to set TCP_NODELAY on TLS listener");
         }
 
+        let handle = axum_server::Handle::new();
+        {
+            let handle = handle.clone();
+            let stop = stop.clone();
+            tokio::spawn(async move {
+                stop.cancelled().await;
+                handle.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
+            });
+        }
         axum_server::from_tcp_rustls(std_listener, rustls_config)
             .expect("Failed to wrap listener")
+            .handle(handle)
             .serve(app.into_make_service_with_connect_info::<SocketAddr>())
             .await
             .expect("Server error");
@@ -2054,16 +2101,15 @@ async fn run_server(config: Config, database: Db) {
             tracing::warn!(error = %e, "failed to set TCP_NODELAY on listener");
         }
 
-        axum::serve(
+        let serve = axum::serve(
             listener,
             app.into_make_service_with_connect_info::<SocketAddr>(),
         )
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-            tracing::info!("Shutdown signal received");
-        })
-        .await
-        .expect("Server error");
+        .with_graceful_shutdown(async move { stop.cancelled().await });
+        tokio::select! {
+            r = serve => r.expect("Server error"),
+            _ = stopped => tracing::warn!("Connections still open after shutdown, closing anyway"),
+        }
     }
 
     // Cleanup LUKS on shutdown
@@ -2073,6 +2119,20 @@ async fn run_server(config: Config, database: Db) {
             if let Err(e) = drive::unmount_luks(drive_config).await {
                 tracing::warn!("Failed to unmount LUKS volume on shutdown: {}", e);
             }
+        }
+    }
+}
+
+/// Resolves on SIGTERM (systemctl stop, docker stop) or SIGINT (Ctrl-C). The
+/// SIGTERM handler is installed when this is called, not when it is awaited,
+/// so call it before serving.
+fn shutdown_signal() -> impl std::future::Future<Output = ()> {
+    use tokio::signal::unix::{signal, SignalKind};
+    let mut term = signal(SignalKind::terminate()).expect("Failed to install SIGTERM handler");
+    async move {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => tracing::info!("SIGINT received, shutting down"),
+            _ = term.recv() => tracing::info!("SIGTERM received, shutting down"),
         }
     }
 }
