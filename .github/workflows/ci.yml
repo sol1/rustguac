@@ -76,6 +76,68 @@ jobs:
           $HOME/.cargo/bin/cargo install cargo-audit
           $HOME/.cargo/bin/cargo audit
 
+  web-containers:
+    name: Web session containers
+    # Builds both browser images and runs a real container session for each
+    # (container start, VNC through the relay, a page fetched only through
+    # rustguac's proxy, clean removal). On the host rather than in a job
+    # container, so Docker's bind mounts see the same paths as the test.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build Chromium image
+        uses: docker/build-push-action@v7
+        with:
+          context: contrib/web-images
+          file: contrib/web-images/chromium/Dockerfile
+          load: true
+          tags: rgweb-chromium:ci
+          cache-from: type=gha,scope=web-chromium-amd64
+          cache-to: type=gha,mode=max,scope=web-chromium-ci
+
+      - name: Build Firefox image
+        uses: docker/build-push-action@v7
+        with:
+          context: contrib/web-images
+          file: contrib/web-images/firefox/Dockerfile
+          load: true
+          tags: rgweb-firefox:ci
+          cache-from: type=gha,scope=web-firefox-amd64
+          cache-to: type=gha,mode=max,scope=web-firefox-ci
+
+      # Ubuntu restricts user namespaces for programs without a profile that
+      # allows them; this is the profile the docs tell Ubuntu sites to load.
+      - name: Load the AppArmor profile
+        run: |
+          sudo cp contrib/web-images/apparmor-rustguac-web /etc/apparmor.d/rustguac-web
+          sudo apparmor_parser -r /etc/apparmor.d/rustguac-web
+
+      - name: Install Rust toolchain
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Cache cargo registry & target
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: web-${{ runner.os }}-cargo-${{ hashFiles('Cargo.lock') }}
+          restore-keys: web-${{ runner.os }}-cargo-
+
+      - name: Container session test
+        env:
+          RG_WEB_TEST_CHROMIUM: rgweb-chromium:ci
+          RG_WEB_TEST_FIREFOX: rgweb-firefox:ci
+          RG_WEB_TEST_APPARMOR: rustguac-web
+        run: cargo test web::container -- --ignored --nocapture
+
   e2e:
     name: Browser tests
     # Pinned: ubuntu-latest moved to 26.04, which Playwright's Chromium

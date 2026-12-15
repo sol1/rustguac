@@ -148,7 +148,17 @@ impl ContainerDriver {
                             );
                             Some("unconfined".to_string())
                         }
-                        _ => None,
+                        _ => {
+                            tracing::warn!(
+                                "Browser containers cannot create the user namespaces Chromium's \
+                                 and Firefox's sandboxes need, with or without AppArmor (Ubuntu \
+                                 23.10 and later restrict them for unconfined programs). Web \
+                                 sessions in containers will fail until you load \
+                                 contrib/web-images/apparmor-rustguac-web and set \
+                                 [web] apparmor_profile = \"rustguac-web\"."
+                            );
+                            None
+                        }
                     },
                     Err(e) => {
                         tracing::warn!(error = %e, "Could not probe user namespaces in containers");
@@ -736,6 +746,7 @@ mod tests {
             let mut cfg = WebConfig {
                 socket_dir: PathBuf::from("/tmp/rgw-test"),
                 pull_images: false,
+                apparmor_profile: std::env::var("RG_WEB_TEST_APPARMOR").ok(),
                 ..Default::default()
             };
             match browser {

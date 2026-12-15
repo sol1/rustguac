@@ -117,7 +117,9 @@ On AppArmor 4 hosts, Docker before 29.10 applies a default profile that stops th
 The container runtime's default AppArmor profile blocks the user namespaces Chromium's and Firefox's sandboxes need ...
 ```
 
-To keep AppArmor, load the profile shipped with rustguac (Docker's default profile plus `userns`) and name it:
+On Ubuntu 23.10 and later, unprivileged user namespaces are restricted for any program without an AppArmor profile that allows them, so running without AppArmor doesn't help there and rustguac logs that container web sessions will fail. Load the profile below.
+
+To keep AppArmor (or, on Ubuntu, to make container mode work at all), load the profile shipped with rustguac (Docker's default profile plus `userns`) and name it:
 
 ```bash
 sudo cp contrib/web-images/apparmor-rustguac-web /etc/apparmor.d/rustguac-web
