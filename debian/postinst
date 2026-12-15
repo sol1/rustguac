@@ -13,6 +13,24 @@ cat > /etc/chromium/policies/managed/rustguac.json <<'POLICY'
 {"AllowFileSelectionDialogs": false, "PasswordManagerEnabled": true, "ImportSavedPasswords": false, "DeveloperToolsAvailability": 0, "DownloadRestrictions": 3, "PrintingEnabled": false, "EditBookmarksEnabled": false, "BrowserSignin": 0, "SyncDisabled": true, "ExtensionInstallBlocklist": ["*"], "URLBlocklist": ["file://*", "chrome://*", "chrome-extension://*", "view-source:*", "javascript:*"], "URLAllowlist": ["chrome://policy"]}
 POLICY
 
+# ── Web sessions moved to containers in 1.16 ──
+# Only a reminder: config.toml is the admin's file and is left alone.
+if [ -f /opt/rustguac/config.toml ] && ! grep -Eq '^[[:space:]]*\[web(\]|\.)' /opt/rustguac/config.toml; then
+    cat <<'NOTE'
+
+rustguac: web sessions now run in containers by default.
+  /opt/rustguac/config.toml has no [web] section, so web sessions will use
+  Docker. They need Docker installed and the rustguac user in the docker group:
+      sudo usermod -aG docker rustguac && sudo systemctl restart rustguac
+  To keep running Chromium on this machine as before, add to config.toml:
+      [web]
+      default_mode = "host"
+  Every setting and its default: docs/web-sessions.md and docs/configuration.md
+  at https://github.com/sol1/rustguac
+
+NOTE
+fi
+
 # ── Config migration: fix keys accidentally nested inside [recording] ──
 # Versions prior to 0.4.1 shipped a config.toml with db_path, static_path,
 # and other top-level keys placed after the [recording] header, causing them

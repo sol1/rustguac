@@ -180,6 +180,15 @@ cert_path = "/opt/rustguac/tls/cert.pem"
 key_path = "/opt/rustguac/tls/key.pem"
 guacd_cert_path = "/opt/rustguac/tls/cert.pem"
 
+# Web sessions run in containers by default. From inside this image that
+# needs the Docker socket and the socket directory mounted from the host at
+# the same path:
+#   -v /var/run/docker.sock:/var/run/docker.sock -v /run/rustguac/web:/run/rustguac/web
+# To run Chromium inside this image instead (needs the seccomp profile, see
+# docs/web-sessions.md), uncomment:
+# [web]
+# default_mode = "host"
+
 # VDI Docker desktop containers (uncomment to enable)
 # Requires: -v /var/run/docker.sock:/var/run/docker.sock
 # [vdi]

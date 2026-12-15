@@ -31,7 +31,7 @@ guacd (C, from guacamole-server)
     +---> VNC server
     +---> SPICE server (libvirt/QEMU displays)
     +---> Proxmox VE VM console (SPICE via the PVE spiceproxy API)
-    +---> Xvnc + Chromium (web browser sessions)
+    +---> Container per session: Xvnc + Chromium or Firefox (web browser sessions)
     +---> Docker container + xrdp (VDI desktop sessions)
 ```
 
@@ -46,7 +46,7 @@ guacd (C, from guacamole-server)
 | **VNC** | Connect to any VNC server (KVM/IPMI consoles, remote desktops, VM displays), with network presets (LAN/WAN/slow link) and optional display resize. |
 | **SPICE** | Direct SPICE displays (libvirt/QEMU consoles) with TLS, CA verification, certificate-subject pinning, and SPICE-proxy support. |
 | **Proxmox VE** | VM consoles brokered through the Proxmox API. One-time SPICE tickets fetched just-in-time at connect (only the API token is stored), node auto-detected from the VM ID, and SSH-tunnel aware. |
-| **Web** | Headless Chromium on Xvnc with native autofill, domain allowlisting, login script automation. |
+| **Web** | Chromium or Firefox in a throwaway container per session (default) or on the host, with all traffic through a filtering proxy, native autofill, domain allowlisting, login script automation. |
 | **VDI** | Ephemeral Docker desktop containers per user. Persist after disconnect, auto-cleanup on idle. |
 
 ### Security & authentication

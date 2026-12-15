@@ -36,7 +36,7 @@ rustguac and Apache Guacamole share the same foundation:
 | **Database** | MySQL/PostgreSQL | SQLite (embedded) |
 | **Credential storage** | Database tables | Vault KV v2 (server-side only) |
 | **Authentication** | LDAP, RADIUS, TOTP, SAML, database | OIDC SSO + API keys |
-| **Web sessions** | Not supported | Headless Chromium on Xvnc |
+| **Web sessions** | Not supported | Chromium or Firefox in a container per session, or on the host |
 | **Ephemeral SSH keys** | Not supported | Ed25519 keypair per session |
 | **File transfer encryption** | Not supported | LUKS + Vault key management |
 | **Multi-hop SSH tunnels** | Not supported | Chain multiple SSH bastion hops to reach isolated targets |

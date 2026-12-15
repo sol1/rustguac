@@ -2,13 +2,13 @@
 
 ## What this project is
 
-rustguac is a lightweight Rust replacement for the Apache Guacamole Java webapp. It proxies the Guacamole protocol over WebSockets between web browsers and guacd (the C daemon from guacamole-server). Supports SSH, RDP, VNC, web browser sessions (headless Chromium on Xvnc), and VDI desktop containers (Docker).
+rustguac is a lightweight Rust replacement for the Apache Guacamole Java webapp. It proxies the Guacamole protocol over WebSockets between web browsers and guacd (the C daemon from guacamole-server). Supports SSH, RDP, VNC, web browser sessions (Chromium or Firefox in a container per session by default, or Chromium on Xvnc on the host), and VDI desktop containers (Docker).
 
 ## Architecture
 
 - **Rust binary** (`rustguac`) — axum web server, session manager, WebSocket proxy
 - **guacd** — built from apache/guacamole-server source, handles SSH/VNC/RDP protocol translation
-- **Xvnc + Chromium** — spawned per web-browser session, streamed via VNC through guacd
+- **Web sessions** — container mode (default, `src/web/`): a no-network container per session; traffic only via `proxy.sock` to rustguac's filtering proxy, screen via `vnc.sock` relayed to a loopback port for guacd. Host mode (`src/browser.rs`): Xvnc + Chromium as the rustguac user
 - **Docker** — VDI containers spawned per-user, connected via RDP through guacd
 
 ## Key files
@@ -16,7 +16,8 @@ rustguac is a lightweight Rust replacement for the Apache Guacamole Java webapp.
 - `src/main.rs` — entry point, CLI (clap), server setup
 - `src/api.rs` — REST API endpoints (session CRUD, recordings, admin)
 - `src/session.rs` — session state machine, SessionManager
-- `src/browser.rs` — Xvnc + Chromium process lifecycle (display allocator, per-session profile dirs)
+- `src/browser.rs` — host mode: Xvnc + Chromium process lifecycle (display allocator, per-session profile dirs)
+- `src/web/` — web sessions: `mod.rs` (mode/browser/proxy resolution, WebManager over both modes, status), `container.rs` (Docker driver, AppArmor probe, relays), `proxy.rs` (filtering HTTP/CONNECT proxy), `policy.rs` (Chromium/Firefox policy JSON); images in `contrib/web-images`
 - `src/vdi/mod.rs` — VdiDriver trait, container types (ContainerSpec, ContainerInfo, ManagedContainer)
 - `src/vdi/docker.rs` — Docker-based VDI driver (bollard, unix socket, start/reuse/stop)
 - `src/guacd.rs` — TCP connection to guacd, Guacamole protocol handshake
@@ -131,7 +132,7 @@ To add a new patch: edit `../guacamole-server`, export with `git diff > patches/
 - **SSH** — connects guacd directly to target SSH server
 - **RDP** — connects guacd directly to target RDP server (same pattern as SSH, no browser spawning)
 - **VNC** — connects guacd directly to target VNC server
-- **Web** — spawns Xvnc + Chromium, guacd connects via VNC to local Xvnc display
+- **Web** — `[web] default_mode` (default `container`) or the entry's `web_mode`. Container: browser image per session, no network, filtering proxy. Host: spawns Xvnc + Chromium, guacd connects via VNC to local Xvnc display
 - **VDI** — spawns Docker container with xrdp, guacd connects via RDP to container port 3389
 
 ### VDI (Docker containers)

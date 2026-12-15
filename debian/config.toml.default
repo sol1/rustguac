@@ -51,3 +51,10 @@ guacd_cert_path = "/opt/rustguac/tls/cert.pem"
 # luks_device = "/opt/rustguac/drives.luks"
 # luks_name = "rustguac-drives"
 # luks_key_path = "rustguac/luks-key"
+
+# Web sessions run in containers by default (1.16+): this needs Docker and
+# the rustguac user in the docker group. To run Chromium on this machine as
+# before 1.16, uncomment the next two lines. Every [web] setting and its
+# default is in docs/configuration.md.
+# [web]
+# default_mode = "host"

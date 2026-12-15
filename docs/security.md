@@ -239,7 +239,9 @@ Use cases:
 
 ## Web session hardening
 
-Web browser sessions (headless Chromium on Xvnc) include several security layers:
+Since 1.16 web sessions run in containers by default. Each browser container has no network (its only way out is rustguac's filtering proxy, which applies the entry's `allowed_domains` and `web_allowed_networks` to every connection), runs as the `rustguac` user's uid with all capabilities dropped, `no-new-privileges`, a read-only root, resource limits and a seccomp profile, and is removed with everything in it when the session ends. See [Web sessions: How container mode works](web-sessions.md#how-container-mode-works) and [Container hardening](web-sessions.md#container-hardening).
+
+The rest of this section describes host mode (`[web] default_mode = "host"`, or an entry set to run on this host), where Chromium runs on Xvnc on the rustguac machine with these layers:
 
 ### Chromium managed policy
 

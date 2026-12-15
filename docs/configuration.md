@@ -27,7 +27,9 @@ See `config.example.toml` for a fully commented reference.
 | `session_max_duration_secs` | `28800` (8h) | Maximum active session duration |
 | `auth_session_ttl_secs` | `86400` (24h) | OIDC auth session cookie TTL |
 
-## Browser session settings
+## Host mode web session settings
+
+These top-level keys apply only to web sessions in host mode (Xvnc and Chromium on the rustguac machine). Since 1.16 web sessions run in containers by default; see [`[web]` section](#web-section).
 
 | Key | Default | Description |
 |-----|---------|-------------|
@@ -53,7 +55,7 @@ CIDR ranges controlling which hosts sessions can connect to. All default to loca
 | `ssh_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Allowed SSH targets (plus first jump hosts and host-key probes for non-admin ad-hoc use) |
 | `rdp_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Allowed RDP targets |
 | `vnc_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Allowed VNC and SPICE targets (plus Proxmox VE API and SPICE proxy hosts for non-admin ad-hoc use; see [SPICE and Proxmox VE](spice-and-proxmox.md#network-allowlists)) |
-| `web_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Allowed web session URL hosts |
+| `web_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Allowed web session targets. Container mode: checked by rustguac's proxy for every address a page connects to. Host mode: the URL's host, checked when the session starts. |
 
 ## Trusted proxies
 
@@ -427,6 +429,55 @@ plain text to anyone with host access (the same threat model as the drive
 feature), and it is one key for the whole volume rather than per-connection.
 Per-file, per-connection-key encryption is tracked as a separate feature
 request, pending demand.
+
+## `[web]` section
+
+How web sessions run. **Every key is optional, and so is the section:** with no `[web]` section at all, web sessions run in containers with the defaults below. See [Web Browser Sessions](web-sessions.md) for how the two modes work.
+
+**Container mode needs** Docker (or Podman's Docker-compatible API) on the rustguac machine, and the `rustguac` user allowed to use its socket (`sudo usermod -aG docker rustguac`, then restart rustguac). To keep running Chromium on the rustguac machine as before 1.16, set `default_mode = "host"`.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `default_mode` | string | `"container"` | Where a web session's browser runs when its entry doesn't choose: `"container"` or `"host"`. Ad-hoc sessions always use this. |
+| `allow_host_mode` | bool | `true` | Whether entries may choose host mode. `false` = containers only. |
+| `default_browser` | string | `"chromium"` | Browser when an entry doesn't choose: `"chromium"` or `"firefox"`. Host mode runs Chromium only. |
+| `docker_socket` | string | `"/var/run/docker.sock"` | Container runtime API socket. |
+| `pull_images` | bool | `true` | Pull a missing browser image the first time it is needed. `false` = an admin pulls images in advance. |
+| `socket_dir` | path | `"/run/rustguac/web"` | Directory for each session's sockets. 60 bytes at most (Unix socket paths are limited to 108). The systemd unit creates `/run/rustguac`. |
+| `memory_limit_mb` | integer | `1024` | Memory limit per browser container, MB. |
+| `cpu_limit` | float | `1.0` | CPU limit per browser container, in cores. `0` = no limit. |
+| `pids_limit` | integer | `512` | Process limit per browser container. |
+| `shm_size_mb` | integer | `256` | `/dev/shm` size per browser container, MB. |
+| `ready_timeout_secs` | integer | `20` | Seconds to wait for a new container's display before the session fails. |
+| `proxy` | string | `"direct"` | Where browser traffic goes after rustguac's proxy: `"direct"` (rustguac connects to the site) or a name from `[web.upstreams]`. Entries can choose their own. |
+| `proxy_filter` | bool | `true` | `true`: rustguac applies the entry's allowed domains and `web_allowed_networks` first. `false`: traffic is relayed untouched to the upstream proxy, which decides everything; needs `proxy` set to an upstream. |
+| `apparmor_profile` | string | *(unset)* | AppArmor profile for browser containers. Unset: the runtime's default, unless it blocks the browsers' sandboxes, in which case containers run without AppArmor and the log says so (see [AppArmor](web-sessions.md#apparmor)). |
+
+`[web.images]`:
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `chromium` | `"sol1/rustguac-web-chromium:<version>"` | Chromium image. The default is the image published with the running rustguac version. |
+| `firefox` | `"sol1/rustguac-web-firefox:<version>"` | Firefox image, likewise. |
+
+`[web.upstreams]`: named upstream HTTP proxies, `name = "host:port"`. Default: none. Entries pick one by name in the editor.
+
+Example: containers, with a local Squid that rustguac filters in front of:
+
+```toml
+[web]
+proxy = "squid"
+
+[web.upstreams]
+squid = "127.0.0.1:3128"
+```
+
+Example: keep host mode as the default but let entries use containers:
+
+```toml
+[web]
+default_mode = "host"
+```
 
 ## `[vdi]` section
 

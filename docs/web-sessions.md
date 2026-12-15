@@ -1,15 +1,145 @@
 # Web Browser Sessions
 
-Web browser sessions give users a full Chromium browser running on the server, streamed to their own browser via the Guacamole protocol. Each session spawns a headless Xvnc display with Chromium in kiosk mode — the user sees and interacts with a real browser without installing anything locally.
+Web sessions give users a full browser running on the server, streamed to their own browser via the Guacamole protocol. The user sees and interacts with a real browser without installing anything locally.
 
 This is useful for:
 
-- **Controlled web access** — give operators access to specific internal web applications without exposing credentials or granting direct network access
-- **Credential isolation** — passwords and session cookies stay server-side, never reaching the user's machine
-- **Kiosk-style portals** — lock Chromium to a specific site with domain allowlisting
-- **Automated login** — pre-fill credentials via native autofill or run a login script so the user lands on an authenticated page
+- **Controlled web access**: give operators access to specific internal web applications without exposing credentials or granting direct network access
+- **Credential isolation**: passwords and session cookies stay server-side, never reaching the user's machine
+- **Kiosk-style portals**: lock the browser to a specific site with domain allowlisting
+- **Automated login**: pre-fill credentials via native autofill or run a login script so the user lands on an authenticated page
 
-## How it works
+## Two modes
+
+| | Container mode (default) | Host mode |
+|---|---|---|
+| Where the browser runs | A container per session, removed when the session ends | Xvnc and Chromium as the `rustguac` user on the rustguac machine |
+| Browsers | Chromium or Firefox | Chromium |
+| Network | None of its own. Everything goes through rustguac's filtering proxy | The rustguac machine's network |
+| `allowed_domains` | Enforced by rustguac's proxy | Enforced inside Chromium (`--host-rules`) |
+| `web_allowed_networks` | Checked for every address a page connects to | Checked for the URL's host when the session starts |
+| Needs | Docker (or Podman) and the browser images | `tigervnc-standalone-server`, `chromium`, `x11-utils` |
+
+**Container mode is the default since 1.16**, with or without a `[web]` section in `config.toml`. Host mode is still supported: set `[web] default_mode = "host"` to make it the default, or choose it per entry. An entry's **Runs in**, **Browser**, **Proxy route** and **Filtering** settings each default to the site setting. See the [`[web]` section](configuration.md#web-section) for every setting and its default.
+
+### Upgrading from 1.15 or earlier
+
+Web entries switch to container mode on upgrade unless `config.toml` says otherwise. Before upgrading, either:
+
+- install Docker and let rustguac use it: `sudo usermod -aG docker rustguac`, then restart rustguac. The browser images are pulled on the first web session; or
+- keep the old behaviour:
+
+  ```toml
+  [web]
+  default_mode = "host"
+  ```
+
+The .deb prints a reminder when `config.toml` has no `[web]` section, and the admin page's **Web Sessions** card warns until one is added or containers work. In 1.16 the .deb no longer installs Chromium and TigerVNC itself (they are Recommends); an upgrade keeps them.
+
+## How container mode works
+
+```
+User's browser
+    │ WebSocket (Guacamole protocol)
+    ▼
+rustguac ──────────── guacd ── VNC ── loopback relay ──┐
+    ▲                                                  │
+    │ proxy.sock (filtering proxy)          vnc.sock   │
+    │                                                  ▼
+    └──────────────── browser container (no network) ──┘
+                      Xvnc + Chromium or Firefox, kiosk mode
+```
+
+1. rustguac makes a private directory for the session (`/run/rustguac/web/<session id>`, mode 0700) holding the browser policy, the URL and, for autofill, the profile seed.
+2. It starts its filtering proxy on `proxy.sock` in that directory.
+3. It starts a container from the browser's image with `network_mode: none`, the directory mounted at `/run/rg`, running as the `rustguac` user's uid.
+4. Inside, Xvnc listens on `vnc.sock` and the browser's proxy setting points at a loopback port relayed to `proxy.sock`. The container can reach nothing else.
+5. rustguac relays a loopback port to `vnc.sock` for guacd, and the session streams as usual.
+6. When the session ends, the container and the directory are removed. Nothing from the session is kept.
+
+A container is ready in well under a second once its image is on the machine.
+
+### The proxy
+
+Every request from the browser, HTTP or HTTPS (`CONNECT`), goes through rustguac's proxy, which:
+
+1. refuses hosts outside the entry's `allowed_domains` (when set);
+2. sends the entry URL's host and port through the entry's SSH tunnel, when it has jump hosts;
+3. otherwise resolves the host and connects only to an address inside `web_allowed_networks`, pinned to the address it checked. guacd and rustguac's own listening address are always refused;
+4. or, with an upstream proxy route, hands the request to that proxy (see [Squid](#using-squid)).
+
+A `localhost` URL means the rustguac machine, as in host mode. Refused HTTPS requests show the browser's own "This site can't be reached" page (`ERR_TUNNEL_CONNECTION_FAILED` in Chromium); refused plain HTTP requests show a short "Blocked by rustguac" page. Refusals are logged with the session ID and target.
+
+### Using Squid
+
+Name your proxy in `[web.upstreams]`, then pick it as the site default (`[web] proxy`) or per entry (**Proxy route**):
+
+```toml
+[web]
+proxy = "squid"
+
+[web.upstreams]
+squid = "127.0.0.1:3128"
+```
+
+- **Filtering on** (default, recommended): rustguac applies the entry's allowed domains first, then hands the request to Squid. Squid resolves and connects, so its own rules decide destinations; rustguac still refuses literal addresses outside `web_allowed_networks`.
+- **Filtering off** (`proxy_filter = false`, or **Filtering: Off** on an entry): rustguac relays the browser's traffic to Squid untouched. The entry's allowed domains and `web_allowed_networks` are not applied by rustguac. Squid decides everything.
+
+### Images
+
+rustguac pulls `sol1/rustguac-web-chromium:<version>` and `sol1/rustguac-web-firefox:<version>` (also on ghcr.io), matching its own version, the first time each is needed. To pull them in advance:
+
+```bash
+docker pull sol1/rustguac-web-chromium:<version>
+docker pull sol1/rustguac-web-firefox:<version>
+```
+
+Set `pull_images = false` if the machine can't reach a registry, and `[web.images]` to use images from your own registry. The Dockerfiles are in [`contrib/web-images`](../contrib/web-images). An image only has to follow the contract in [`contrib/web-images/entrypoint.sh`](../contrib/web-images/entrypoint.sh).
+
+### Container hardening
+
+Each browser container runs with:
+
+- no network (`network_mode: none`);
+- the `rustguac` user's uid and gid, never root;
+- all capabilities dropped and `no-new-privileges`;
+- a read-only root file system, with `/tmp` and the browser's home on tmpfs;
+- memory, CPU, process and `/dev/shm` limits (`[web]` settings);
+- Docker's default seccomp profile plus `clone`, `unshare`, `setns` and `chroot`, which Chromium's and Firefox's own sandboxes need. The browsers' sandboxes stay on; rustguac never uses `--no-sandbox`.
+
+Containers left behind by a crash are removed when rustguac starts.
+
+### AppArmor
+
+On AppArmor 4 hosts, Docker before 29.10 applies a default profile that stops the browsers' sandboxes from creating their user namespace. The first time a container starts, rustguac checks for this. If the default profile blocks it, browser containers run without AppArmor (the other protections above still apply) and the log says:
+
+```
+The container runtime's default AppArmor profile blocks the user namespaces Chromium's and Firefox's sandboxes need ...
+```
+
+To keep AppArmor, load the profile shipped with rustguac (Docker's default profile plus `userns`) and name it:
+
+```bash
+sudo cp contrib/web-images/apparmor-rustguac-web /etc/apparmor.d/rustguac-web
+sudo apparmor_parser -r /etc/apparmor.d/rustguac-web
+```
+
+```toml
+[web]
+apparmor_profile = "rustguac-web"
+```
+
+### rustguac itself in Docker
+
+From inside the rustguac image, container mode needs the Docker socket and the socket directory mounted from the host at the same path, because the Docker daemon resolves the session directory on the host:
+
+```bash
+docker run ... -v /var/run/docker.sock:/var/run/docker.sock -v /run/rustguac/web:/run/rustguac/web sol1/rustguac:<version>
+```
+
+The directory must be owned by the uid rustguac runs as inside its image. Or set `default_mode = "host"` to run Chromium inside the rustguac container (see [Running under Docker](#running-under-docker)).
+
+## How host mode works
 
 ```
 User's browser
@@ -79,7 +209,11 @@ By default, web sessions can only connect to localhost. To allow external URLs, 
 web_allowed_networks = ["10.0.0.0/8", "172.16.0.0/12"]
 ```
 
-This is a server-side CIDR check applied at session creation. The URL's hostname is resolved and every returned IP must match at least one allowed range. See [Domain allowlisting](#domain-allowlisting) for the separate client-side restriction.
+In container mode rustguac's proxy applies this to every address a page connects to, not only the URL's host. In host mode it is checked once, for the URL's host, when the session starts. See [Domain allowlisting](#domain-allowlisting) for the per-entry restriction.
+
+### Choosing mode, browser and proxy per entry
+
+The entry editor's **Runs in**, **Browser**, **Proxy route** and **Filtering** settings each start at **Site default**, which follows `[web]` in `config.toml` (the label shows what that currently is). The editor warns when a choice can't run on this server, for example containers chosen with Docker unreachable, or Firefox with host mode.
 
 ## Native autofill
 
@@ -146,7 +280,7 @@ In the connections entry editor, the **Autofill** section provides a visual buil
 
 ## Domain allowlisting
 
-Each connections entry can specify an `allowed_domains` list to restrict which websites the browser can reach. This is enforced inside Chromium via the `--host-rules` flag, which blocks DNS resolution for non-allowed domains.
+Each connections entry can specify an `allowed_domains` list to restrict which websites the browser can reach. In container mode rustguac's proxy refuses every other host, whatever the page or the user does. In host mode it is enforced inside Chromium via the `--host-rules` flag, which blocks DNS resolution for non-allowed domains.
 
 ### Configuring allowed domains
 
@@ -157,7 +291,7 @@ example.com
 cdn.example.com
 ```
 
-Subdomains are automatically included — adding `example.com` also allows `*.example.com`. Localhost (`127.0.0.1`) is always allowed.
+Subdomains are automatically included: adding `example.com` also allows `*.example.com`. `*.example.com` allows subdomains only. In host mode localhost (`127.0.0.1`) is always allowed; in container mode a localhost URL is the rustguac machine and must be allowed like any other host.
 
 ### Two-layer restriction
 
@@ -165,8 +299,8 @@ There are two separate mechanisms that control what a web session can access:
 
 | Layer | Config | Applied | Scope |
 |-------|--------|---------|-------|
-| **`web_allowed_networks`** | `config.toml` (global) | Server-side, at session creation | CIDR ranges — controls which IPs rustguac will connect to |
-| **`allowed_domains`** | Connections entry | Client-side, inside Chromium at runtime | Domain names — controls which sites the user can navigate to |
+| **`web_allowed_networks`** | `config.toml` (global) | Container mode: every connection, by rustguac's proxy. Host mode: the URL's host, at session creation | CIDR ranges: controls which addresses can be reached |
+| **`allowed_domains`** | Connections entry | Container mode: rustguac's proxy. Host mode: inside Chromium | Domain names: controls which sites the browser can reach |
 
 They don't conflict — both can be active simultaneously for defense in depth:
 
@@ -417,8 +551,10 @@ The autofill database is written before Chromium launches, and the login script 
 |------------|---------|-------------|
 | `login_scripts_dir` | `/opt/rustguac/scripts` | Directory containing login scripts |
 | `login_script_timeout_secs` | `120` | Maximum script runtime before it's killed |
-| `cdp_port_range_start` | `9200` | First CDP port in the allocation pool |
-| `cdp_port_range_end` | `9299` | Last CDP port |
+| `cdp_port_range_start` | `9200` | First CDP port in the allocation pool (host mode) |
+| `cdp_port_range_end` | `9299` | Last CDP port (host mode) |
+
+Login scripts drive Chromium only. In container mode the script gets a loopback CDP port relayed into the container; scripts that use the X display directly (for example `xdotool`) work in host mode only.
 
 ## Clipboard control
 
@@ -464,17 +600,14 @@ This is useful for applications that accept credentials as URL parameters (e.g.,
 
 ## SSH tunnels for web sessions
 
-Web sessions support [multi-hop SSH tunnel chains](overview.md#ssh-tunnel--jump-hosts) to reach targets on isolated networks. When jump hosts are configured:
+Web sessions support [multi-hop SSH tunnel chains](overview.md#ssh-tunnel--jump-hosts) to reach targets on isolated networks. When jump hosts are configured, an SSH tunnel chain is established through the bastion hosts, and the final hop forwards to the URL's host and port. Then:
 
-1. An SSH tunnel chain is established through the bastion hosts
-2. The final hop forwards to the URL's host and port
-3. The URL is rewritten to `{scheme}://127.0.0.1:{tunnel_port}{path}` before being passed to Chromium
-
-**Note:** HTTPS targets will show certificate warnings when tunnelled, because the hostname changes from the original to `127.0.0.1`. The original URL is still displayed in the session list.
+- **Container mode:** the browser keeps the original URL, and rustguac's proxy sends requests for that host and port into the tunnel. The certificate matches, so HTTPS works without warnings. Other hosts the page uses are not tunnelled; they go out directly, subject to the usual rules.
+- **Host mode:** the URL is rewritten to `{scheme}://127.0.0.1:{tunnel_port}{path}` before being passed to Chromium. HTTPS targets show certificate warnings, because the hostname changes to `127.0.0.1`. The original URL is still displayed in the session list.
 
 ## Chromium security hardening
 
-Every web session runs Chromium with a comprehensive managed policy and an isolated profile. See [Security: Web session hardening](security.md#web-session-hardening) for the full policy table.
+In container mode the browser policy is written per session and the container itself is the boundary; see [Container hardening](#container-hardening). In host mode, every web session runs Chromium with a comprehensive managed policy and an isolated profile. See [Security: Web session hardening](security.md#web-session-hardening) for the full policy table.
 
 **Warning:** The Chromium managed policy is installed globally at `/etc/chromium/policies/managed/rustguac.json`. This affects **all** Chromium instances on the machine — not just rustguac sessions. Do not install rustguac on a desktop machine where you want to use Chromium for normal browsing. rustguac is designed to run on a dedicated server or VM.
 
@@ -488,6 +621,8 @@ Key restrictions:
 - Chromium runs with its sandbox enabled (no `--no-sandbox`); see [Chromium sandbox](#chromium-sandbox)
 
 ## Chromium sandbox
+
+This section is about host mode. In container mode rustguac gives each browser container the seccomp profile its sandbox needs; see [Container hardening](#container-hardening).
 
 Chromium runs with its sandbox enabled. rustguac adds `--no-sandbox` only when it runs as root, which neither the packages nor the Docker image do.
 
@@ -574,6 +709,7 @@ POST /api/sessions
 | `disable_copy` | boolean | No | Disable clipboard copy (default: false) |
 | `disable_paste` | boolean | No | Disable clipboard paste (default: false) |
 | `jump_hosts` | array | No | SSH tunnel hops (see [SSH tunnels](#ssh-tunnels-for-web-sessions)) |
+| `browser` | string | No | `"chromium"` or `"firefox"`. Default: `[web] default_browser`. Ad-hoc sessions always use the site's mode and proxy settings. |
 
 ### Connections entry fields
 
@@ -591,11 +727,31 @@ When creating entries via the Vault connections (UI or API), the same fields are
   "login_script": "my-login.js",
   "disable_copy": false,
   "disable_paste": false,
-  "enable_recording": true
+  "enable_recording": true,
+  "browser": "firefox",
+  "web_mode": "container",
+  "web_proxy": "squid",
+  "web_proxy_filter": true
 }
 ```
 
+| Field | Values | Default (field left out) |
+|-------|--------|--------------------------|
+| `web_mode` | `"container"`, `"host"` | `[web] default_mode` (`"container"` unless set) |
+| `browser` | `"chromium"`, `"firefox"` | `[web] default_browser` (`"chromium"` unless set) |
+| `web_proxy` | `"direct"` or a `[web.upstreams]` name | `[web] proxy` (`"direct"` unless set) |
+| `web_proxy_filter` | `true`, `false` | `[web] proxy_filter` (`true` unless set) |
+
 ## Troubleshooting
+
+**Web sessions fail with "cannot reach the container runtime":**
+- Container mode is the default. Install Docker and let rustguac use it (`sudo usermod -aG docker rustguac`, then restart rustguac), or set `[web] default_mode = "host"`. The admin page's **Web Sessions** card shows what is missing.
+
+**"the browser container did not become ready":**
+- The error includes the container's last output. A missing image with `pull_images = false`, or a registry the machine can't reach, also fails here.
+
+**A page loads in host mode but not in a container:**
+- Its host or one of the hosts it loads from is outside `web_allowed_networks` or `allowed_domains`. rustguac logs `Web proxy refused a request` with the target.
 
 **Autofill dropdown doesn't appear:**
 - Verify the `url` in the autofill JSON matches the login form's origin (scheme + host + port). For example, `https://app.example.com` won't match a form at `https://app.example.com:8443`.
@@ -617,13 +773,13 @@ When creating entries via the Vault connections (UI or API), the same fields are
 - Chromium could not create its sandbox and refused to run without it. The message names the cause. Under Docker, run the container with the seccomp profile described in [Running under Docker](#running-under-docker).
 - On a host install, make sure unprivileged user namespaces are allowed, or that `/usr/lib/chromium/chrome-sandbox` (from the `chromium-sandbox` package) is owned by root with mode 4755.
 
-**Browser shows a blank white screen:**
+**Browser shows a blank white screen (host mode):**
 - The Xvnc display may not be ready. Check logs for Xvnc startup errors.
 - Verify `chromium_path` and `xvnc_path` in the config point to valid binaries.
 - Ensure the `rustguac` system user has a real home directory (`/home/rustguac`) — Chromium's crashpad handler crashes without one.
 
-**"Controlled by automated test software" banner:**
+**"Controlled by automated test software" banner (host mode):**
 - This appears when `allowed_domains` is set, because `--enable-automation` is used to suppress a different infobar about `--host-rules`. The banner is cosmetic and does not affect functionality.
 
-**Certificate errors when using SSH tunnels:**
-- Expected behaviour. When tunnelling, the URL is rewritten to `127.0.0.1:{port}`, which won't match the target's TLS certificate. The user can click through the warning or use HTTP if the tunnel is trusted.
+**Certificate errors when using SSH tunnels (host mode):**
+- Expected behaviour in host mode; container mode keeps the original URL. When tunnelling, the URL is rewritten to `127.0.0.1:{port}`, which won't match the target's TLS certificate. The user can click through the warning or use HTTP if the tunnel is trusted.

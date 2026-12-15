@@ -603,6 +603,9 @@
                 detail.push('Proxy: ' + w.default_proxy + (w.proxy_filter ? '' : ' (unfiltered)'));
                 document.getElementById('ss-web-detail').textContent = detail.join(' \u00b7 ');
                 var warn = [];
+                if (!w.configured) {
+                    warn.push('config.toml has no [web] section. Since 1.16 web sessions run in containers by default (Docker, with the rustguac user in the docker group). To keep running Chromium on this machine as before, add [web] with default_mode = "host". Adding a [web] section, even an empty one, hides this note.');
+                }
                 if (!c.runtime) {
                     warn.push((w.default_mode === 'container' ? 'Web sessions run in containers by default, but the container runtime is not reachable: ' : 'Container mode is unavailable: ') + (c.error || 'unknown error') + '.');
                 } else {

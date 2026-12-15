@@ -342,6 +342,7 @@ impl WebManager {
         let host = HostStatus::probe(&self.xvnc_path, &self.chromium_path);
         let container = self.container.status().await;
         WebStatus {
+            configured: self.cfg.section_present,
             default_mode: self.cfg.default_mode,
             allow_host_mode: self.cfg.allow_host_mode,
             default_browser: self.cfg.default_browser,
@@ -356,6 +357,8 @@ impl WebManager {
 
 #[derive(Debug, Serialize)]
 pub struct WebStatus {
+    /// Whether config.toml has a `[web]` section.
+    pub configured: bool,
     pub default_mode: WebMode,
     pub allow_host_mode: bool,
     pub default_browser: WebBrowser,
@@ -584,5 +587,14 @@ firefox = "local/ff:1"
         assert!(bad.validate().is_err());
         let d: crate::config::Config = toml::from_str("").unwrap();
         assert_eq!(d.web.default_mode, WebMode::Container);
+        assert!(crate::config::web_section_present(
+            "[web]\nproxy = \"direct\"\n"
+        ));
+        assert!(crate::config::web_section_present(
+            "[web.upstreams]\nsquid = \"127.0.0.1:3128\"\n"
+        ));
+        assert!(!crate::config::web_section_present(
+            "listen_addr = \"127.0.0.1:8089\"\n[vdi]\n"
+        ));
     }
 }

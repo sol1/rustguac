@@ -793,6 +793,11 @@ pub struct WebConfig {
     /// Named upstream HTTP proxies, `name = "host:port"`.
     #[serde(default)]
     pub upstreams: std::collections::BTreeMap<String, String>,
+    /// Whether config.toml has a `[web]` section at all. Without one an
+    /// upgraded install may not know web sessions moved to containers, so
+    /// the admin page says so.
+    #[serde(skip)]
+    pub section_present: bool,
 }
 
 impl Default for WebConfig {
@@ -814,6 +819,7 @@ impl Default for WebConfig {
             proxy_filter: true,
             apparmor_profile: None,
             upstreams: Default::default(),
+            section_present: false,
         }
     }
 }
@@ -1664,7 +1670,16 @@ impl Default for Config {
 /// is unambiguous when multiple paths are searched.
 fn load_from_file(path: &str) -> Result<Config, String> {
     let contents = std::fs::read_to_string(path).map_err(|e| format!("  {}: {}", path, e))?;
-    toml::from_str::<Config>(&contents).map_err(|e| format!("{}", e))
+    let mut config = toml::from_str::<Config>(&contents).map_err(|e| format!("{}", e))?;
+    config.web.section_present = web_section_present(&contents);
+    Ok(config)
+}
+
+/// Does this TOML have a `[web]` table (or any `[web.*]` sub-table)?
+pub(crate) fn web_section_present(contents: &str) -> bool {
+    toml::from_str::<toml::Table>(contents)
+        .map(|t| t.contains_key("web"))
+        .unwrap_or(false)
 }
 
 impl Config {

@@ -63,7 +63,10 @@ session_max_duration_secs = 28800
 # Session history in SQLite is not affected. Default: 300 (5 minutes).
 # session_cleanup_delay_secs = 300
 
-# ─── Browser Sessions (Xvnc + Chromium) ──────────────────────────────────────
+# ─── Web Sessions in Host Mode (Xvnc + Chromium on this machine) ─────────────
+#
+# These apply only to web sessions in host mode. Since 1.16 web sessions run
+# in containers by default; see [web] at the end of this file.
 
 # Path to the Xvnc binary (from tigervnc-standalone-server).
 # Default: "Xvnc"
@@ -91,7 +94,9 @@ ssh_allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "192.168.0.0/16"
 # RDP session targets
 rdp_allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "192.168.0.0/16"]
 
-# Web browser session URL hosts
+# Web session targets. In container mode rustguac's proxy checks every
+# address a page connects to against this list; in host mode only the URL's
+# host is checked when the session starts.
 # Use ["0.0.0.0/0", "::/0"] to allow any host.
 web_allowed_networks = ["127.0.0.0/8", "::1/128"]
 
@@ -317,3 +322,83 @@ web_allowed_networks = ["127.0.0.0/8", "::1/128"]
 # default_auth_pkg = "ntlm"
 # allow_printing = false                # administrator policy for RDP printer redirection
 # printing_method = "download"          # or "trigger_print" to open the browser's local print dialog
+
+# ─── Web Sessions [web] ─────────────────────────────────────────────────────
+#
+# Since 1.16 every web session runs in its own container by default, even
+# with no [web] section at all. Containers need Docker (or Podman's Docker
+# API) on this machine and the rustguac user allowed to use its socket:
+#   sudo usermod -aG docker rustguac
+# To keep running Chromium on this machine as before 1.16, set
+#   default_mode = "host"
+# Every value below is the default; uncomment only what you change.
+
+# [web]
+#
+# Where a web session's browser runs when its entry doesn't choose:
+# "container" or "host". Ad-hoc sessions always use this.
+# Default: "container"
+# default_mode = "container"
+#
+# Whether entries may choose host mode. false = containers only.
+# Default: true
+# allow_host_mode = true
+#
+# Browser when an entry doesn't choose: "chromium" or "firefox".
+# Host mode runs Chromium only.
+# Default: "chromium"
+# default_browser = "chromium"
+#
+# Container runtime API socket (Docker, or Podman's Docker-compatible socket).
+# Default: "/var/run/docker.sock"
+# docker_socket = "/var/run/docker.sock"
+#
+# Pull a missing browser image the first time it is needed.
+# Default: true
+# pull_images = true
+#
+# Directory for each session's sockets. Keep it short (60 bytes at most):
+# Unix socket paths are limited to 108 bytes. systemd creates /run/rustguac.
+# Default: "/run/rustguac/web"
+# socket_dir = "/run/rustguac/web"
+#
+# Limits for each browser container.
+# Defaults: 1024 MB memory, 1.0 CPU (0 = no limit), 512 processes, 256 MB /dev/shm
+# memory_limit_mb = 1024
+# cpu_limit = 1.0
+# pids_limit = 512
+# shm_size_mb = 256
+#
+# Seconds to wait for a new container's display before the session fails.
+# Default: 20
+# ready_timeout_secs = 20
+#
+# Where the browser's traffic goes after rustguac's proxy: "direct"
+# (rustguac connects to the site itself) or a name from [web.upstreams].
+# Entries can choose their own.
+# Default: "direct"
+# proxy = "direct"
+#
+# true: rustguac applies the entry's allowed domains and web_allowed_networks
+# before anything leaves. false: traffic is relayed untouched to the upstream
+# proxy, which decides everything (needs proxy set to an upstream).
+# Default: true
+# proxy_filter = true
+#
+# AppArmor profile for browser containers. Unset: the runtime's default,
+# unless it blocks the browsers' sandboxes (Docker before 29.10), in which
+# case containers run without AppArmor and the log says so. Name a profile
+# you have loaded, such as contrib/web-images/apparmor-rustguac-web, to keep
+# AppArmor in that case.
+# Default: unset
+# apparmor_profile = "rustguac-web"
+
+# Browser images. Default: the images published with this rustguac version.
+# [web.images]
+# chromium = "sol1/rustguac-web-chromium:<rustguac version>"
+# firefox = "sol1/rustguac-web-firefox:<rustguac version>"
+
+# Upstream HTTP proxies entries can send traffic through, by name.
+# Default: none
+# [web.upstreams]
+# squid = "127.0.0.1:3128"
