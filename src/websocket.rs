@@ -365,7 +365,9 @@ async fn handle_ws(
         let info = manager.get_session(session_id).await;
         if let Some(info) = info {
             if info.active_connections == 0 {
-                manager.complete_session(session_id).await;
+                manager
+                    .complete_session(session_id, !server_disconnected)
+                    .await;
                 status_str = "completed";
             } else {
                 status_str = "active";

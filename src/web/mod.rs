@@ -66,6 +66,23 @@ pub fn own_addrs(guacd_addr: &str, listen_addr: &str) -> Vec<std::net::SocketAdd
     out
 }
 
+/// Whether a VNC server answers on loopback `port` (the RFB greeting).
+async fn vnc_answers(port: u16) -> bool {
+    use tokio::io::AsyncReadExt;
+    let probe = async {
+        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+            .await
+            .ok()?;
+        let mut greet = [0u8; 4];
+        s.read_exact(&mut greet).await.ok()?;
+        Some(&greet == b"RFB ")
+    };
+    matches!(
+        tokio::time::timeout(std::time::Duration::from_secs(2), probe).await,
+        Ok(Some(true))
+    )
+}
+
 /// Loopback plus every address on this host's interfaces.
 fn local_ips() -> Vec<std::net::IpAddr> {
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -243,6 +260,31 @@ pub struct WebManager {
     container: container::ContainerDriver,
     xvnc_path: String,
     chromium_path: String,
+    /// Browsers kept after their viewer disconnected, by `keep_key`.
+    kept: tokio::sync::Mutex<std::collections::HashMap<String, KeptBrowser>>,
+}
+
+/// A web session's browser kept for a reconnect, with what it needs to run.
+pub struct KeptBrowser {
+    pub session: WebSession,
+    /// SSH tunnels the browser's traffic goes through.
+    pub tunnels: Vec<crate::tunnel::SshTunnel>,
+    /// `CreateSessionRequest::reuse_fingerprint` of the request that made it:
+    /// a reconnect gets it back only with the same target, credentials and
+    /// settings.
+    pub fingerprint: String,
+    pub width: u32,
+    pub height: u32,
+    /// When the browser first started (max session duration counts from here).
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    pub kept_at: std::time::Instant,
+}
+
+/// The key a kept browser is filed under: one per user, entry and protocol.
+/// `None` (ad-hoc sessions) means never kept.
+pub fn keep_key(user: &str, entry: Option<&str>, protocol: Option<&str>) -> Option<String> {
+    let entry = entry.filter(|e| !e.is_empty())?;
+    Some(format!("{}\n{}\n{}", user, entry, protocol.unwrap_or("")))
 }
 
 impl WebManager {
@@ -259,7 +301,96 @@ impl WebManager {
             container,
             xvnc_path,
             chromium_path,
+            kept: tokio::sync::Mutex::new(std::collections::HashMap::new()),
         }
+    }
+
+    /// How long browsers are kept after a disconnect; `None` when off.
+    pub fn keep_for(&self) -> Option<std::time::Duration> {
+        (self.cfg.idle_timeout_mins > 0)
+            .then(|| std::time::Duration::from_secs(self.cfg.idle_timeout_mins * 60))
+    }
+
+    /// Keep a browser for a reconnect. One per key: an older one under the
+    /// same key is shut down.
+    pub async fn keep(&self, key: String, mut kept: KeptBrowser, session_id: &str) {
+        let Some(limit) = self.keep_for() else {
+            self.discard(&mut kept).await;
+            return;
+        };
+        tracing::info!(
+            session_id,
+            minutes = limit.as_secs() / 60,
+            "Web session ended by disconnect; browser kept for a reconnect"
+        );
+        let old = self.kept.lock().await.insert(key, kept);
+        if let Some(mut old) = old {
+            self.discard(&mut old).await;
+        }
+    }
+
+    /// The kept browser for `key`, if there is one made from the same
+    /// request and it still runs. Anything else under the key is shut down.
+    pub async fn take_kept(&self, key: &str, fingerprint: &str) -> Option<KeptBrowser> {
+        let mut kept = self.kept.lock().await.remove(key)?;
+        if kept.fingerprint != fingerprint {
+            tracing::info!("Kept browser not reused: the entry or its credentials changed");
+            self.discard(&mut kept).await;
+            return None;
+        }
+        if !vnc_answers(kept.session.vnc_port()).await {
+            tracing::info!("Kept browser not reused: it is no longer running");
+            self.discard(&mut kept).await;
+            return None;
+        }
+        Some(kept)
+    }
+
+    /// Shut down kept browsers past the idle timeout. Returns how many.
+    pub async fn reap_kept(&self) -> usize {
+        let limit = self.keep_for().unwrap_or_default();
+        let expired: Vec<KeptBrowser> = {
+            let mut map = self.kept.lock().await;
+            let keys: Vec<String> = map
+                .iter()
+                .filter(|(_, k)| k.kept_at.elapsed() >= limit)
+                .map(|(key, _)| key.clone())
+                .collect();
+            keys.into_iter().filter_map(|k| map.remove(&k)).collect()
+        };
+        let n = expired.len();
+        for mut k in expired {
+            self.discard(&mut k).await;
+        }
+        if n > 0 {
+            tracing::info!(
+                count = n,
+                "Kept web browsers shut down after the idle timeout"
+            );
+        }
+        n
+    }
+
+    /// Check for expired kept browsers every 30 s, for as long as rustguac runs.
+    pub fn spawn_keep_reaper(self: &Arc<Self>) {
+        let me = Arc::clone(self);
+        tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(30));
+            loop {
+                tick.tick().await;
+                me.reap_kept().await;
+            }
+        });
+    }
+
+    pub async fn kept_count(&self) -> usize {
+        self.kept.lock().await.len()
+    }
+
+    async fn discard(&self, kept: &mut KeptBrowser) {
+        self.kill(&mut kept.session).await;
+        crate::tunnel::shutdown_chain(&kept.tunnels);
+        kept.tunnels.clear();
     }
 
     pub fn container_driver(&self) -> &container::ContainerDriver {
@@ -351,6 +482,8 @@ impl WebManager {
             default_proxy: self.cfg.proxy.clone(),
             proxy_filter: self.cfg.proxy_filter,
             upstreams: self.cfg.upstreams.keys().cloned().collect(),
+            idle_timeout_mins: self.cfg.idle_timeout_mins,
+            kept: self.kept_count().await,
             host,
             container,
         }
@@ -367,6 +500,10 @@ pub struct WebStatus {
     pub default_proxy: String,
     pub proxy_filter: bool,
     pub upstreams: Vec<String>,
+    /// Minutes browsers are kept after a disconnect (0 = not kept).
+    pub idle_timeout_mins: u64,
+    /// Browsers kept right now.
+    pub kept: usize,
     pub host: HostStatus,
     pub container: container::ContainerStatus,
 }
@@ -421,6 +558,113 @@ fn program_exists(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keep_key_needs_an_entry() {
+        assert_eq!(keep_key("alice", None, None), None);
+        assert_eq!(keep_key("alice", Some(""), None), None);
+        let a = keep_key("alice", Some("shared/f/e"), None).unwrap();
+        assert_ne!(Some(a.clone()), keep_key("bob", Some("shared/f/e"), None));
+        assert_ne!(
+            Some(a.clone()),
+            keep_key("alice", Some("shared/f/e"), Some("web-2"))
+        );
+        assert_eq!(Some(a), keep_key("alice", Some("shared/f/e"), None));
+    }
+
+    /// Keep, reconnect, refuse a changed entry and reap, with real
+    /// containers. Run with RG_WEB_TEST_CHROMIUM=<image> (see container.rs).
+    #[tokio::test]
+    #[ignore]
+    async fn kept_browser_lifecycle() {
+        let Ok(image) = std::env::var("RG_WEB_TEST_CHROMIUM") else {
+            eprintln!("RG_WEB_TEST_CHROMIUM not set, skipping");
+            return;
+        };
+        let mut cfg = WebConfig {
+            socket_dir: std::path::PathBuf::from("/tmp/rgw-test"),
+            pull_images: false,
+            apparmor_profile: std::env::var("RG_WEB_TEST_APPARMOR").ok(),
+            idle_timeout_mins: 10,
+            ..Default::default()
+        };
+        cfg.images.chromium = image;
+        let host = Arc::new(BrowserManager::new(
+            "Xvnc".into(),
+            "chromium".into(),
+            100,
+            101,
+            9300,
+            9301,
+            "/nonexistent".into(),
+            10,
+        ));
+        let web = WebManager::new(cfg.clone(), host, "Xvnc".into(), "chromium".into());
+        web.container_driver().set_rules(container::NetworkRules {
+            allowed_networks: vec!["127.0.0.0/8".parse().unwrap()],
+            denied_addrs: vec![],
+        });
+        let choice = resolve(&cfg, &WebRequest::default()).unwrap();
+        let spawn = || async {
+            let sid = uuid::Uuid::new_v4().to_string();
+            web.spawn(
+                &choice,
+                &SpawnSpec {
+                    session_id: &sid,
+                    url: "http://127.0.0.1:9/",
+                    width: 1024,
+                    height: 768,
+                    need_cdp: false,
+                    autofill: None,
+                    allowed_domains: None,
+                    policy: None,
+                    tunnels: std::collections::HashMap::new(),
+                },
+            )
+            .await
+            .expect("spawn")
+        };
+        let kept = |session: WebSession| KeptBrowser {
+            session,
+            tunnels: Vec::new(),
+            fingerprint: "fp1".into(),
+            width: 1024,
+            height: 768,
+            started_at: chrono::Utc::now(),
+            kept_at: std::time::Instant::now(),
+        };
+        let key = keep_key("alice", Some("shared/f/e"), None).unwrap();
+
+        // Kept, then reconnected with the same request: same browser, running.
+        let port = {
+            let s = spawn().await;
+            let p = s.vnc_port();
+            web.keep(key.clone(), kept(s), "t1").await;
+            p
+        };
+        assert_eq!(web.kept_count().await, 1);
+        let back = web.take_kept(&key, "fp1").await.expect("reused");
+        assert_eq!(back.session.vnc_port(), port);
+        assert!(vnc_answers(port).await);
+        assert_eq!(web.kept_count().await, 0);
+
+        // A changed request gets nothing, and the kept browser is shut down.
+        web.keep(key.clone(), back, "t2").await;
+        assert!(web.take_kept(&key, "fp2").await.is_none());
+        assert_eq!(web.kept_count().await, 0);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!vnc_answers(port).await);
+
+        // Expired ones are reaped.
+        let mut old = kept(spawn().await);
+        old.kept_at -= std::time::Duration::from_secs(11 * 60);
+        let old_port = old.session.vnc_port();
+        web.keep(key.clone(), old, "t3").await;
+        assert_eq!(web.reap_kept().await, 1);
+        assert_eq!(web.kept_count().await, 0);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!vnc_answers(old_port).await);
+    }
 
     fn cfg() -> WebConfig {
         let mut c = WebConfig::default();

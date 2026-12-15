@@ -385,6 +385,13 @@ web_allowed_networks = ["127.0.0.0/8", "::1/128"]
 # Default: true
 # proxy_filter = true
 #
+# Minutes a web session's browser is kept after the viewer disconnects, so
+# reconnecting to the same entry (same user, same entry settings) gets the
+# same browser back, logged in and where it was. 0 never keeps it. Applies
+# to entries in both modes, not to ad-hoc sessions.
+# Default: 10
+# idle_timeout_mins = 10
+#
 # PEM files of CA certificates every container web session trusts, on top of
 # the browser's own roots (for sites signed by an internal CA). Entries can
 # add their own in the editor's Browser settings.

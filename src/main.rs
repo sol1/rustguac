@@ -1474,6 +1474,7 @@ async fn run_server(config: Config, database: Db) {
     // modes can run here.
     {
         let web = manager.web();
+        web.spawn_keep_reaper();
         tokio::spawn(async move {
             web.container_driver().sweep().await;
             web.log_status().await;

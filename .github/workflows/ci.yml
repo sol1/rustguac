@@ -136,7 +136,7 @@ jobs:
           RG_WEB_TEST_CHROMIUM: rgweb-chromium:ci
           RG_WEB_TEST_FIREFOX: rgweb-firefox:ci
           RG_WEB_TEST_APPARMOR: rustguac-web
-        run: cargo test web::container -- --ignored --nocapture
+        run: cargo test web:: -- --ignored --nocapture
 
   e2e:
     name: Browser tests

@@ -547,6 +547,13 @@ pub struct Session {
     /// session was created from. Compared, never logged or served, when a
     /// repeat Connect asks to reuse a Pending session.
     pub reuse_fingerprint: String,
+    /// Web sessions from an entry: where the browser is kept if the viewer
+    /// disconnects (`web::keep_key`).
+    pub keep_key: Option<String>,
+    /// When this session's browser first started, if it was kept from an
+    /// earlier session. `session_max_duration_secs` counts from here, so
+    /// reconnecting doesn't restart the clock.
+    pub web_started_at: Option<DateTime<Utc>>,
     /// Copied from the source entry's `autohide_side_tabs` flag.
     /// Surfaced in `SessionInfo` so client.html can auto-hide the
     /// clipboard/files side tabs.
@@ -1179,6 +1186,17 @@ impl SessionManager {
         }
         // Taken before any field of the request is moved out below.
         let reuse_fingerprint = req.reuse_fingerprint();
+        // Where a web session's browser is filed when kept after a
+        // disconnect, and where a kept one is looked for now.
+        let keep_key = if matches!(req.session_type, SessionType::Web) {
+            crate::web::keep_key(
+                &created_by,
+                req.address_book_entry.as_deref(),
+                req.address_book_protocol.as_deref(),
+            )
+        } else {
+            None
+        };
 
         // Enforce session limits (only count active/pending sessions)
         {
@@ -1202,8 +1220,8 @@ impl SessionManager {
         let raw_width = req.width.unwrap_or(1920);
         let raw_height = req.height.unwrap_or(1080);
         let raw_dpi = req.dpi.unwrap_or(96);
-        let width = raw_width.clamp(640, 8192);
-        let height = raw_height.clamp(480, 8192);
+        let mut width = raw_width.clamp(640, 8192);
+        let mut height = raw_height.clamp(480, 8192);
         let dpi = raw_dpi.clamp(16, 384);
         if width != raw_width || height != raw_height || dpi != raw_dpi {
             tracing::warn!(
@@ -2107,7 +2125,14 @@ impl SessionManager {
         // in-branch (the routing token / proxy field don't fit this rewrite).
         let is_web = url.is_some() && web_session.is_none();
         let is_proxmox = matches!(req.session_type, SessionType::Proxmox);
-        let ssh_tunnels = if !jump_hops.is_empty() && !is_proxmox {
+        // A browser kept from this user's last session on the entry, made
+        // from the same request: reconnect to it (tunnels and all) instead
+        // of starting another.
+        let mut kept_browser = match keep_key.as_deref() {
+            Some(key) if is_web => self.web.take_kept(key, &reuse_fingerprint).await,
+            _ => None,
+        };
+        let ssh_tunnels = if !jump_hops.is_empty() && !is_proxmox && kept_browser.is_none() {
             let (target_host, target_port) = if is_web {
                 // Web session: tunnel to the URL's host:port
                 let parsed = Url::parse(url.as_ref().unwrap())
@@ -2199,7 +2224,25 @@ impl SessionManager {
         // Host mode: a tunnel means rewriting the URL to the tunnel's local
         // end. Container mode keeps the URL; its proxy sends the URL's
         // host:port into the tunnel.
-        if is_web {
+        let mut kept_tunnels = Vec::new();
+        let web_reused = kept_browser.is_some();
+        let web_started_at = kept_browser.as_ref().map(|k| k.started_at);
+        if let Some(kept) = kept_browser.take() {
+            let vnc_port = kept.session.vnc_port();
+            tracing::info!(
+                session_id = %session_id,
+                vnc_port,
+                mode = kept.session.mode().as_str(),
+                "Reconnecting to the browser kept from the last session"
+            );
+            width = kept.width;
+            height = kept.height;
+            if let guacd::ConnectionParams::Vnc(ref mut p) = conn_params {
+                p.port = vnc_port;
+            }
+            kept_tunnels = kept.tunnels;
+            web_session = Some(kept.session);
+        } else if is_web {
             let choice = web_choice
                 .as_ref()
                 .expect("web sessions settle their mode before this");
@@ -2289,6 +2332,7 @@ impl SessionManager {
         }
 
         let mut ssh_tunnels = ssh_tunnels.map(|(t, _)| t).unwrap_or_default();
+        ssh_tunnels.append(&mut kept_tunnels);
         // Fold in any tunnels the Proxmox branch established in-branch.
         ssh_tunnels.append(&mut proxmox_tunnels);
 
@@ -2339,38 +2383,40 @@ impl SessionManager {
         let recording_enabled = recording_enabled_for(req.enable_recording, &self.config);
 
         // Spawn login script if configured (web sessions with CDP port)
-        let login_script_handle =
-            if let (Some(ref script), Some(ref bs)) = (&req.login_script, &web_session) {
-                if let Some(cdp_port) = bs.cdp_port() {
-                    match self.web.host_manager().run_login_script(
-                        script,
-                        bs.display(),
-                        cdp_port,
-                        url.as_deref().unwrap_or(""),
-                        req.username.as_deref(),
-                        req.password.as_deref(),
-                        &session_id.to_string(),
-                    ) {
-                        Ok(handle) => Some(handle),
-                        Err(e) => {
-                            tracing::warn!(
-                                session_id = %session_id,
-                                error = %e,
-                                "Login script failed to start (session continues)"
-                            );
-                            None
-                        }
+        // Not again for a kept browser: it is already where the script left it.
+        let login_script_handle = if web_reused {
+            None
+        } else if let (Some(ref script), Some(ref bs)) = (&req.login_script, &web_session) {
+            if let Some(cdp_port) = bs.cdp_port() {
+                match self.web.host_manager().run_login_script(
+                    script,
+                    bs.display(),
+                    cdp_port,
+                    url.as_deref().unwrap_or(""),
+                    req.username.as_deref(),
+                    req.password.as_deref(),
+                    &session_id.to_string(),
+                ) {
+                    Ok(handle) => Some(handle),
+                    Err(e) => {
+                        tracing::warn!(
+                            session_id = %session_id,
+                            error = %e,
+                            "Login script failed to start (session continues)"
+                        );
+                        None
                     }
-                } else {
-                    tracing::warn!(
-                        session_id = %session_id,
-                        "Login script configured but no CDP port allocated"
-                    );
-                    None
                 }
             } else {
+                tracing::warn!(
+                    session_id = %session_id,
+                    "Login script configured but no CDP port allocated"
+                );
                 None
-            };
+            }
+        } else {
+            None
+        };
 
         // Gate:
         //  - If the request explicitly sets allow_sharing, honour it.
@@ -2431,6 +2477,8 @@ impl SessionManager {
             share_allowed,
             fullscreen_on_connect: req.fullscreen_on_connect.unwrap_or(false),
             reuse_fingerprint,
+            keep_key,
+            web_started_at,
             autohide_side_tabs: req.autohide_side_tabs.unwrap_or(false),
             file_manager_enabled,
             printing_enabled,
@@ -2722,13 +2770,18 @@ impl SessionManager {
         }
     }
 
-    /// Mark a session as completed.
-    pub async fn complete_session(&self, id: Uuid) {
+    /// Mark a session as completed. `viewer_left`: it ended because the
+    /// viewer disconnected rather than the remote end closing, so a web
+    /// session's browser is kept for a reconnect (`[web] idle_timeout_mins`).
+    pub async fn complete_session(&self, id: Uuid, viewer_left: bool) {
         let sessions = self.sessions.read().await;
         if let Some(session) = sessions.get(&id) {
             let mut session = session.lock().await;
             if session.status == SessionStatus::Active {
                 session.status = SessionStatus::Completed;
+                if viewer_left && !self.is_shutting_down() && self.web.keep_for().is_some() {
+                    keep_browser(&self.web, &mut session).await;
+                }
                 let (c, r) = drive_cleanup_settings(&self.config.drive);
                 cleanup_browser(&self.web, &mut session, c, r).await;
                 tracing::info!(session_id = %id, "Session completed");
@@ -2860,7 +2913,9 @@ impl SessionManager {
                 if session.status == SessionStatus::Active
                     || session.status == SessionStatus::Pending
                 {
-                    let age = now.signed_duration_since(session.created_at);
+                    let age = now.signed_duration_since(
+                        session.web_started_at.unwrap_or(session.created_at),
+                    );
                     if age.to_std().unwrap_or_default() > max_duration {
                         to_delete.push(*id);
                     }
@@ -3089,6 +3144,30 @@ fn parse_autofill_credentials(
     } else {
         Some(creds)
     }
+}
+
+/// Hand a web session's browser and its tunnels to the web manager to keep
+/// for a reconnect, leaving the session without them.
+async fn keep_browser(web: &WebManager, session: &mut Session) {
+    let Some(key) = session.keep_key.clone() else {
+        return;
+    };
+    let Some(browser) = session.web_session.take() else {
+        return;
+    };
+    if let Some(handle) = session.login_script_handle.take() {
+        handle.abort();
+    }
+    let kept = crate::web::KeptBrowser {
+        session: browser,
+        tunnels: std::mem::take(&mut session.tunnels),
+        fingerprint: session.reuse_fingerprint.clone(),
+        width: session.width,
+        height: session.height,
+        started_at: session.web_started_at.unwrap_or(session.created_at),
+        kept_at: std::time::Instant::now(),
+    };
+    web.keep(key, kept, &session.id.to_string()).await;
 }
 
 /// Kill browser processes if this is a web session, clean up drive directory,
@@ -3979,6 +4058,8 @@ mod tests {
             share_allowed: true,
             fullscreen_on_connect: false,
             reuse_fingerprint: String::new(),
+            keep_key: None,
+            web_started_at: None,
             autohide_side_tabs: false,
             file_manager_enabled: true,
             printing_enabled: false,

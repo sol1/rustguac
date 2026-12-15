@@ -239,7 +239,7 @@ Use cases:
 
 ## Web session hardening
 
-Since 1.16 web sessions run in containers by default. Each browser container has no network (its only way out is rustguac's filtering proxy, which applies the entry's `allowed_domains` and `web_allowed_networks` to every connection), runs as the `rustguac` user's uid with all capabilities dropped, `no-new-privileges`, a read-only root, resource limits and a seccomp profile, and is removed with everything in it when the session ends. See [Web sessions: How container mode works](web-sessions.md#how-container-mode-works) and [Container hardening](web-sessions.md#container-hardening).
+Since 1.16 web sessions run in containers by default. Each browser container has no network (its only way out is rustguac's filtering proxy, which applies the entry's `allowed_domains` and `web_allowed_networks` to every connection), runs as the `rustguac` user's uid with all capabilities dropped, `no-new-privileges`, a read-only root, resource limits and a seccomp profile, and is removed with everything in it when the session ends (after a disconnect, once `[web] idle_timeout_mins` has passed without a reconnect by the same user to the same, unchanged entry). See [Web sessions: How container mode works](web-sessions.md#how-container-mode-works) and [Container hardening](web-sessions.md#container-hardening).
 
 The rest of this section describes host mode (`[web] default_mode = "host"`, or an entry set to run on this host), where Chromium runs on Xvnc on the rustguac machine with these layers:
 
@@ -276,7 +276,7 @@ Subdomains are automatically included — adding `example.com` allows `*.example
 
 ### Profile isolation
 
-Each web session gets a unique Chromium profile directory (UUID-based path in `/tmp/`). The profile is created fresh before launch and deleted when the session ends. Credentials stored in the autofill database exist only for the duration of the session.
+Each web session gets a unique Chromium profile directory (UUID-based path in `/tmp/`). The profile is created fresh before launch and deleted when the session ends, or `[web] idle_timeout_mins` after a disconnect if the user doesn't reconnect. Credentials stored in the autofill database exist only that long.
 
 ### Sandbox
 

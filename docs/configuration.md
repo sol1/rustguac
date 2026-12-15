@@ -451,6 +451,7 @@ How web sessions run. **Every key is optional, and so is the section:** with no 
 | `ready_timeout_secs` | integer | `20` | Seconds to wait for a new container's display before the session fails. |
 | `proxy` | string | `"direct"` | Where browser traffic goes after rustguac's proxy: `"direct"` (rustguac connects to the site) or a name from `[web.upstreams]`. Entries can choose their own. |
 | `proxy_filter` | bool | `true` | `true`: rustguac applies the entry's allowed domains and `web_allowed_networks` first. `false`: traffic is relayed untouched to the upstream proxy, which decides everything; needs `proxy` set to an upstream. |
+| `idle_timeout_mins` | integer | `10` | Minutes a web session's browser is kept after the viewer disconnects, so reconnecting to the same entry gets it back as it was. `0` never keeps it. See [Web sessions: Reconnecting](web-sessions.md#reconnecting-after-a-disconnect). |
 | `ca_certs` | list of paths | `[]` | PEM files of CA certificates every container web session trusts, on top of the browser's own roots. Read at each session start. Entries can add their own. |
 | `apparmor_profile` | string | *(unset)* | AppArmor profile for browser containers. Unset: the runtime's default, unless it blocks the browsers' sandboxes, in which case containers run without AppArmor and the log says so (see [AppArmor](web-sessions.md#apparmor)). |
 

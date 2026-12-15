@@ -55,7 +55,7 @@ rustguac ──────────── guacd ── VNC ── loopback r
 3. It starts a container from the browser's image with `network_mode: none`, the directory mounted at `/run/rg`, running as the `rustguac` user's uid.
 4. Inside, Xvnc listens on `vnc.sock` and the browser's proxy setting points at a loopback port relayed to `proxy.sock`. The container can reach nothing else.
 5. rustguac relays a loopback port to `vnc.sock` for guacd, and the session streams as usual.
-6. When the session ends, the container and the directory are removed. Nothing from the session is kept.
+6. When the session ends, the container and the directory are removed. Nothing from the session is kept. (After a disconnect it waits `idle_timeout_mins` first, in case the user reconnects; see [Reconnecting after a disconnect](#reconnecting-after-a-disconnect).)
 
 A container is ready in well under a second once its image is on the machine.
 
@@ -169,7 +169,7 @@ Xvnc (virtual display :100–:199)
 4. Chromium launches on the Xvnc display, navigating to the configured URL
 5. guacd connects to the Xvnc display via VNC and streams it to the user
 6. Optionally, a login script runs to automate complex login flows
-7. When the session ends, Chromium and Xvnc are killed and the profile directory is deleted
+7. When the session ends, Chromium and Xvnc are killed and the profile directory is deleted (after `idle_timeout_mins` when the viewer disconnected; see [Reconnecting after a disconnect](#reconnecting-after-a-disconnect))
 
 ## Quick start
 
@@ -212,6 +212,25 @@ web_allowed_networks = ["10.0.0.0/8", "172.16.0.0/12"]
 ```
 
 In container mode rustguac's proxy applies this to every address a page connects to, not only the URL's host. In host mode it is checked once, for the URL's host, when the session starts. See [Domain allowlisting](#domain-allowlisting) for the per-entry restriction.
+
+### Reconnecting after a disconnect
+
+When the viewer disconnects (a closed tab, a dropped network, a laptop going to sleep), the session's browser is kept for `[web] idle_timeout_mins` minutes, 10 unless set. Connecting to the same entry again in that time brings back the same browser: same page, still logged in, nothing reloaded. After that it is shut down and thrown away as before. This works in both modes.
+
+A kept browser is only handed back when all of these hold:
+
+- the same user connects to the same entry (and the same protocol of a multi-protocol entry);
+- the entry's settings and credentials are unchanged since the browser started (an edit, or another password typed at a prompt, starts a fresh browser and shuts down the kept one);
+- the browser is still running.
+
+It is not kept when the session ended any other way: ended from the Sessions page or the API, stopped for exceeding `session_max_duration_secs` (which counts from when the browser first started, so reconnecting doesn't extend it), the browser exiting, or rustguac stopping. Ad-hoc sessions are never kept. A login script doesn't run again on a reconnect, since the browser is already where it left it. The screen keeps the size it started with; the client scales it to a resized window.
+
+Set `idle_timeout_mins = 0` to throw every browser away the moment its viewer leaves. The admin page's Web Sessions card shows the setting and how many browsers are kept right now.
+
+```toml
+[web]
+idle_timeout_mins = 30
+```
 
 ### Browser settings per entry
 

@@ -601,6 +601,9 @@
                 detail.push('Containers: ' + (c.runtime ? c.runtime : 'unavailable'));
                 detail.push('Host: ' + (!w.allow_host_mode ? 'off' : (h.ready ? 'available' : 'missing parts')));
                 detail.push('Proxy: ' + w.default_proxy + (w.proxy_filter ? '' : ' (unfiltered)'));
+                detail.push(w.idle_timeout_mins > 0
+                    ? 'Kept after disconnect: ' + w.idle_timeout_mins + ' min (' + w.kept + ' now)'
+                    : 'Not kept after disconnect');
                 document.getElementById('ss-web-detail').textContent = detail.join(' \u00b7 ');
                 var warn = [];
                 if (!w.configured) {

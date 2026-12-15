@@ -495,6 +495,10 @@ fn default_idle_timeout_mins() -> u64 {
     60
 }
 
+fn default_web_idle_timeout_mins() -> u64 {
+    10
+}
+
 fn default_vault_mount() -> String {
     "secret".into()
 }
@@ -790,6 +794,10 @@ pub struct WebConfig {
     /// (contrib/web-images/apparmor-rustguac-web) to keep AppArmor.
     #[serde(default)]
     pub apparmor_profile: Option<String>,
+    /// Minutes a web session's browser is kept after the viewer disconnects,
+    /// so reconnecting to the same entry gets it back as it was. 0 = never.
+    #[serde(default = "default_web_idle_timeout_mins")]
+    pub idle_timeout_mins: u64,
     /// PEM files of CA certificates every container web session trusts, on
     /// top of the browser's own roots (#323). Read at each session start.
     #[serde(default)]
@@ -822,6 +830,7 @@ impl Default for WebConfig {
             proxy: default_web_proxy(),
             proxy_filter: true,
             apparmor_profile: None,
+            idle_timeout_mins: default_web_idle_timeout_mins(),
             ca_certs: Vec::new(),
             upstreams: Default::default(),
             section_present: false,
