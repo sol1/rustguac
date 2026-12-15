@@ -81,6 +81,9 @@ pub struct ContainerDriver {
     cfg: WebConfig,
     client: Result<Docker, String>,
     rules: std::sync::RwLock<NetworkRules>,
+    /// The AppArmor setting to use, settled on first start (see
+    /// [`ContainerDriver::apparmor`]). None = the runtime's default.
+    apparmor: tokio::sync::OnceCell<Option<String>>,
 }
 
 fn connect(socket: &str) -> Result<Docker, String> {
@@ -99,6 +102,7 @@ impl ContainerDriver {
             cfg,
             client,
             rules: Default::default(),
+            apparmor: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -106,6 +110,54 @@ impl ContainerDriver {
     /// and rustguac's own addresses).
     pub fn set_rules(&self, rules: NetworkRules) {
         *self.rules.write().unwrap() = rules;
+    }
+
+    /// Security options every browser container gets.
+    fn security_opt(apparmor: Option<&str>) -> Vec<String> {
+        let mut opts = vec![
+            "no-new-privileges:true".into(),
+            format!("seccomp={}", SECCOMP_PROFILE),
+        ];
+        if let Some(p) = apparmor {
+            opts.push(format!("apparmor={}", p));
+        }
+        opts
+    }
+
+    /// Which AppArmor profile browser containers run under. The configured
+    /// one if set; otherwise the runtime's default if a probe container can
+    /// create a user namespace under it, else none (with a warning).
+    async fn apparmor(&self, client: &Docker, image: &str) -> Option<String> {
+        if let Some(p) = self.cfg.apparmor_profile.as_ref().filter(|p| !p.is_empty()) {
+            return Some(p.clone());
+        }
+        self.apparmor
+            .get_or_init(|| async {
+                match userns_probe(client, image, None).await {
+                    Ok(true) => None,
+                    Ok(false) => match userns_probe(client, image, Some("unconfined")).await {
+                        Ok(true) => {
+                            tracing::warn!(
+                                "The container runtime's default AppArmor profile blocks the user \
+                                 namespaces Chromium's and Firefox's sandboxes need (Docker before \
+                                 29.10 on AppArmor 4), so web session containers run without \
+                                 AppArmor. Seccomp, dropped capabilities, no network and a \
+                                 read-only root still apply. To keep AppArmor, load \
+                                 contrib/web-images/apparmor-rustguac-web and set \
+                                 [web] apparmor_profile = \"rustguac-web\"."
+                            );
+                            Some("unconfined".to_string())
+                        }
+                        _ => None,
+                    },
+                    Err(e) => {
+                        tracing::warn!(error = %e, "Could not probe user namespaces in containers");
+                        None
+                    }
+                }
+            })
+            .await
+            .clone()
     }
 
     fn client(&self) -> Result<&Docker, String> {
@@ -292,6 +344,8 @@ impl ContainerDriver {
             .map_err(|e| fail(format!("cannot create the proxy socket: {}", e)))?;
         tokio::spawn(proxy::serve(listener, Arc::new(policy), cancel.clone()));
 
+        let apparmor = self.apparmor(client, image).await;
+
         // The container runs as rustguac's own user, so the 0700 directory
         // and its sockets need no wider permissions. Running rustguac as
         // root is the exception: browsers refuse root without --no-sandbox,
@@ -318,10 +372,7 @@ impl ContainerDriver {
             tmpfs: Some(tmpfs),
             readonly_rootfs: Some(true),
             cap_drop: Some(vec!["ALL".into()]),
-            security_opt: Some(vec![
-                "no-new-privileges:true".into(),
-                format!("seccomp={}", SECCOMP_PROFILE),
-            ]),
+            security_opt: Some(Self::security_opt(apparmor.as_deref())),
             init: Some(true),
             pids_limit: Some(self.cfg.pids_limit),
             memory: (self.cfg.memory_limit_mb > 0)
@@ -418,6 +469,60 @@ impl ContainerDriver {
         });
         tracing::info!(container_id = %s.container_id, "Web session container removed");
     }
+}
+
+/// Can a container (same hardening as a session) create a user namespace
+/// under this AppArmor setting? Runs `unshare -U -r true` in the image.
+async fn userns_probe(
+    client: &Docker,
+    image: &str,
+    apparmor: Option<&str>,
+) -> Result<bool, String> {
+    let (uid, gid) = container_user();
+    let body = ContainerCreateBody {
+        image: Some(image.to_string()),
+        user: Some(format!("{}:{}", uid, gid)),
+        entrypoint: Some(vec![
+            "unshare".into(),
+            "-U".into(),
+            "-r".into(),
+            "true".into(),
+        ]),
+        labels: Some(HashMap::from([(LABEL_WEB.to_string(), "true".to_string())])),
+        host_config: Some(HostConfig {
+            network_mode: Some("none".into()),
+            readonly_rootfs: Some(true),
+            cap_drop: Some(vec!["ALL".into()]),
+            security_opt: Some(ContainerDriver::security_opt(apparmor)),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let id = client
+        .create_container(None::<CreateContainerOptions>, body)
+        .await
+        .map_err(|e| e.to_string())?
+        .id;
+    let result = async {
+        client
+            .start_container(&id, None::<StartContainerOptions>)
+            .await
+            .map_err(|e| e.to_string())?;
+        let mut wait =
+            client.wait_container(&id, None::<bollard::query_parameters::WaitContainerOptions>);
+        match tokio::time::timeout(Duration::from_secs(20), wait.next()).await {
+            Ok(Some(Ok(r))) => Ok(r.status_code == 0),
+            // bollard reports a non-zero exit as an error.
+            Ok(Some(Err(bollard::errors::Error::DockerContainerWaitError { code, .. }))) => {
+                Ok(code == 0)
+            }
+            Ok(Some(Err(e))) => Err(e.to_string()),
+            _ => Err("probe container did not finish".into()),
+        }
+    }
+    .await;
+    let _ = remove(client, &id).await;
+    result
 }
 
 async fn remove(client: &Docker, id: &str) -> Result<(), bollard::errors::Error> {

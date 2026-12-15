@@ -26,7 +26,7 @@ mkdir -p "$HOME" /tmp/.X11-unix
 
 Xvnc :1 -geometry "${W}x${H}" -depth 24 -SecurityTypes None \
     -rfbport -1 -rfbunixpath "$RG/vnc.sock" -rfbunixmode 0600 \
-    -AlwaysShared -nolisten tcp >/tmp/xvnc.log 2>&1 &
+    -AlwaysShared -nolisten tcp 2>&1 &
 
 socat TCP-LISTEN:3128,bind=127.0.0.1,reuseaddr,fork "UNIX-CONNECT:$RG/proxy.sock" &
 
@@ -34,8 +34,7 @@ i=0
 until [ -S /tmp/.X11-unix/X1 ]; do
     i=$((i + 1))
     if [ "$i" -gt 200 ]; then
-        echo "rustguac: Xvnc did not start:" >&2
-        cat /tmp/xvnc.log >&2
+        echo "rustguac: Xvnc did not start" >&2
         exit 1
     fi
     sleep 0.05

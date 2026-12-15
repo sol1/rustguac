@@ -783,6 +783,13 @@ pub struct WebConfig {
     /// untouched, so the upstream (e.g. Squid) does all the filtering.
     #[serde(default = "default_true")]
     pub proxy_filter: bool,
+    /// AppArmor profile for browser containers. Unset: the runtime's
+    /// default, unless it blocks the user namespaces the browsers' sandboxes
+    /// need (Docker before 29.10 on AppArmor 4), in which case containers run
+    /// without AppArmor and the log says so. Set it to a profile you load
+    /// (contrib/web-images/apparmor-rustguac-web) to keep AppArmor.
+    #[serde(default)]
+    pub apparmor_profile: Option<String>,
     /// Named upstream HTTP proxies, `name = "host:port"`.
     #[serde(default)]
     pub upstreams: std::collections::BTreeMap<String, String>,
@@ -805,6 +812,7 @@ impl Default for WebConfig {
             ready_timeout_secs: default_web_ready_timeout_secs(),
             proxy: default_web_proxy(),
             proxy_filter: true,
+            apparmor_profile: None,
             upstreams: Default::default(),
         }
     }
