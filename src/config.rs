@@ -895,7 +895,7 @@ fn default_web_socket_dir() -> PathBuf {
 }
 
 fn default_web_memory_limit_mb() -> u64 {
-    1024
+    2048
 }
 
 fn default_web_cpu_limit() -> f64 {

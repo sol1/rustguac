@@ -815,7 +815,8 @@ When creating entries via the Vault connections (UI or API), the same fields are
 **"the browser container did not become ready":**
 - The error includes the container's last output. A missing image with `pull_images = false`, or a registry the machine can't reach, also fails here.
 
-**A busy page goes blank (white) in a container, or is slow:**
+**A busy page goes blank (white) in a container, crashes ("Aw, Snap", error code 9), or is slow:**
+- "Aw, Snap" with error code 9 means a page process was killed, almost always by the kernel for going over `[web] memory_limit_mb` (the host's kernel log says `Memory cgroup out of memory`). Raise the limit.
 - A blank page after it started loading usually means Chromium's page process crashed because the container hit `pids_limit` (processes and threads; the host's kernel log says `fork rejected by pids controller`). Raise `[web] pids_limit`.
 - Slow drawing: the browser renders in software, and a site full of ads or video can use more than a core. Raise `[web] cpu_limit`; `docker stats` shows a container sitting at its CPU limit.
 

@@ -444,7 +444,7 @@ How web sessions run. **Every key is optional, and so is the section:** with no 
 | `docker_socket` | string | `"/var/run/docker.sock"` | Container runtime API socket. |
 | `pull_images` | bool | `true` | Pull a missing browser image the first time it is needed. `false` = an admin pulls images in advance. |
 | `socket_dir` | path | `"/run/rustguac/web"` | Directory for each session's sockets. 60 bytes at most (Unix socket paths are limited to 108). The systemd unit creates `/run/rustguac`. |
-| `memory_limit_mb` | integer | `1024` | Memory limit per browser container, MB. |
+| `memory_limit_mb` | integer | `2048` | Memory limit per browser container, MB. A ceiling, not a reservation. A busy site such as yahoo.com sits near 1 GB idle; over the limit the kernel kills a page process and Chromium shows "Aw, Snap" with error code 9. |
 | `cpu_limit` | float | `2.0` | CPU limit per browser container, in cores. `0` = no limit. Browsers draw pages in software, and busy sites (ads, video) use more than one core even when idle. |
 | `pids_limit` | integer | `4096` | Processes and threads per browser container, a guard against a runaway page. Chromium counts every thread, and a busy site such as yahoo.com peaks near 700 while loading; when the limit is hit, page processes crash and the page goes blank. |
 | `shm_size_mb` | integer | `256` | `/dev/shm` size per browser container, MB. |
