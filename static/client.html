@@ -1960,8 +1960,12 @@
                 var normalEnd = !sessionEndStatus || code === Guacamole.Status.Code.SUCCESS
                     || code === Guacamole.Status.Code.SESSION_CLOSED
                     || code === Guacamole.Status.Code.SESSION_TIMEOUT
-                    || code === Guacamole.Status.Code.SESSION_CONFLICT;
-                var message = (sessionEndStatus && sessionEndStatus.message)
+                    || code === Guacamole.Status.Code.SESSION_CONFLICT
+                    // Ended with End session: the server cuts the connection,
+                    // which is expected, not an error.
+                    || sessionEndedByUser;
+                var message = (sessionEndedByUser && 'The browser has been closed.')
+                    || (sessionEndStatus && sessionEndStatus.message)
                     || (code === Guacamole.Status.Code.SESSION_TIMEOUT ? 'The remote session timed out.' : '')
                     || (code === Guacamole.Status.Code.SESSION_CONFLICT ? 'Disconnected by another connection.' : '')
                     || (normalEnd ? 'The remote connection has ended.' : 'Connection lost');

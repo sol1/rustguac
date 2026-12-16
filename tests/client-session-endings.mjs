@@ -87,8 +87,10 @@ for (const localDisconnect of [false, true]) {
     const ended = setup();
     ended.ctx.canEndWebSession = true;
     ended.ctx.sessionEndedByUser = true;
-    ended.closed();
+    // The server cuts the connection: reported as lost, shown as ended.
+    ended.ctx.tunnel.onerror({ code: 519, message: 'Connection lost' });
     assert.equal(ended.message(), 'The browser has been closed.');
+    assert.equal(ended.title(), 'Session Ended');
     assert.equal(ended.elements.get('btn-end-session').style.display, 'none');
     // Not a web session: nothing extra.
     const rdp = setup();
