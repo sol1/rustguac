@@ -215,7 +215,7 @@ In container mode rustguac's proxy applies this to every address a page connects
 
 ### Reconnecting after a disconnect
 
-When the viewer disconnects (a closed tab, a dropped network, a laptop going to sleep), the session's browser is kept for `[web] idle_timeout_mins` minutes, 10 unless set. Connecting to the same entry again in that time brings back the same browser: same page, still logged in, nothing reloaded. After that it is shut down and thrown away as before. This works in both modes.
+When the viewer disconnects (a closed tab, a dropped network, a laptop going to sleep), the session's browser is kept for `[web] idle_timeout_mins` minutes, 3 unless set. Connecting to the same entry again in that time brings back the same browser: same page, still logged in, nothing reloaded. After that it is shut down and thrown away as before. This works in both modes.
 
 A kept browser is only handed back when all of these hold:
 
@@ -223,7 +223,9 @@ A kept browser is only handed back when all of these hold:
 - the entry's settings and credentials are unchanged since the browser started (an edit, or another password typed at a prompt, starts a fresh browser and shuts down the kept one);
 - the browser is still running.
 
-It is not kept when the session ended any other way: ended from the Sessions page or the API, stopped for exceeding `session_max_duration_secs` (which counts from when the browser first started, so reconnecting doesn't extend it), the browser exiting, or rustguac stopping. Ad-hoc sessions are never kept. A login script doesn't run again on a reconnect, since the browser is already where it left it. The screen keeps the size it started with; the client scales it to a resized window.
+To throw it away instead, use **End session**: in the client's Controls panel while connected, or on the Session Ended screen after a disconnect (which also offers Reconnect). It closes the browser and everything open in it at once. Only the session's owner sees it, not people the session is shared with.
+
+It is not kept when the session ended any other way: ended with End session, from the Sessions page or the API, stopped for exceeding `session_max_duration_secs` (which counts from when the browser first started, so reconnecting doesn't extend it), the browser exiting, or rustguac stopping. Ad-hoc sessions are never kept. A login script doesn't run again on a reconnect, since the browser is already where it left it. The screen keeps the size it started with; the client scales it to a resized window.
 
 Set `idle_timeout_mins = 0` to throw every browser away the moment its viewer leaves. The admin page's Web Sessions card shows the setting and how many browsers are kept right now.
 

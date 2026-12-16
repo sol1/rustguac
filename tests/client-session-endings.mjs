@@ -21,9 +21,10 @@ function setup(embedded = false) {
     let state = 3;
     const ctx = {
         embedded, statusEl: {}, _thumbInterval: 42, cleared: [], notifications: [], monitors: [],
+        canEndWebSession: false, sessionEndedByUser: false,
         console: { log() {} },
         document: { getElementById(id) {
-            if (!elements.has(id)) elements.set(id, {});
+            if (!elements.has(id)) elements.set(id, { style: {} });
             return elements.get(id);
         } },
         rgDisarmFullscreenGesture() {}, rgHideConnectCover() {},
@@ -72,6 +73,27 @@ for (const localDisconnect of [false, true]) {
     assert.equal(h.message(), 'The remote connection has ended.');
     assert.doesNotMatch(h.message(), /log(?:ged)?[ -]?off|sign(?:ed)?[ -]?out/i);
     h.cleanup();
+}
+
+// A web session's owner is told the browser is kept and offered End session;
+// after ending it on purpose the screen says the browser is closed instead.
+{
+    const h = setup();
+    h.ctx.canEndWebSession = true;
+    h.closed();
+    assert.equal(h.elements.get('btn-end-session').style.display, 'inline-block');
+    assert.equal(h.elements.get('disconnected-kept').style.display, 'block');
+    h.cleanup();
+    const ended = setup();
+    ended.ctx.canEndWebSession = true;
+    ended.ctx.sessionEndedByUser = true;
+    ended.closed();
+    assert.equal(ended.message(), 'The browser has been closed.');
+    assert.equal(ended.elements.get('btn-end-session').style.display, 'none');
+    // Not a web session: nothing extra.
+    const rdp = setup();
+    rdp.closed();
+    assert.equal(rdp.elements.get('btn-end-session').style.display, 'none');
 }
 
 // Guacd's specific reason survives subsequent client/tunnel closure events.

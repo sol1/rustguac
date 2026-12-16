@@ -496,7 +496,7 @@ fn default_idle_timeout_mins() -> u64 {
 }
 
 fn default_web_idle_timeout_mins() -> u64 {
-    10
+    3
 }
 
 fn default_vault_mount() -> String {

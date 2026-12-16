@@ -2888,6 +2888,9 @@ impl SessionManager {
             session.guacd_stream = None;
             let (c, r) = drive_cleanup_settings(&self.config.drive);
             cleanup_browser(&self.web, &mut session, c, r).await;
+            // Ending a web session that already disconnected also ends the
+            // browser it left kept for a reconnect.
+            self.web.discard_kept_from(&id.to_string()).await;
             tracing::info!(session_id = %id, "Session terminated by API");
             true
         } else {
@@ -3160,6 +3163,7 @@ async fn keep_browser(web: &WebManager, session: &mut Session) {
     }
     let kept = crate::web::KeptBrowser {
         session: browser,
+        from_session: session.id.to_string(),
         tunnels: std::mem::take(&mut session.tunnels),
         fingerprint: session.reuse_fingerprint.clone(),
         width: session.width,

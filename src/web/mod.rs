@@ -267,6 +267,8 @@ pub struct WebManager {
 /// A web session's browser kept for a reconnect, with what it needs to run.
 pub struct KeptBrowser {
     pub session: WebSession,
+    /// The session that ended and left it here.
+    pub from_session: String,
     /// SSH tunnels the browser's traffic goes through.
     pub tunnels: Vec<crate::tunnel::SshTunnel>,
     /// `CreateSessionRequest::reuse_fingerprint` of the request that made it:
@@ -381,6 +383,30 @@ impl WebManager {
                 me.reap_kept().await;
             }
         });
+    }
+
+    /// Shut down the browser `session_id` left kept, if it is still waiting.
+    /// The session owner ending it on purpose.
+    pub async fn discard_kept_from(&self, session_id: &str) -> bool {
+        let found = {
+            let mut map = self.kept.lock().await;
+            let key = map
+                .iter()
+                .find(|(_, k)| k.from_session == session_id)
+                .map(|(key, _)| key.clone());
+            key.and_then(|k| map.remove(&k))
+        };
+        match found {
+            Some(mut k) => {
+                tracing::info!(
+                    session_id,
+                    "Kept browser shut down: session ended by its user"
+                );
+                self.discard(&mut k).await;
+                true
+            }
+            None => false,
+        }
     }
 
     pub async fn kept_count(&self) -> usize {
@@ -626,6 +652,7 @@ mod tests {
         };
         let kept = |session: WebSession| KeptBrowser {
             session,
+            from_session: "s1".into(),
             tunnels: Vec::new(),
             fingerprint: "fp1".into(),
             width: 1024,
@@ -664,6 +691,16 @@ mod tests {
         assert_eq!(web.kept_count().await, 0);
         tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         assert!(!vnc_answers(old_port).await);
+
+        // Ended on purpose after the disconnect: shut down at once.
+        let s = spawn().await;
+        let p = s.vnc_port();
+        web.keep(key.clone(), kept(s), "s1").await;
+        assert!(!web.discard_kept_from("other").await);
+        assert!(web.discard_kept_from("s1").await);
+        assert_eq!(web.kept_count().await, 0);
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!vnc_answers(p).await);
     }
 
     fn cfg() -> WebConfig {

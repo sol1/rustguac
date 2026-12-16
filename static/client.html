@@ -158,6 +158,14 @@
             border: 1px solid var(--border) !important;
         }
         #btn-reconnect:hover { background: var(--border); }
+        #btn-end-session {
+            display: none;
+            background: var(--input);
+            color: var(--text);
+            border: 1px solid var(--border) !important;
+        }
+        #btn-end-session:hover { background: var(--border); }
+        #disconnected-kept { display: none; color: var(--text-dim); font-size: 0.85em; margin: -0.4em 0 1em; }
         #fs-bar {
             display: none;
             position: fixed;
@@ -258,8 +266,10 @@
         <div id="disconnected-box">
             <h2 id="disconnected-title">Session Ended</h2>
             <p id="disconnected-message">The remote session has been disconnected.</p>
+            <p id="disconnected-kept">The browser is kept open for a few minutes: Reconnect picks up where you left off. End session closes it now.</p>
             <div>
                 <button id="btn-reconnect">Reconnect</button>
+                <button id="btn-end-session">End session</button>
                 <button id="btn-close-session">Close</button>
             </div>
         </div>
@@ -387,6 +397,10 @@
         var entryDisplayName = '';
         var wantFullscreen = false;
         var bitmapSession = false;   // rdp/vnc: a server-side resize is slow and visible
+        // Web session viewed by its owner: offer "End session", which closes
+        // the browser instead of leaving it kept for a reconnect.
+        var canEndWebSession = false;
+        var sessionEndedByUser = false;
         var fsEverEntered = false;   // after the first fullscreen, size to the window again
         // #257: the launcher adds ?fs=1 for a fullscreen-on-connect entry. We
         // request fullscreen immediately, here, before the async session fetch
@@ -517,6 +531,7 @@
                 if (session && session.entry_display_name) entryDisplayName = session.entry_display_name;
                 if (session && session.fullscreen_on_connect && !embedded && !windowed) wantFullscreen = true;
                 bitmapSession = !!(session && (session.session_type === 'rdp' || session.session_type === 'vnc'));
+                canEndWebSession = !!(session && session.session_type === 'web' && !shareToken);
                 if (session && session.autohide_side_tabs) wantAutohideTabs = true;
                 wantFileManager = session && session.file_manager_enabled === true;
                 printingMethod = session && session.printing_method || 'download';
@@ -969,8 +984,19 @@
                     '<div style="padding:0.8em 1em;border-top:1px solid var(--border);">' +
                         '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">MONITORS</div>' +
                         '<div id="ctrl-monitors"></div>' +
-                    '</div>';
+                    '</div>' +
+                    (canEndWebSession ?
+                    '<div style="padding:0.8em 1em;border-top:1px solid var(--border);">' +
+                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">SESSION</div>' +
+                        '<button id="ctrl-end-session" style="padding:0.4em 1em;background:var(--input);color:var(--text);border:1px solid var(--border);border-radius:4px;font-family:monospace;cursor:pointer;">End session</button>' +
+                        '<div style="color:var(--text-dim);font-size:0.75em;margin-top:0.4em;">Closes the browser and everything open in it. Closing this tab instead keeps the browser for a few minutes, so you can reconnect where you left off.</div>' +
+                    '</div>' : '');
                 document.body.appendChild(controlsPanel);
+                var endBtn = document.getElementById('ctrl-end-session');
+                if (endBtn) endBtn.addEventListener('click', function() {
+                    if (!confirm('End this session? The browser and everything open in it are closed.')) return;
+                    endWebSession(endBtn);
+                });
                 document.getElementById('ctrl-close').addEventListener('click', function() { toggleControlsPanel(); });
                 var keysEl = document.getElementById('ctrl-keys');
                 SEND_KEYS.forEach(function(k) {
@@ -1895,6 +1921,34 @@
 
             var sessionEndStatus = null;
             var sessionHasEnded = false;
+            // End a web session on purpose: the server closes the browser
+            // now, including one already kept after a disconnect.
+            function endWebSession(btn) {
+                var label = btn.textContent;
+                btn.disabled = true;
+                btn.textContent = 'Ending...';
+                var headers = {};
+                if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
+                fetch('/api/sessions/' + sessionId, { method: 'DELETE', headers: headers, credentials: 'same-origin' })
+                .then(function(res) {
+                    if (!res.ok && res.status !== 404) throw new Error('HTTP ' + res.status);
+                    sessionEndedByUser = true;
+                    if (sessionHasEnded) {
+                        document.getElementById('disconnected-message').textContent = 'The browser has been closed.';
+                        document.getElementById('disconnected-kept').style.display = 'none';
+                        document.getElementById('btn-end-session').style.display = 'none';
+                        document.getElementById('btn-reconnect').textContent = 'New session';
+                    }
+                    // Still connected: the server closes the connection and
+                    // the overlay follows.
+                })
+                .catch(function(e) {
+                    btn.disabled = false;
+                    btn.textContent = label;
+                    alert('Could not end the session: ' + e.message);
+                });
+            }
+
             function showSessionEnd(status) {
                 // Keep the first reported reason: subsequent tunnel closure is
                 // a consequence, not a new error. A clean end does not prove
@@ -1918,7 +1972,11 @@
                 if (firstEnd) teardownMonitorWindows('disconnect');
                 if (embedded && normalEnd) { if (firstEnd) rgNotifyParent('end'); return; }
                 document.getElementById('disconnected-title').textContent = normalEnd ? 'Session Ended' : 'Connection Error';
-                document.getElementById('disconnected-message').textContent = message;
+                document.getElementById('disconnected-message').textContent =
+                    sessionEndedByUser ? 'The browser has been closed.' : message;
+                var offerEnd = canEndWebSession && !sessionEndedByUser;
+                document.getElementById('disconnected-kept').style.display = offerEnd ? 'block' : 'none';
+                document.getElementById('btn-end-session').style.display = offerEnd ? 'inline-block' : 'none';
                 document.getElementById('disconnected-overlay').className = 'visible';
                 if (rgFullscreenEl()) rgExitFullscreen();
             }
@@ -2056,6 +2114,9 @@
             };
 
             // Disconnected overlay buttons
+            document.getElementById('btn-end-session').addEventListener('click', function() {
+                endWebSession(this);
+            });
             document.getElementById('btn-close-session').addEventListener('click', function() {
                 // Embedded: the launcher closes the frame and the tab is back
                 // on Connections.
