@@ -238,17 +238,36 @@ async fn read_head<R: AsyncRead + Unpin>(r: &mut R) -> Result<(Vec<u8>, Vec<u8>)
 }
 
 async fn dial(addr: SocketAddr) -> Result<TcpStream, Refusal> {
-    match tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr)).await {
-        Ok(Ok(s)) => Ok(s),
-        _ => Err(Refusal::Connect(addr.to_string())),
+    dial_any(&[addr]).await
+}
+
+/// How long one address gets when more are left to try.
+const NEXT_ADDRESS_AFTER: Duration = Duration::from_secs(3);
+
+/// Dial the addresses in order until one answers, as a browser would: a
+/// name with one unreachable address among several still loads. Each but
+/// the last gets `NEXT_ADDRESS_AFTER`; the last gets `CONNECT_TIMEOUT`.
+async fn dial_any(addrs: &[SocketAddr]) -> Result<TcpStream, Refusal> {
+    for (i, addr) in addrs.iter().enumerate() {
+        let limit = if i + 1 < addrs.len() {
+            NEXT_ADDRESS_AFTER
+        } else {
+            CONNECT_TIMEOUT
+        };
+        if let Ok(Ok(s)) = tokio::time::timeout(limit, TcpStream::connect(addr)).await {
+            return Ok(s);
+        }
     }
+    Err(Refusal::Connect(
+        addrs.first().map(|a| a.to_string()).unwrap_or_default(),
+    ))
 }
 
 /// Where a request is sent once it has passed the checks.
 #[derive(Debug, PartialEq)]
 pub enum Route {
-    /// Straight to this address (checked, pinned).
-    Direct(SocketAddr),
+    /// Straight to one of these addresses, in order (each checked; pinned).
+    Direct(Vec<SocketAddr>),
     /// Through the session's SSH tunnel.
     Tunnel(SocketAddr),
     /// Through the upstream proxy at `host:port`.
@@ -276,7 +295,7 @@ pub async fn decide(policy: &ProxyPolicy, host: &str, port: u16) -> Result<Route
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
         return if policy.ip_allowed(ip, port) {
-            Ok(Route::Direct(SocketAddr::new(ip, port)))
+            Ok(Route::Direct(vec![SocketAddr::new(ip, port)]))
         } else {
             Err(Refusal::Network(host.to_string()))
         };
@@ -289,13 +308,16 @@ pub async fn decide(policy: &ProxyPolicy, host: &str, port: u16) -> Result<Route
     if addrs.is_empty() {
         return Err(Refusal::Resolve(host.to_string()));
     }
-    // Dial an address that passed the check, never the name again: a name
+    // Dial addresses that passed the check, never the name again: a name
     // whose DNS the page controls could answer differently the second time.
-    addrs
+    let allowed: Vec<SocketAddr> = addrs
         .into_iter()
-        .find(|a| policy.ip_allowed(a.ip(), port))
-        .map(Route::Direct)
-        .ok_or_else(|| Refusal::Network(host.to_string()))
+        .filter(|a| policy.ip_allowed(a.ip(), port))
+        .collect();
+    if allowed.is_empty() {
+        return Err(Refusal::Network(host.to_string()));
+    }
+    Ok(Route::Direct(allowed))
 }
 
 async fn refuse<W: AsyncWrite + Unpin>(w: &mut W, r: &Refusal) {
@@ -411,7 +433,8 @@ where
 
     let connect = head.method == "CONNECT";
     let opened = match &route {
-        Route::Direct(a) | Route::Tunnel(a) => dial(*a).await,
+        Route::Direct(a) => dial_any(a).await,
+        Route::Tunnel(a) => dial(*a).await,
         Route::Upstream(up) if connect => upstream_connect(up, &head.target).await,
         Route::Upstream(up) => upstream_dial(up).await,
     };
@@ -550,7 +573,7 @@ mod tests {
         let mut p = policy();
         assert_eq!(
             decide(&p, "127.0.0.1", 80).await,
-            Ok(Route::Direct("127.0.0.1:80".parse().unwrap()))
+            Ok(Route::Direct(vec!["127.0.0.1:80".parse().unwrap()]))
         );
         assert_eq!(
             decide(&p, "10.1.2.3", 80).await,
@@ -629,5 +652,17 @@ mod tests {
         assert!(got.contains("allowed domains"));
         cancel.cancel();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn dial_any_skips_an_unreachable_address() {
+        // A closed port refuses at once; the next address answers.
+        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed.local_addr().unwrap();
+        drop(closed);
+        let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open_addr = open.local_addr().unwrap();
+        assert!(dial_any(&[closed_addr, open_addr]).await.is_ok());
+        assert!(dial_any(&[closed_addr]).await.is_err());
     }
 }

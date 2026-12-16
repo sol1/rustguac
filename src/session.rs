@@ -434,6 +434,9 @@ pub struct SessionInfo {
     pub session_type: SessionType,
     pub status: SessionStatus,
     pub created_at: DateTime<Utc>,
+    /// Ended web session whose browser is kept for a reconnect: until when.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub browser_kept_until: Option<DateTime<Utc>>,
     pub client_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub share_url: Option<String>,
@@ -952,6 +955,7 @@ impl Session {
             session_type: self.session_type.clone(),
             status: self.status.clone(),
             created_at: self.created_at,
+            browser_kept_until: None,
             client_url: format!("/client/{}", self.id),
             share_url: if self.share_allowed {
                 Some(format!("/client/{}?token={}", self.id, self.share_token))
@@ -2537,11 +2541,14 @@ impl SessionManager {
 
     /// List all sessions.
     pub async fn list_sessions(&self) -> Vec<SessionInfo> {
+        let kept = self.web.kept_until().await;
         let sessions = self.sessions.read().await;
         let mut result = Vec::new();
         for session in sessions.values() {
             let session = session.lock().await;
-            result.push(session.info());
+            let mut info = session.info();
+            info.browser_kept_until = kept.get(&session.id.to_string()).copied();
+            result.push(info);
         }
         result
     }
@@ -2941,11 +2948,17 @@ impl SessionManager {
         let delay = std::time::Duration::from_secs(self.config.session_cleanup_delay_secs);
         let now = Utc::now();
         let mut to_remove = Vec::new();
+        // An ended web session whose browser is kept stays listed, so its
+        // owner can still see it and end it.
+        let kept = self.web.kept_until().await;
 
         {
             let sessions = self.sessions.read().await;
             for (id, session) in sessions.iter() {
                 let session = session.lock().await;
+                if kept.contains_key(&id.to_string()) {
+                    continue;
+                }
                 match session.status {
                     SessionStatus::Completed | SessionStatus::Error | SessionStatus::Expired => {
                         let age = now.signed_duration_since(session.created_at);

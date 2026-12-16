@@ -2508,6 +2508,11 @@
                     return s.status === 'active' || s.status === 'pending';
                 });
 
+                // Ended web sessions whose browser is kept for a reconnect.
+                var keptBrowsers = sessions.filter(function(s) {
+                    return s.status !== 'active' && s.status !== 'pending' && s.browser_kept_until;
+                });
+
                 // Active session container IDs (to avoid duplicating in VDI list)
                 var activeContainerSessions = {};
                 activeSessions.forEach(function(s) {
@@ -2521,7 +2526,7 @@
 
                 var grid = document.getElementById('active-sessions-grid');
                 var section = document.getElementById('active-sessions');
-                var total = activeSessions.length + dormantContainers.length;
+                var total = activeSessions.length + keptBrowsers.length + dormantContainers.length;
                 // Terminate all (#334): the list is the caller's own
                 // sessions (GET /api/sessions without ?all), so this never
                 // reaches anyone else's, admins included.
@@ -2609,6 +2614,66 @@
                             window.open(s.client_url, '_blank');
                         }
                     });
+                    grid.appendChild(card);
+                });
+
+                // Render kept web browsers: click reconnects through the
+                // entry (which picks the kept browser up), Terminate closes it.
+                keptBrowsers.forEach(function(s) {
+                    var card = document.createElement('div');
+                    card.className = 'session-card dormant';
+                    var name = s.entry_display_name || s.url || '?';
+                    var mins = Math.max(1, Math.ceil((new Date(s.browser_kept_until) - Date.now()) / 60000));
+                    card.title = 'Browser kept after a disconnect. Click to reconnect where you left off.';
+                    card.innerHTML = '<img class="session-card-thumb" src="' + escapeHtml(s.thumbnail_url || '') + (s.thumbnail_url ? '?t=' + Date.now() : '') + '" onerror="this.style.display=\'none\'" alt="">'
+                        + '<div class="session-card-info"><div class="card-name">' + escapeHtml(name) + '</div>'
+                        + '<div class="card-meta"><span class="type-badge type-web">web</span> <span>kept, ' + mins + ' min left</span></div></div>'
+                        + '<div class="card-actions"><button type="button" class="btn-add btn-danger" title="Close this browser now">Terminate</button></div>';
+                    var termBtn = card.querySelector('.btn-danger');
+                    termBtn.addEventListener('click', function(ev) {
+                        ev.stopPropagation();
+                        rgConfirm('Close the kept browser for "' + name + '"? Anything open in it is lost.', { danger: true, confirmText: 'Terminate' }).then(function(ok) {
+                            if (!ok) return;
+                            termBtn.disabled = true;
+                            termBtn.textContent = 'Ending...';
+                            fetch('/api/sessions/' + s.session_id, {
+                                method: 'DELETE', headers: apiHeaders(), credentials: 'same-origin'
+                            }).then(function(res) {
+                                if (!res.ok && res.status !== 404) return res.text().then(function(t) { throw new Error(t || 'terminate failed'); });
+                                loadActiveSessions();
+                            }).catch(function(err) {
+                                termBtn.disabled = false;
+                                termBtn.textContent = 'Terminate';
+                                showError('Terminate failed: ' + err.message);
+                            });
+                        });
+                    });
+                    var parts = (s.address_book_entry || '').split('/');
+                    if (parts.length >= 3) {
+                        card.addEventListener('click', function() {
+                            var scope = parts[0], entry = parts[parts.length - 1];
+                            var folder = parts.slice(1, -1).join('/');
+                            var body = { width: window.innerWidth, height: window.innerHeight, screen_width: screen.width, screen_height: screen.height, keyboard_layout: rgKeyboardLayout() };
+                            if (s.address_book_protocol) body.protocol = s.address_book_protocol;
+                            // Open the tab now: browsers block window.open after a fetch.
+                            var win = window.open('about:blank', '_blank');
+                            fetch('/api/addressbook/folders/' + encodeURIComponent(scope) + '/' + encodeURIComponent(folder) + '/entries/' + encodeURIComponent(entry) + '/connect', {
+                                method: 'POST',
+                                headers: Object.assign({'Content-Type': 'application/json'}, apiHeaders()),
+                                credentials: 'same-origin',
+                                body: JSON.stringify(body)
+                            }).then(function(res) { return res.json(); }).then(function(data) {
+                                if (data.session_id) {
+                                    if (win) win.location.href = '/client/' + data.session_id;
+                                    else window.location.href = '/client/' + data.session_id;
+                                    setTimeout(loadActiveSessions, 1500);
+                                } else {
+                                    if (win) win.close();
+                                    showError(data.error || 'Failed to reconnect');
+                                }
+                            }).catch(function(e) { if (win) win.close(); showError('Reconnect failed: ' + e.message); });
+                        });
+                    }
                     grid.appendChild(card);
                 });
 

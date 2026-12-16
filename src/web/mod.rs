@@ -409,6 +409,25 @@ impl WebManager {
         }
     }
 
+    /// Kept browsers by the session that left them, with when each will be
+    /// shut down.
+    pub async fn kept_until(
+        &self,
+    ) -> std::collections::HashMap<String, chrono::DateTime<chrono::Utc>> {
+        let limit = self.keep_for().unwrap_or_default();
+        let now = chrono::Utc::now();
+        self.kept
+            .lock()
+            .await
+            .values()
+            .map(|k| {
+                let left = limit.saturating_sub(k.kept_at.elapsed());
+                let left = chrono::Duration::from_std(left).unwrap_or_default();
+                (k.from_session.clone(), now + left)
+            })
+            .collect()
+    }
+
     pub async fn kept_count(&self) -> usize {
         self.kept.lock().await.len()
     }
@@ -696,6 +715,7 @@ mod tests {
         let s = spawn().await;
         let p = s.vnc_port();
         web.keep(key.clone(), kept(s), "s1").await;
+        assert!(web.kept_until().await.contains_key("s1"));
         assert!(!web.discard_kept_from("other").await);
         assert!(web.discard_kept_from("s1").await);
         assert_eq!(web.kept_count().await, 0);
