@@ -899,7 +899,7 @@ fn default_web_memory_limit_mb() -> u64 {
 }
 
 fn default_web_cpu_limit() -> f64 {
-    1.0
+    2.0
 }
 
 fn default_web_pids_limit() -> i64 {

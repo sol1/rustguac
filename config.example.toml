@@ -363,9 +363,9 @@ web_allowed_networks = ["127.0.0.0/8", "::1/128"]
 # socket_dir = "/run/rustguac/web"
 #
 # Limits for each browser container.
-# Defaults: 1024 MB memory, 1.0 CPU (0 = no limit), 512 processes, 256 MB /dev/shm
+# Defaults: 1024 MB memory, 2.0 CPUs (0 = no limit), 512 processes, 256 MB /dev/shm
 # memory_limit_mb = 1024
-# cpu_limit = 1.0
+# cpu_limit = 2.0
 # pids_limit = 512
 # shm_size_mb = 256
 #
