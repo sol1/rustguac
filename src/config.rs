@@ -903,7 +903,7 @@ fn default_web_cpu_limit() -> f64 {
 }
 
 fn default_web_pids_limit() -> i64 {
-    512
+    4096
 }
 
 fn default_web_shm_size_mb() -> u64 {

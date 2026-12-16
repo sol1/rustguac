@@ -446,7 +446,7 @@ How web sessions run. **Every key is optional, and so is the section:** with no 
 | `socket_dir` | path | `"/run/rustguac/web"` | Directory for each session's sockets. 60 bytes at most (Unix socket paths are limited to 108). The systemd unit creates `/run/rustguac`. |
 | `memory_limit_mb` | integer | `1024` | Memory limit per browser container, MB. |
 | `cpu_limit` | float | `2.0` | CPU limit per browser container, in cores. `0` = no limit. Browsers draw pages in software, and busy sites (ads, video) use more than one core even when idle. |
-| `pids_limit` | integer | `512` | Process limit per browser container. |
+| `pids_limit` | integer | `4096` | Processes and threads per browser container, a guard against a runaway page. Chromium counts every thread, and a busy site such as yahoo.com peaks near 700 while loading; when the limit is hit, page processes crash and the page goes blank. |
 | `shm_size_mb` | integer | `256` | `/dev/shm` size per browser container, MB. |
 | `ready_timeout_secs` | integer | `20` | Seconds to wait for a new container's display before the session fails. |
 | `proxy` | string | `"direct"` | Where browser traffic goes after rustguac's proxy: `"direct"` (rustguac connects to the site) or a name from `[web.upstreams]`. Entries can choose their own. |
