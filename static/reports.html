@@ -343,8 +343,10 @@
             var html = '';
             sessions.forEach(function(s) {
                 var recLink = '';
-                if (s.recording_file) {
+                if (s.recording_file && s.recording_available) {
                     recLink = '<a class="btn-small" href="/recordings.html" title="' + escapeHtml(s.recording_file) + '">recording</a>';
+                } else if (s.recording_file) {
+                    recLink = '<span style="color: var(--text-muted)" title="' + escapeHtml(s.recording_file) + '">deleted</span>';
                 }
                 html += '<tr>' +
                     '<td>' + escapeHtml(s.created_by || s.username || '') + '</td>' +

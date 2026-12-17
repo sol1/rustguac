@@ -4,7 +4,7 @@
 //! - Check disk usage percentage via `statvfs`
 //! - List `.guac` recordings sorted by age (oldest first)
 //! - Read/write sidecar `.meta` JSON files for per-entry tracking
-//! - Rotate recordings globally (by count and disk usage)
+//! - Rotate recordings globally (by age, count and disk usage)
 //! - Rotate recordings per address-book entry
 
 use crate::config::RecordingConfig;
@@ -123,9 +123,10 @@ fn delete_recording(path: &Path) {
 }
 
 /// Run global rotation based on `RecordingConfig`.
-/// Deletes oldest recordings when:
-/// 1. Total count exceeds `max_recordings` (if > 0)
-/// 2. Disk usage exceeds `max_disk_percent` (if > 0)
+/// Deletes recordings when:
+/// 1. They were last written more than `max_age_days` ago (if > 0)
+/// 2. Total count exceeds `max_recordings` (if > 0), oldest first
+/// 3. Disk usage exceeds `max_disk_percent` (if > 0), oldest first
 ///
 /// `active` is the set of recording paths belonging to still-live sessions.
 /// These are NEVER deleted: their `.guac` files may be open for writing by the
@@ -139,6 +140,12 @@ fn delete_recording(path: &Path) {
 pub fn rotate(config: &RecordingConfig, active: &HashSet<PathBuf>) -> usize {
     let dir = &config.path;
     let mut deleted = 0;
+
+    // Phase 0: enforce max_age_days.
+    if config.max_age_days > 0 {
+        let max_age = std::time::Duration::from_secs(u64::from(config.max_age_days) * 86_400);
+        deleted += enforce_age_limit(dir, active, max_age, SystemTime::now());
+    }
 
     // Phase 1: enforce max_recordings count.
     if config.max_recordings > 0 {
@@ -165,6 +172,31 @@ fn oldest_rotatable(dir: &Path, active: &HashSet<PathBuf>) -> Option<PathBuf> {
         .into_iter()
         .map(|(path, _, _)| path)
         .find(|path| !active.contains(path))
+}
+
+/// Delete closed recordings last written more than `max_age` before `now`.
+/// Age is the file's modification time, so a recording counts from when its
+/// session stopped writing to it. In-progress (active) recordings are never
+/// deleted; `session_max_duration_secs` bounds how long one can stay active.
+fn enforce_age_limit(
+    dir: &Path,
+    active: &HashSet<PathBuf>,
+    max_age: std::time::Duration,
+    now: SystemTime,
+) -> usize {
+    let mut deleted = 0;
+    for (path, modified, _) in list_recordings_by_age(dir) {
+        // Sorted oldest first: the first recording young enough ends the scan.
+        if now.duration_since(modified).unwrap_or_default() <= max_age {
+            break;
+        }
+        if active.contains(&path) {
+            continue;
+        }
+        delete_recording(&path);
+        deleted += 1;
+    }
+    deleted
 }
 
 /// Delete the oldest closed recordings so the total on-disk count is at most
@@ -336,6 +368,33 @@ mod tests {
         assert_eq!(deleted, 3);
         assert!(dir.join("0.guac").exists());
         assert!(dir.join("1.guac").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn age_limit_deletes_only_old_closed_recordings() {
+        let dir = tmp_dir();
+        let old = make_guac(&dir, "old.guac");
+        let old_live = make_guac(&dir, "old-live.guac");
+        let fresh = make_guac(&dir, "fresh.guac");
+        fs::write(old.with_extension("meta"), b"{}").unwrap();
+        let day = std::time::Duration::from_secs(86_400);
+        let now = SystemTime::now();
+        for p in [&old, &old_live] {
+            fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(now - 10 * day)
+                .unwrap();
+        }
+        let mut active = HashSet::new();
+        active.insert(old_live.clone());
+        assert_eq!(enforce_age_limit(&dir, &active, 7 * day, now), 1);
+        assert!(!old.exists());
+        assert!(!old.with_extension("meta").exists(), "sidecar goes with it");
+        assert!(old_live.exists(), "live recording kept however old");
+        assert!(fresh.exists());
         let _ = fs::remove_dir_all(&dir);
     }
 
