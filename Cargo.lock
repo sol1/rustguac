@@ -3155,7 +3155,7 @@ dependencies = [
 
 [[package]]
 name = "rustguac"
-version = "1.15.4"
+version = "1.15.5"
 dependencies = [
  "aes",
  "assert_cmd",

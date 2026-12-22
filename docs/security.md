@@ -141,7 +141,7 @@ When a user API token authenticates, the effective role is computed as `min(user
 | Threat | Mitigation |
 |--------|-----------|
 | Token theft / leakage | `rgu_` prefix enables automated secret scanning; short token lifetime recommended; tokens can be revoked immediately |
-| Privilege escalation via token | effective role is always `min(user_role, max_role)` — demoting the user restricts all their tokens |
+| Privilege escalation via token | effective role is always `min(user_role, max_role)`; demoting the user restricts all their tokens. A token can't create another token, and a token made for someone else carries nothing its maker doesn't hold |
 | Brute-force token guessing | 240 bits of entropy (60 hex chars), which makes guessing infeasible regardless of rate limiting |
 | Token abuse after user offboarding | user deletion cascade-deletes all tokens; disabling a user blocks all their tokens |
 | Lateral movement from stolen token | tokens inherit the user's identity — all actions are logged with the user's email and client IP |

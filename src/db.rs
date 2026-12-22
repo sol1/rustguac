@@ -25,7 +25,7 @@ pub struct AdminInfo {
 }
 
 /// User record from OIDC login.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone)]
 pub struct User {
     pub id: i64,
     pub email: String,
@@ -35,19 +35,62 @@ pub struct User {
     pub disabled: bool,
     pub created_at: String,
     pub last_login_at: Option<String>,
-    /// Comma-separated OIDC group memberships (updated on each login).
-    #[serde(default)]
+    /// OIDC group memberships (updated on each login), as stored: a JSON
+    /// array, or the comma-separated form written before #400. Read it with
+    /// `groups_vec`.
     pub oidc_groups: String,
 }
 
 impl User {
-    /// Return OIDC groups as a Vec, splitting the comma-separated string.
+    /// The user's OIDC groups. A group name may contain commas (an LDAP DN
+    /// such as `cn=Support,ou=Groups,dc=example,dc=com`, #400), so they are
+    /// stored as a JSON array; a row from before that is comma-separated
+    /// until the user's next login rewrites it.
     pub fn groups_vec(&self) -> Vec<String> {
-        if self.oidc_groups.is_empty() {
-            Vec::new()
-        } else {
-            self.oidc_groups.split(',').map(|s| s.to_string()).collect()
+        decode_groups(&self.oidc_groups)
+    }
+}
+
+/// Store a login's groups: a JSON array, so commas inside names survive.
+pub fn encode_groups(groups: &[String]) -> String {
+    if groups.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(groups).unwrap_or_default()
+    }
+}
+
+/// Read `users.oidc_groups`: a JSON array, or the older comma-separated form.
+pub fn decode_groups(stored: &str) -> Vec<String> {
+    if stored.is_empty() {
+        return Vec::new();
+    }
+    if stored.starts_with('[') {
+        if let Ok(groups) = serde_json::from_str::<Vec<String>>(stored) {
+            return groups;
         }
+    }
+    stored.split(',').map(|s| s.to_string()).collect()
+}
+
+/// The API shape is unchanged, plus `groups`: `oidc_groups` stays a
+/// comma-joined string for existing readers, and `groups` is the exact list.
+impl serde::Serialize for User {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let groups = self.groups_vec();
+        let mut st = serializer.serialize_struct("User", 10)?;
+        st.serialize_field("id", &self.id)?;
+        st.serialize_field("email", &self.email)?;
+        st.serialize_field("name", &self.name)?;
+        st.serialize_field("oidc_subject", &self.oidc_subject)?;
+        st.serialize_field("role", &self.role)?;
+        st.serialize_field("disabled", &self.disabled)?;
+        st.serialize_field("created_at", &self.created_at)?;
+        st.serialize_field("last_login_at", &self.last_login_at)?;
+        st.serialize_field("oidc_groups", &groups.join(","))?;
+        st.serialize_field("groups", &groups)?;
+        st.end()
     }
 }
 
@@ -699,7 +742,7 @@ pub fn upsert_user(
     groups: &[String],
     create_if_missing: bool,
 ) -> rusqlite::Result<OidcLogin> {
-    let groups_str = groups.join(",");
+    let groups_str = encode_groups(groups);
     let conn = db.lock().unwrap();
     let id = match find_user_for_email(&conn, email)? {
         EmailMatch::Ambiguous => return Ok(OidcLogin::Ambiguous),
@@ -1337,6 +1380,17 @@ pub fn revoke_user_token(db: &Db, user_id: i64, token_id: i64) -> rusqlite::Resu
 }
 
 /// Admin: revoke any user's token by ID (no ownership check).
+/// The email of the user owning token `token_id`, if it exists.
+pub fn user_token_owner(db: &Db, token_id: i64) -> rusqlite::Result<Option<String>> {
+    let conn = db.lock().unwrap();
+    conn.query_row(
+        "SELECT u.email FROM user_api_tokens t JOIN users u ON u.id = t.user_id WHERE t.id = ?1",
+        params![token_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 pub fn admin_revoke_user_token(db: &Db, token_id: i64) -> rusqlite::Result<bool> {
     let conn = db.lock().unwrap();
     let changed = conn.execute(
@@ -2416,6 +2470,40 @@ mod tests {
         assert!(get_user_by_email(&db, "x@example.com").is_err());
     }
 
+    /// #400: a group name with commas (an LDAP DN) comes back whole, and a
+    /// row written before the fix still reads.
+    #[test]
+    fn oidc_groups_keep_commas_inside_names() {
+        let db = test_db();
+        let groups = vec![
+            "cn=Support,ou=Groups,dc=example,dc=com".to_string(),
+            "plain".to_string(),
+        ];
+        let user = upsert_user(
+            &db,
+            "dn@example.com",
+            "DN",
+            Some("sub-dn"),
+            "viewer",
+            &groups,
+            true,
+        )
+        .unwrap();
+        assert_eq!(logged_in(user).groups_vec(), groups);
+        let user = get_user_by_email(&db, "dn@example.com").unwrap();
+        assert_eq!(user.groups_vec(), groups);
+        // The API keeps `oidc_groups` a string and adds the exact list.
+        let json = serde_json::to_value(&user).unwrap();
+        assert_eq!(json["groups"], serde_json::json!(groups));
+        assert!(json["oidc_groups"].is_string());
+
+        assert_eq!(decode_groups("a,b"), vec!["a", "b"]);
+        assert_eq!(decode_groups(""), Vec::<String>::new());
+        assert_eq!(encode_groups(&[]), "");
+        // A legacy value that merely starts with '[' is still comma-split.
+        assert_eq!(decode_groups("[x,y"), vec!["[x", "y"]);
+    }
+
     #[test]
     fn test_upsert_user_without_create_logs_in_provisioned() {
         let db = test_db();
@@ -2436,7 +2524,7 @@ mod tests {
         assert_eq!(user.role, "viewer");
         assert_eq!(user.name, "P");
         assert_eq!(user.oidc_subject.as_deref(), Some("sub-p"));
-        assert_eq!(user.oidc_groups, "devs");
+        assert_eq!(user.groups_vec(), vec!["devs".to_string()]);
         assert!(user.last_login_at.is_some());
     }
 

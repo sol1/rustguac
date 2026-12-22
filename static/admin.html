@@ -679,8 +679,11 @@
                     tr.appendChild(roleTd);
 
                     // Groups
-                    var groups = u.oidc_groups || '';
-                    var groupsTd = td(groups.split(',').filter(function(g){return g;}).join(', '));
+                    // `groups` keeps names with commas (LDAP DNs) whole (#400).
+                    var groupList = Array.isArray(u.groups) ? u.groups
+                        : (u.oidc_groups || '').split(',').filter(function(g){return g;});
+                    var groups = groupList.join('; ');
+                    var groupsTd = td(groups);
                     groupsTd.style.maxWidth = '200px';
                     groupsTd.style.overflow = 'hidden';
                     groupsTd.style.textOverflow = 'ellipsis';

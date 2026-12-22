@@ -116,7 +116,8 @@ Enables OpenID Connect authentication. When configured, the web UI shows a login
 | `default_role` | `operator` | Direct role assigned to new users on first login. Must be an existing built-in or custom role; an unknown role prevents server startup even with synchronization disabled. |
 | `sync_role_on_login` | `false` | Reset unmatched users' direct roles to `default_role` on login, including downgrades. Matching groups always grant the union of mapped roles instead of the direct role. The last role administrator's direct role is protected. See [SSO-managed roles](roles-and-access-control.md#sso-managed-roles) |
 | `auto_create_users` | `true` | Create an account on first OIDC login. When `false`, only users already in the database can log in; add them with `rustguac add-user`, `POST /api/users` or the Admin page. See [Only users you have added](roles-and-access-control.md#only-users-you-have-added) |
-| `groups_claim` | `groups` | JWT claim name containing group memberships |
+| `auto_login` | `false` | Send the login page straight to the identity provider. `/login` still shows the manual page, for switching accounts or signing in with an API key; an SSO error stops the redirect so it can't loop. |
+| `groups_claim` | `groups` | JWT claim name containing group memberships. A group name may contain commas (an LDAP DN); it is kept whole. |
 | `extra_scopes` | `[]` | Additional OIDC scopes to request |
 | `ca_cert` | — | Path to CA certificate (PEM) for verifying the OIDC provider |
 | `tls_skip_verify` | `false` | Skip TLS verification (debugging only — exposes secrets to MITM) |

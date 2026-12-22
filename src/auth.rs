@@ -114,6 +114,12 @@ impl From<&str> for ApiKeyId {
     }
 }
 
+/// Marks a request authenticated with a user API token, rather than an OIDC
+/// login or an admin API key. A token may not create another token
+/// (GHSA-mf47-q9jh-vrpw): the new one would outlive revoking the first.
+#[derive(Clone, Copy, Debug)]
+pub struct ViaUserToken;
+
 /// Identity of the authenticated caller.
 #[derive(Clone, Debug)]
 pub enum AuthIdentity {
@@ -448,6 +454,7 @@ pub async fn require_auth(
                         tracing::debug!(email = %identity.display_name(), role = %identity.role(), token = %token_meta.name, "User token authenticated");
                         let mut request = request;
                         request.extensions_mut().insert(identity);
+                        request.extensions_mut().insert(ViaUserToken);
                         return next.run(request).await;
                     }
                     Err(_) => {
@@ -622,6 +629,7 @@ pub async fn optional_auth(
                         tracing::debug!(email = %identity.display_name(), role = %identity.role(), token = %token_meta.name, "Optional auth: user token authenticated");
                         let mut request = request;
                         request.extensions_mut().insert(identity);
+                        request.extensions_mut().insert(ViaUserToken);
                         return next.run(request).await;
                     }
                     Err(_) => {
