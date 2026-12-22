@@ -791,7 +791,7 @@ pub struct WebConfig {
     /// default, unless it blocks the user namespaces the browsers' sandboxes
     /// need (Docker before 29.10 on AppArmor 4), in which case containers run
     /// without AppArmor and the log says so. Set it to a profile you load
-    /// (contrib/web-images/apparmor-rustguac-web) to keep AppArmor.
+    /// (/opt/rustguac/share/apparmor-rustguac-web) to keep AppArmor.
     #[serde(default)]
     pub apparmor_profile: Option<String>,
     /// Minutes a web session's browser is kept after the viewer disconnects,

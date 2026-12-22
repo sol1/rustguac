@@ -119,10 +119,10 @@ The container runtime's default AppArmor profile blocks the user namespaces Chro
 
 On Ubuntu 23.10 and later, unprivileged user namespaces are restricted for any program without an AppArmor profile that allows them, so running without AppArmor doesn't help there and rustguac logs that container web sessions will fail. Load the profile below.
 
-To keep AppArmor (or, on Ubuntu, to make container mode work at all), load the profile shipped with rustguac (Docker's default profile plus `userns`) and name it:
+To keep AppArmor (or, on Ubuntu, to make container mode work at all), load the profile shipped with rustguac (Docker's default profile plus `userns`) and name it. The .deb and `install.sh` install it as `/opt/rustguac/share/apparmor-rustguac-web`; in a source checkout it is `contrib/web-images/apparmor-rustguac-web`.
 
 ```bash
-sudo cp contrib/web-images/apparmor-rustguac-web /etc/apparmor.d/rustguac-web
+sudo cp /opt/rustguac/share/apparmor-rustguac-web /etc/apparmor.d/rustguac-web
 sudo apparmor_parser -r /etc/apparmor.d/rustguac-web
 ```
 

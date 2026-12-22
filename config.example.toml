@@ -401,8 +401,9 @@ web_allowed_networks = ["127.0.0.0/8", "::1/128"]
 # AppArmor profile for browser containers. Unset: the runtime's default,
 # unless it blocks the browsers' sandboxes (Docker before 29.10), in which
 # case containers run without AppArmor and the log says so. Name a profile
-# you have loaded, such as contrib/web-images/apparmor-rustguac-web, to keep
-# AppArmor in that case.
+# you have loaded to keep AppArmor in that case: the .deb ships one as
+# /opt/rustguac/share/apparmor-rustguac-web (see docs/web-sessions.md,
+# AppArmor).
 # Default: unset
 # apparmor_profile = "rustguac-web"
 

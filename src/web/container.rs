@@ -143,7 +143,8 @@ impl ContainerDriver {
                                  29.10 on AppArmor 4), so web session containers run without \
                                  AppArmor. Seccomp, dropped capabilities, no network and a \
                                  read-only root still apply. To keep AppArmor, load \
-                                 contrib/web-images/apparmor-rustguac-web and set \
+                                 /opt/rustguac/share/apparmor-rustguac-web (as \
+                                 /etc/apparmor.d/rustguac-web) and set \
                                  [web] apparmor_profile = \"rustguac-web\"."
                             );
                             Some("unconfined".to_string())
@@ -154,7 +155,8 @@ impl ContainerDriver {
                                  and Firefox's sandboxes need, with or without AppArmor (Ubuntu \
                                  23.10 and later restrict them for unconfined programs). Web \
                                  sessions in containers will fail until you load \
-                                 contrib/web-images/apparmor-rustguac-web and set \
+                                 /opt/rustguac/share/apparmor-rustguac-web (as \
+                                 /etc/apparmor.d/rustguac-web) and set \
                                  [web] apparmor_profile = \"rustguac-web\"."
                             );
                             None

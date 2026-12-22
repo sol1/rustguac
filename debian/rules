@@ -32,6 +32,9 @@ override_dh_auto_install:
 	# Drive setup helper script
 	install -m 755 scripts/drive-setup.sh debian/rustguac/opt/rustguac/bin/drive-setup.sh
 
+	# AppArmor profile for browser containers (docs/web-sessions.md#apparmor)
+	install -D -m 644 contrib/web-images/apparmor-rustguac-web debian/rustguac/opt/rustguac/share/apparmor-rustguac-web
+
 	# guacd binary and libraries from staging
 	install -m 755 debian/staging/opt/rustguac/sbin/guacd debian/rustguac/opt/rustguac/sbin/guacd
 	install -m 755 debian/staging/opt/rustguac/bin/guacenc debian/rustguac/opt/rustguac/bin/guacenc

@@ -323,6 +323,10 @@ install_rustguac() {
     install -m 0644 "$new_manifest" "$manifest"
     rm -f "$new_manifest"
 
+    # AppArmor profile for browser containers (docs/web-sessions.md#apparmor)
+    install -D -m 0644 "$SCRIPT_DIR/contrib/web-images/apparmor-rustguac-web" \
+        "$PREFIX/share/apparmor-rustguac-web"
+
     # Default config (don't overwrite existing)
     if [[ ! -f "$PREFIX/config.toml" ]]; then
         local LISTEN_PORT="8089"
