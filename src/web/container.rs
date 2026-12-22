@@ -84,6 +84,20 @@ pub struct ContainerDriver {
     /// The AppArmor setting to use, settled on first start (see
     /// [`ContainerDriver::apparmor`]). None = the runtime's default.
     apparmor: tokio::sync::OnceCell<Option<String>>,
+    /// What the runtime needs told differently, settled once it has said
+    /// what it is (see [`ContainerDriver::runtime_opts`]).
+    runtime: tokio::sync::OnceCell<RuntimeOpts>,
+}
+
+/// Per-runtime container options: Docker and Podman, rootful or rootless
+/// Podman, take some settings differently.
+#[derive(Clone, Debug)]
+struct RuntimeOpts {
+    /// The `seccomp=` security option.
+    seccomp: String,
+    /// `keep-id` for rootless Podman, so the container's user is rustguac's
+    /// own uid on the host and can use the 0700 session directory.
+    userns_mode: Option<String>,
 }
 
 fn connect(socket: &str) -> Result<Docker, String> {
@@ -103,6 +117,7 @@ impl ContainerDriver {
             client,
             rules: Default::default(),
             apparmor: tokio::sync::OnceCell::new(),
+            runtime: tokio::sync::OnceCell::new(),
         }
     }
 
@@ -113,29 +128,58 @@ impl ContainerDriver {
     }
 
     /// Security options every browser container gets.
-    fn security_opt(apparmor: Option<&str>) -> Vec<String> {
-        let mut opts = vec![
-            "no-new-privileges:true".into(),
-            format!("seccomp={}", SECCOMP_PROFILE),
-        ];
+    fn security_opt(seccomp: &str, apparmor: Option<&str>) -> Vec<String> {
+        let mut opts = vec!["no-new-privileges:true".into(), seccomp.to_string()];
         if let Some(p) = apparmor {
             opts.push(format!("apparmor={}", p));
         }
         opts
     }
 
+    /// How to tell this runtime the session's security options. Docker
+    /// takes the seccomp profile inline; Podman's Docker-compatible API reads
+    /// it as a path on its side, so for Podman it is written to
+    /// `socket_dir/seccomp.json`. Rootless Podman maps users, so containers
+    /// get `keep-id`; rootless Docker has no equivalent and is refused. Not
+    /// settled while the runtime can't be asked.
+    async fn runtime_opts(&self, client: &Docker) -> Result<RuntimeOpts, String> {
+        self.runtime
+            .get_or_try_init(|| async {
+                let v = client
+                    .version()
+                    .await
+                    .map_err(|e| format!("cannot ask the container runtime its version: {}", e))?;
+                let info = client
+                    .info()
+                    .await
+                    .map_err(|e| format!("cannot ask the container runtime about itself: {}", e))?;
+                let rootless = info
+                    .security_options
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|o| o.split(',').any(|kv| kv == "name=rootless"));
+                runtime_opts_for(
+                    crate::vdi::docker::version_is_podman(&v),
+                    rootless,
+                    &self.cfg.socket_dir,
+                )
+            })
+            .await
+            .cloned()
+    }
+
     /// Which AppArmor profile browser containers run under. The configured
     /// one if set; otherwise the runtime's default if a probe container can
     /// create a user namespace under it, else none (with a warning).
-    async fn apparmor(&self, client: &Docker, image: &str) -> Option<String> {
+    async fn apparmor(&self, client: &Docker, image: &str, rt: &RuntimeOpts) -> Option<String> {
         if let Some(p) = self.cfg.apparmor_profile.as_ref().filter(|p| !p.is_empty()) {
             return Some(p.clone());
         }
         self.apparmor
             .get_or_init(|| async {
-                match userns_probe(client, image, None).await {
+                match userns_probe(client, image, rt, None).await {
                     Ok(true) => None,
-                    Ok(false) => match userns_probe(client, image, Some("unconfined")).await {
+                    Ok(false) => match userns_probe(client, image, rt, Some("unconfined")).await {
                         Ok(true) => {
                             tracing::warn!(
                                 "The container runtime's default AppArmor profile blocks the user \
@@ -365,7 +409,8 @@ impl ContainerDriver {
             .map_err(|e| fail(format!("cannot create the proxy socket: {}", e)))?;
         tokio::spawn(proxy::serve(listener, Arc::new(policy), cancel.clone()));
 
-        let apparmor = self.apparmor(client, image).await;
+        let rt = self.runtime_opts(client).await.map_err(fail)?;
+        let apparmor = self.apparmor(client, image, &rt).await;
 
         // The container runs as rustguac's own user, so the 0700 directory
         // and its sockets need no wider permissions. Running rustguac as
@@ -393,7 +438,8 @@ impl ContainerDriver {
             tmpfs: Some(tmpfs),
             readonly_rootfs: Some(true),
             cap_drop: Some(vec!["ALL".into()]),
-            security_opt: Some(Self::security_opt(apparmor.as_deref())),
+            security_opt: Some(Self::security_opt(&rt.seccomp, apparmor.as_deref())),
+            userns_mode: rt.userns_mode.clone(),
             init: Some(true),
             pids_limit: Some(self.cfg.pids_limit),
             memory: (self.cfg.memory_limit_mb > 0)
@@ -534,6 +580,7 @@ impl ContainerDriver {
 async fn userns_probe(
     client: &Docker,
     image: &str,
+    rt: &RuntimeOpts,
     apparmor: Option<&str>,
 ) -> Result<bool, String> {
     let (uid, gid) = container_user();
@@ -551,7 +598,8 @@ async fn userns_probe(
             network_mode: Some("none".into()),
             readonly_rootfs: Some(true),
             cap_drop: Some(vec!["ALL".into()]),
-            security_opt: Some(ContainerDriver::security_opt(apparmor)),
+            security_opt: Some(ContainerDriver::security_opt(&rt.seccomp, apparmor)),
+            userns_mode: rt.userns_mode.clone(),
             ..Default::default()
         }),
         ..Default::default()
@@ -635,6 +683,51 @@ fn prepare_dir(base: &Path, dir: &Path) -> Result<(), String> {
         .mode(0o700)
         .create(dir)
         .map_err(|e| format!("cannot create {}: {}", dir.display(), e))
+}
+
+/// The options for a runtime: see [`ContainerDriver::runtime_opts`].
+fn runtime_opts_for(
+    podman: bool,
+    rootless: bool,
+    socket_dir: &Path,
+) -> Result<RuntimeOpts, String> {
+    if !podman {
+        if rootless {
+            return Err(
+                "rootless Docker can't run browser containers: it maps rustguac's \
+                        user to root inside them, and the browsers won't run as root. Use \
+                        Docker, rootless or rootful Podman, or [web] default_mode = \"host\""
+                    .into(),
+            );
+        }
+        return Ok(RuntimeOpts {
+            seccomp: format!("seccomp={}", SECCOMP_PROFILE),
+            userns_mode: None,
+        });
+    }
+    let path = write_seccomp_file(socket_dir)?;
+    Ok(RuntimeOpts {
+        seccomp: format!("seccomp={}", path.display()),
+        userns_mode: rootless.then(|| "keep-id".to_string()),
+    })
+}
+
+/// Write the seccomp profile as `base/seccomp.json` for Podman, which reads
+/// it by path. Replaced atomically, so a container being created never sees
+/// half a file.
+fn write_seccomp_file(base: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(base)
+        .map_err(|e| format!("cannot create {}: {}", base.display(), e))?;
+    let path = base.join("seccomp.json");
+    let tmp = base.join(".seccomp.json.tmp");
+    let _ = std::fs::remove_file(&tmp);
+    write_private(&tmp, SECCOMP_PROFILE.as_bytes())?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("cannot write {}: {}", path.display(), e))?;
+    Ok(path)
 }
 
 fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
@@ -757,6 +850,32 @@ mod tests {
     /// Needs a container runtime and locally built images:
     ///   RG_WEB_TEST_CHROMIUM=zz-rgweb-chromium:dev RG_WEB_TEST_FIREFOX=zz-rgweb-firefox:dev \
     ///     cargo test web::container -- --ignored --nocapture
+    /// `RG_WEB_TEST_SOCKET` names another runtime's socket (Podman's).
+    /// Docker gets the seccomp profile inline; Podman by path (its compat
+    /// API reads `seccomp=` as a file), plus keep-id when rootless; rootless
+    /// Docker is refused.
+    #[test]
+    fn runtime_options_per_runtime() {
+        let dir = std::env::temp_dir().join(format!("rgw-rt-{}", std::process::id()));
+        let docker = runtime_opts_for(false, false, &dir).unwrap();
+        assert!(docker.seccomp.starts_with("seccomp={"));
+        assert_eq!(docker.userns_mode, None);
+        assert!(!dir.join("seccomp.json").exists());
+
+        let err = runtime_opts_for(false, true, &dir).unwrap_err();
+        assert!(err.contains("rootless Docker"), "{err}");
+
+        let podman = runtime_opts_for(true, false, &dir).unwrap();
+        let path = dir.join("seccomp.json");
+        assert_eq!(podman.seccomp, format!("seccomp={}", path.display()));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), SECCOMP_PROFILE);
+        assert_eq!(podman.userns_mode, None);
+
+        let rootless = runtime_opts_for(true, true, &dir).unwrap();
+        assert_eq!(rootless.userns_mode.as_deref(), Some("keep-id"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn cdp_tab_detection() {
         use serde_json::json;
@@ -810,6 +929,10 @@ mod tests {
                 apparmor_profile: std::env::var("RG_WEB_TEST_APPARMOR").ok(),
                 ..Default::default()
             };
+            // Another runtime's Docker-compatible socket, such as Podman's.
+            if let Ok(socket) = std::env::var("RG_WEB_TEST_SOCKET") {
+                cfg.docker_socket = socket;
+            }
             match browser {
                 WebBrowser::Chromium => cfg.images.chromium = image,
                 WebBrowser::Firefox => cfg.images.firefox = image,
