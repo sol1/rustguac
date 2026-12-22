@@ -17,7 +17,10 @@
 <body>
     <div id="box"><div><div id="spinner"></div><div id="title"></div><div id="status">Connecting…</div></div></div>
     <script>
-        // Popup splash for "open in a new window" (⧉). A popup's viewport size
+        // Splash for a session being created: the Connect tab, and the popup
+        // for "open in a new window" (⧉). `type=web` says the browser is
+        // starting, which can take a while (a container start, or the first
+        // pull of the browser image). For the popup: a popup's viewport size
         // cannot be read reliably from the opener right after window.open (it
         // reports the opener's size until the new window is laid out), so the
         // popup measures itself: once loaded and the size has held for 150ms,
@@ -26,8 +29,16 @@
         (function () {
             var q = new URLSearchParams(location.search);
             var name = q.get('name') || 'Session';
+            var web = q.get('type') === 'web';
+            var status = document.getElementById('status');
             document.getElementById('title').textContent = name;
             document.title = name + ' — connecting…';
+            if (web) status.textContent = 'Starting the browser…';
+            setTimeout(function () {
+                status.textContent = web
+                    ? 'Still starting the browser. The first web session after an upgrade downloads the browser image, which can take a minute or two.'
+                    : 'Still connecting…';
+            }, 8000);
             // Match the site theme (same source as the client page).
             fetch('/api/auth/status', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (d) {
                 var t = d && d.theme; if (!t) return;

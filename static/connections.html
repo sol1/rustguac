@@ -2656,7 +2656,7 @@
                             var body = { width: window.innerWidth, height: window.innerHeight, screen_width: screen.width, screen_height: screen.height, keyboard_layout: rgKeyboardLayout() };
                             if (s.address_book_protocol) body.protocol = s.address_book_protocol;
                             // Open the tab now: browsers block window.open after a fetch.
-                            var win = window.open('about:blank', '_blank');
+                            var win = window.open(launchUrl(entry, s.session_type), '_blank');
                             fetch('/api/addressbook/folders/' + encodeURIComponent(scope) + '/' + encodeURIComponent(folder) + '/entries/' + encodeURIComponent(entry) + '/connect', {
                                 method: 'POST',
                                 headers: Object.assign({'Content-Type': 'application/json'}, apiHeaders()),
@@ -3617,6 +3617,10 @@
         // Folder-view filter (Type), shown in the folder header.
         // An entry's protocols the caller may use, primary first; an entry
         // from an older server is its own single protocol.
+        // The splash page a session's tab shows while it is created.
+        function launchUrl(name, type) {
+            return '/launch.html?name=' + encodeURIComponent(name || 'Session') + (type ? '&type=' + encodeURIComponent(type) : '');
+        }
         function entryProtocols(e) { return (e && e.protocols && e.protocols.length) ? e.protocols : [e]; }
         function entryProtocol(e, name) {
             if (!e || !name) return e;
@@ -4220,19 +4224,23 @@
             // on load with no second click. The ⧉ button gets a sized popup;
             // a plain Connect gets a tab.
             var targetWin = null, popup = null;
+            var _ce = null;
+            for (var _c = 0; _c < currentEntries.length; _c++) { if (currentEntries[_c].name === name) { _ce = currentEntries[_c]; break; } }
+            var _cp = btn.getAttribute && btn.getAttribute('data-protocol');
+            var launchType = (_ce && (entryProtocol(_ce, _cp) || {}).session_type) || null;
             if (newWindow) {
                 // Measured popup (search.js rgOpenSessionWindow): the splash
                 // page reports its laid-out viewport, and the session is
                 // created at exactly that size so nothing resizes on load.
                 if (typeof window.rgOpenSessionWindow === 'function') {
-                    popup = window.rgOpenSessionWindow(name);
+                    popup = window.rgOpenSessionWindow(name, launchType);
                     targetWin = popup.win;
                 } else {
                     targetWin = window.open('', '_blank',
                         'width=1280,height=800,menubar=no,toolbar=no,location=no,status=no');
                 }
             } else {
-                targetWin = window.open('', '_blank');
+                targetWin = window.open(launchUrl(name, launchType), '_blank');
             }
             var body = extraBody || {};
             // The protocol this button connects with (#296); none: the primary.
@@ -6964,7 +6972,7 @@
             body.dpi = Math.round((window.devicePixelRatio || 1) * 96);
             body.keyboard_layout = rgKeyboardLayout();
             // Opened inside the click so it is not popup-blocked (see doConnect).
-            var targetWin = window.open('', '_blank');
+            var targetWin = window.open(launchUrl(entry.name || entry.hostname || entry.url, entry.type), '_blank');
             errEl.textContent = '';
             btn.disabled = true;
             btn.textContent = 'Connecting...';

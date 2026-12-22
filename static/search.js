@@ -361,8 +361,14 @@
     // window.open — it reports the opener's size until the window is laid out
     // (that was the RDP resize on ⧉). Resolves {width,height} either way:
     // defaults if the popup was blocked, or after 2.5s if it never answers.
-    function rgOpenSessionWindow(name) {
-        var win = window.open('/launch.html?name=' + encodeURIComponent(name), '_blank',
+    // The splash page a session's tab or popup shows while it is created.
+    function rgLaunchUrl(name, type) {
+        return '/launch.html?name=' + encodeURIComponent(name || 'Session') + (type ? '&type=' + encodeURIComponent(type) : '');
+    }
+    window.rgLaunchUrl = rgLaunchUrl;
+
+    function rgOpenSessionWindow(name, type) {
+        var win = window.open(rgLaunchUrl(name, type), '_blank',
             'width=1280,height=800,menubar=no,toolbar=no,location=no,status=no');
         var size = new Promise(function (resolve) {
             var done = false;
@@ -392,8 +398,11 @@
     // the connections page to set them.
     function doConnect(scope, folder, name, btn, newWindow) {
         // The ⧉ button gets a sized popup (measured, see above), a plain Connect a tab.
-        var pop = newWindow ? rgOpenSessionWindow(name) : null;
-        var win = pop ? pop.win : window.open('', '_blank');
+        var _row0 = null, _si0 = searchIndex || [];
+        for (var _j = 0; _j < _si0.length; _j++) { var _r0 = _si0[_j]; if (_r0.scope === scope && _r0.folderPath === folder && _r0.entry.name === name) { _row0 = _r0; break; } }
+        var _type = (_row0 && (protoInfo(_row0.entry, btnProtocol(btn)) || {}).session_type) || null;
+        var pop = newWindow ? rgOpenSessionWindow(name, _type) : null;
+        var win = pop ? pop.win : window.open(rgLaunchUrl(name, _type), '_blank');
         if (btn) { btn.classList.add('loading'); btn.disabled = true; }
         var reset = function () { if (btn) { btn.classList.remove('loading'); btn.disabled = false; } };
         var body = { width: window.innerWidth, height: window.innerHeight, dpi: Math.round((window.devicePixelRatio || 1) * 96) };
