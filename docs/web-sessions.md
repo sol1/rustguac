@@ -143,7 +143,23 @@ The directory must be owned by the uid rustguac runs as inside its image. Or set
 
 ### Podman
 
-Podman works through its Docker-compatible socket: point `[web] docker_socket` at it. rustguac asks the runtime what it is and adjusts: Podman is given the seccomp profile as a file (`socket_dir/seccomp.json`), and rootless Podman runs browser containers with `--userns=keep-id`, so they run as the `rustguac` user's own uid and can use its session directory. Tested with rootless Podman 5.4 (Debian 13), Chromium and Firefox.
+Podman works through its Docker-compatible socket: point `[web] docker_socket` at it. rustguac asks the runtime what it is and adjusts: Podman is given the seccomp profile as a file (`socket_dir/seccomp.json`), and rootless Podman runs browser containers with `--userns=keep-id`, so they run as the `rustguac` user's own uid and can use its session directory. Tested with Podman 5.4 (Debian 13), rootful and rootless, Chromium and Firefox. The first web session after rustguac starts takes a second or two longer on Podman, which answers rustguac's questions about itself slowly; later sessions start as quickly as on Docker.
+
+Rootful, with the system Podman service: let the `rustguac` group use its socket.
+
+```bash
+sudo apt install podman
+sudo systemctl edit podman.socket      # add the two lines below
+#   [Socket]
+#   SocketGroup=rustguac
+sudo systemctl enable --now podman.socket
+sudo systemctl restart podman.socket
+```
+
+```toml
+[web]
+docker_socket = "/run/podman/podman.sock"
+```
 
 Rootless, as the `rustguac` user:
 

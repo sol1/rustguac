@@ -141,17 +141,16 @@ impl ContainerDriver {
     /// it as a path on its side, so for Podman it is written to
     /// `socket_dir/seccomp.json`. Rootless Podman maps users, so containers
     /// get `keep-id`; rootless Docker has no equivalent and is refused. Not
-    /// settled while the runtime can't be asked.
+    /// settled while the runtime can't be asked. Asked once per process, so
+    /// only the first session pays for it.
     async fn runtime_opts(&self, client: &Docker) -> Result<RuntimeOpts, String> {
         self.runtime
             .get_or_try_init(|| async {
-                let v = client
-                    .version()
-                    .await
-                    .map_err(|e| format!("cannot ask the container runtime its version: {}", e))?;
-                let info = client
-                    .info()
-                    .await
+                // Asked together: Podman takes over a second for each.
+                let (v, info) = tokio::join!(client.version(), client.info());
+                let v =
+                    v.map_err(|e| format!("cannot ask the container runtime its version: {}", e))?;
+                let info = info
                     .map_err(|e| format!("cannot ask the container runtime about itself: {}", e))?;
                 let rootless = info
                     .security_options
