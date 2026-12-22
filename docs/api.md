@@ -473,7 +473,7 @@ Delete a recording file. Requires **admin** role.
 
 ### `GET /api/users`
 
-List all OIDC users.
+List all OIDC users. Each user's `groups` is the list of OIDC groups from their last login, exactly as the provider sent them; `oidc_groups` is the same joined with commas, kept for older scripts (ambiguous when a group name contains a comma, such as an LDAP DN).
 
 ### `POST /api/users`
 
