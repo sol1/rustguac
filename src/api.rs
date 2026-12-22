@@ -1915,6 +1915,19 @@ async fn check_user_target(
         )
             .into_response());
     }
+    check_holds_all_of(database, caller, email).await?;
+    check_role_grant(database, caller, None, Some(change)).await
+}
+
+/// Refuse when `email` holds a permission the caller lacks: a user manager
+/// may not act on someone above them. An unknown user passes, so the
+/// handler can answer 404 as before.
+#[allow(clippy::result_large_err)]
+async fn check_holds_all_of(
+    database: &Db,
+    caller: &AuthIdentity,
+    email: &str,
+) -> Result<(), Response> {
     let (db, email) = (database.clone(), email.to_string());
     let held = caller.permissions();
     let target = tokio::task::spawn_blocking(move || {
@@ -1926,16 +1939,18 @@ async fn check_user_target(
     .await
     .ok()
     .flatten();
-    if let Some(target) = target {
-        if !target.is_subset(held) {
-            return Err((
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "that user holds permissions you don't"})),
-            )
-                .into_response());
-        }
+    match target {
+        Some(target) if !target.is_subset(held) => Err(holds_more_than_you()),
+        _ => Ok(()),
     }
-    check_role_grant(database, caller, None, Some(change)).await
+}
+
+fn holds_more_than_you() -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(json!({"error": "that user holds permissions you don't"})),
+    )
+        .into_response()
 }
 
 /// Record a user, role or mapping change in the admin audit log. Headline
@@ -2148,6 +2163,11 @@ pub async fn delete_user_sessions(
         )
             .into_response();
     }
+    if let Some(Extension(ref caller)) = identity {
+        if let Err(r) = check_holds_all_of(&database, caller, &email).await {
+            return r;
+        }
+    }
 
     let db_clone = database.clone();
     let email_clone = email.clone();
@@ -2314,6 +2334,11 @@ pub async fn enable_user(
             Json(json!({"error": "admin role required"})),
         )
             .into_response();
+    }
+    if let Some(Extension(ref caller)) = identity {
+        if let Err(r) = check_holds_all_of(&database, caller, &email).await {
+            return r;
+        }
     }
 
     let db_clone = database.clone();
@@ -7328,6 +7353,7 @@ pub struct AdminCreateTokenRequest {
 /// POST /api/me/tokens — Create a personal API token. Requires poweruser+.
 pub async fn create_my_token(
     identity: Option<Extension<AuthIdentity>>,
+    via_token: Option<Extension<crate::auth::ViaUserToken>>,
     Extension(database): Extension<Db>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
@@ -7344,6 +7370,20 @@ pub async fn create_my_token(
                 .into_response()
         }
     };
+
+    // Tokens are made from a login, never from another token: a token could
+    // otherwise mint one without its cap or expiry, which would also outlive
+    // revoking it (GHSA-mf47-q9jh-vrpw).
+    if via_token.is_some() {
+        tracing::warn!(email = %id.display_name(), "Token creation refused: caller used an API token");
+        return (
+            StatusCode::FORBIDDEN,
+            Json(
+                json!({"error": "an API token can't create another token; sign in to create one"}),
+            ),
+        )
+            .into_response();
+    }
 
     // Only poweruser+ can self-create tokens
     if !id.has_perm(Perm::TokensSelf) {
@@ -8032,6 +8072,7 @@ pub async fn list_credential_variables(
 /// POST /api/admin/user-tokens — Admin creates a token for any user.
 pub async fn admin_create_user_token(
     identity: Option<Extension<AuthIdentity>>,
+    via_token: Option<Extension<crate::auth::ViaUserToken>>,
     Extension(database): Extension<Db>,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
@@ -8048,6 +8089,17 @@ pub async fn admin_create_user_token(
                 .into_response()
         }
     };
+
+    // As for /api/me/tokens: a token can't create a token, even for someone
+    // else, or a leaked one could leave tokens behind that outlive revoking it.
+    if via_token.is_some() {
+        tracing::warn!(caller = %admin_name, "Token creation refused: caller used an API token");
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "an API token can't create another token; sign in or use an admin API key"})),
+        )
+            .into_response();
+    }
 
     if req.name.is_empty() || req.name.len() > 100 {
         return (
@@ -8106,6 +8158,34 @@ pub async fn admin_create_user_token(
                 Json(json!({"error": format!("max_role '{}' exceeds user's role '{}'", max_role, user.role)})),
             )
                 .into_response();
+        }
+    }
+
+    // The token carries the user's permissions, cut down to its cap: all of
+    // them must be ones the caller holds, or a user manager could mint an
+    // admin's token (GHSA-w68p-gcpw-5hmm).
+    let Some(Extension(ref caller)) = identity else {
+        return StatusCode::UNAUTHORIZED.into_response();
+    };
+    let (db, cap, u) = (database.clone(), req.max_role.clone(), user.clone());
+    let carried =
+        tokio::task::spawn_blocking(move || -> rusqlite::Result<crate::perms::PermSet> {
+            let perms = crate::roles::user_access(&db, &u)?.permissions;
+            Ok(match cap {
+                Some(cap) => perms.intersection(crate::roles::role_perms(&db, &cap)?),
+                None => perms,
+            })
+        })
+        .await;
+    match carried {
+        Ok(Ok(carried)) if carried.is_subset(caller.permissions()) => {}
+        Ok(Ok(_)) => return holds_more_than_you(),
+        _ => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({"error": "database error"})),
+            )
+                .into_response()
         }
     }
 
@@ -8201,8 +8281,31 @@ pub async fn admin_list_user_tokens(
         }
     }
 
+    // Only tokens of users holding nothing the caller lacks: a user manager
+    // does not see, or act on, the tokens of someone above them.
+    let held = match identity {
+        Some(Extension(ref id)) => id.permissions(),
+        None => crate::perms::PermSet::EMPTY,
+    };
     let db_clone = database.clone();
-    match tokio::task::spawn_blocking(move || db::list_all_user_tokens(&db_clone)).await {
+    match tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<_>> {
+        let mut within = std::collections::HashMap::new();
+        let mut kept = Vec::new();
+        for (token, email) in db::list_all_user_tokens(&db_clone)? {
+            let ok = *within.entry(email.clone()).or_insert_with(|| {
+                db::get_user_by_email(&db_clone, &email)
+                    .ok()
+                    .and_then(|u| crate::roles::user_access(&db_clone, &u).ok())
+                    .is_some_and(|a| a.permissions.is_subset(held))
+            });
+            if ok {
+                kept.push((token, email));
+            }
+        }
+        Ok(kept)
+    })
+    .await
+    {
         Ok(Ok(tokens)) => {
             let entries: Vec<_> = tokens
                 .into_iter()
@@ -8249,6 +8352,18 @@ pub async fn admin_revoke_user_token(
                 .into_response()
         }
     };
+
+    let db_clone = database.clone();
+    let owner = tokio::task::spawn_blocking(move || db::user_token_owner(&db_clone, token_id))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten();
+    if let (Some(owner), Some(Extension(ref caller))) = (owner, identity.as_ref()) {
+        if let Err(r) = check_holds_all_of(&database, caller, &owner).await {
+            return r;
+        }
+    }
 
     let db_clone = database.clone();
     match tokio::task::spawn_blocking(move || db::admin_revoke_user_token(&db_clone, token_id))
@@ -12930,5 +13045,243 @@ mod tests {
                 .unwrap();
         assert_eq!(seen.protocols.len(), 1, "web, through the host rule");
         assert!(!serde_json::to_string(&seen).unwrap().contains("allowed_"));
+    }
+}
+
+/// GHSA-w68p-gcpw-5hmm and GHSA-mf47-q9jh-vrpw, after the reporter's scripts:
+/// nobody gets a token carrying more than they hold, and a token can't make
+/// another token.
+#[cfg(test)]
+mod token_escalation_tests {
+    use super::*;
+    use crate::perms::PermSet;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    const ADDR: ([u8; 4], u16) = ([127, 0, 0, 1], 9);
+
+    /// boss (admin), helpdesk (custom role usermgr: admin.users +
+    /// connections.connect) and peer (also usermgr).
+    fn setup() -> (Db, Option<Extension<AuthIdentity>>) {
+        let db = db::init_db(std::path::Path::new(":memory:")).unwrap();
+        let usermgr = PermSet::of(&[Perm::AdminUsers, Perm::ConnectionsConnect]);
+        crate::roles::create_custom_role(&db, "usermgr", "", "", usermgr).unwrap();
+        crate::roles::create_custom_role(
+            &db,
+            "connectonly",
+            "",
+            "",
+            PermSet::of(&[Perm::ConnectionsConnect]),
+        )
+        .unwrap();
+        db::create_user(&db, "boss@example.com", "", "admin").unwrap();
+        let helpdesk = db::create_user(&db, "helpdesk@example.com", "", "usermgr").unwrap();
+        db::create_user(&db, "peer@example.com", "", "usermgr").unwrap();
+        let id = crate::auth::user_identity(&db, helpdesk, None);
+        (db, Some(Extension(id)))
+    }
+
+    async fn mint(
+        db: &Db,
+        caller: Option<Extension<AuthIdentity>>,
+        email: &str,
+        max_role: Option<&str>,
+    ) -> StatusCode {
+        admin_create_user_token(
+            caller,
+            None,
+            Extension(db.clone()),
+            ConnectInfo(SocketAddr::from(ADDR)),
+            axum::http::HeaderMap::new(),
+            None,
+            Json(AdminCreateTokenRequest {
+                email: email.into(),
+                // Token names are unique per user.
+                name: format!("t-{}", max_role.unwrap_or("full")),
+                max_role: max_role.map(str::to_string),
+                expires_at: None,
+            }),
+        )
+        .await
+        .into_response()
+        .status()
+    }
+
+    #[tokio::test]
+    async fn a_user_manager_cant_mint_a_token_for_someone_above_them() {
+        let (db, helpdesk) = setup();
+        // The PoC: an uncapped token for an admin.
+        assert_eq!(
+            mint(&db, helpdesk.clone(), "boss@example.com", None).await,
+            StatusCode::FORBIDDEN
+        );
+        // Capped at admin: still more than the caller holds.
+        assert_eq!(
+            mint(&db, helpdesk.clone(), "boss@example.com", Some("admin")).await,
+            StatusCode::FORBIDDEN
+        );
+        // Capped within what the caller holds: fine.
+        assert_eq!(
+            mint(
+                &db,
+                helpdesk.clone(),
+                "boss@example.com",
+                Some("connectonly")
+            )
+            .await,
+            StatusCode::OK
+        );
+        // A peer holding the same: fine.
+        assert_eq!(
+            mint(&db, helpdesk.clone(), "peer@example.com", None).await,
+            StatusCode::OK
+        );
+        // An admin API key can still mint anyone's token.
+        let key = Some(Extension(AuthIdentity::ApiKey("ops".into())));
+        assert_eq!(
+            mint(&db, key, "boss@example.com", None).await,
+            StatusCode::OK
+        );
+        // Only the three allowed tokens exist.
+        assert_eq!(db::list_all_user_tokens(&db).unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_user_manager_cant_act_on_someone_above_them() {
+        let (db, helpdesk) = setup();
+        let boss_token = db::create_user_token(
+            &db,
+            db::get_user_by_email(&db, "boss@example.com").unwrap().id,
+            "ci",
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+        let peer_token = db::create_user_token(
+            &db,
+            db::get_user_by_email(&db, "peer@example.com").unwrap().id,
+            "ci",
+            None,
+            None,
+        )
+        .unwrap()
+        .0;
+
+        let r = enable_user(
+            helpdesk.clone(),
+            Extension(db.clone()),
+            Path("boss@example.com".into()),
+        )
+        .await
+        .into_response();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        let r = delete_user_sessions(
+            helpdesk.clone(),
+            Extension(db.clone()),
+            Path("boss@example.com".into()),
+        )
+        .await
+        .into_response();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+
+        let revoke = |id: i64| {
+            admin_revoke_user_token(
+                helpdesk.clone(),
+                Extension(db.clone()),
+                ConnectInfo(SocketAddr::from(ADDR)),
+                axum::http::HeaderMap::new(),
+                None,
+                Path(id),
+            )
+        };
+        assert_eq!(
+            revoke(boss_token).await.into_response().status(),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            revoke(peer_token).await.into_response().status(),
+            StatusCode::OK
+        );
+
+        // The listing leaves out the admin's token.
+        let r = admin_list_user_tokens(helpdesk.clone(), Extension(db.clone()))
+            .await
+            .into_response();
+        let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let listed: Vec<serde_json::Value> = serde_json::from_slice(&body).unwrap();
+        assert!(listed.iter().all(|t| t["email"] != "boss@example.com"));
+        assert_eq!(db::list_all_user_tokens(&db).unwrap().len(), 1);
+    }
+
+    /// Through the real auth middleware: a capped token asking for a new
+    /// token with no cap (the PoC) is refused, and so is any token-made
+    /// token; a login (no token) still can.
+    #[tokio::test]
+    async fn a_token_cant_create_another_token() {
+        let db = db::init_db(std::path::Path::new(":memory:")).unwrap();
+        let ops = db::create_user(&db, "ops@example.com", "", "admin").unwrap();
+        let (_, capped) = db::create_user_token(
+            &db,
+            ops.id,
+            "ci",
+            Some("poweruser"),
+            Some("2099-01-01T00:00:00Z"),
+        )
+        .unwrap();
+        let app = axum::Router::new()
+            .route("/api/me/tokens", axum::routing::post(create_my_token))
+            .route(
+                "/api/admin/user-tokens",
+                axum::routing::post(admin_create_user_token),
+            )
+            .layer(axum::middleware::from_fn(crate::auth::require_auth))
+            .layer(Extension(db.clone()))
+            .layer(axum::extract::connect_info::MockConnectInfo(
+                SocketAddr::from(ADDR),
+            ));
+        for body in [r#"{"name":"b"}"#, r#"{"name":"c","max_role":"viewer"}"#] {
+            let req = Request::post("/api/me/tokens")
+                .header("authorization", format!("Bearer {capped}"))
+                .header("content-type", "application/json")
+                .body(Body::from(body))
+                .unwrap();
+            let r = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(r.status(), StatusCode::FORBIDDEN, "{body}");
+        }
+        // Nor for someone else, even with admin.users: an uncapped admin
+        // token, asking for a token for a viewer.
+        db::create_user(&db, "v@example.com", "", "viewer").unwrap();
+        let (_, full) = db::create_user_token(&db, ops.id, "full", None, None).unwrap();
+        let req = Request::post("/api/admin/user-tokens")
+            .header("authorization", format!("Bearer {full}"))
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"email":"v@example.com","name":"x"}"#))
+            .unwrap();
+        let r = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert_eq!(db::list_all_user_tokens(&db).unwrap().len(), 2);
+
+        // A login session (no token marker) still creates tokens.
+        let login = Some(Extension(crate::auth::user_identity(&db, ops, None)));
+        let r = create_my_token(
+            login,
+            None,
+            Extension(db.clone()),
+            ConnectInfo(SocketAddr::from(ADDR)),
+            axum::http::HeaderMap::new(),
+            None,
+            Json(CreateTokenRequest {
+                name: "mine".into(),
+                max_role: None,
+                expires_at: None,
+            }),
+        )
+        .await
+        .into_response();
+        assert_eq!(r.status(), StatusCode::OK);
     }
 }

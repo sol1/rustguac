@@ -48,7 +48,9 @@ Rules that keep this safe:
 
 - **Nobody can grant what they don't hold.** A role, a role assignment, a group mapping or a token cap is refused if it would grant a permission the person making the change doesn't have.
 - **Nobody changes their own role**, or edits or deletes a role they're using.
-- **Nobody disables or deletes a user who holds more than they do.**
+- **Nobody disables, enables, deletes or force-logs-out a user who holds more than they do**, or creates, lists or revokes that user's API tokens.
+- **A token never carries more than the person who made it holds.** A token made for someone else carries that user's permissions cut down to its cap, and all of them must be ones its maker holds.
+- **A token can't create another token**, for its owner or for anyone else. Tokens are created from a sign-in (or, for other users, with an admin API key); a request made with a user API token to `POST /api/me/tokens` or `POST /api/admin/user-tokens` is refused, so a leaked token can't leave tokens behind when it is revoked.
 - **The last way to manage roles is kept.** A change that would leave no enabled admin API key with `admin.roles` (a key without a role has it) and no enabled user holding `admin.roles` is refused.
 - **Built-in roles can't be changed**, and their names (in any case) can't be used for custom roles.
 - **A role in use can't simply be deleted.** Its users, group mappings, token caps and admin API keys have to move to another role first (the Admin page offers this; the CLI has `--reassign-to`). The role set as `[oidc] default_role` can't be deleted.

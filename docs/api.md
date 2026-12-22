@@ -952,7 +952,7 @@ User API tokens allow OIDC users to authenticate via API key for automation and 
 
 ### `POST /api/me/tokens`
 
-Create a personal API token. Requires **poweruser** role or higher. Only available to OIDC-authenticated users (not API key admins).
+Create a personal API token. Requires **poweruser** role or higher. Only available to a signed-in (OIDC) user: an admin API key gets `400`, and a request made with a user API token gets `403`, since a token can't create another token.
 
 ```json
 {
@@ -1004,7 +1004,7 @@ Admins can manage tokens for any user, including creating tokens for operators w
 
 ### `POST /api/admin/user-tokens`
 
-Create a token for any OIDC user. Requires **admin** role.
+Create a token for any OIDC user. Requires `admin.users`, from a sign-in or an admin API key: a request made with a user API token gets `403`. The token carries the user's permissions, cut down to `max_role` if given; if that includes a permission the caller doesn't hold, the answer is `403` (`that user holds permissions you don't`).
 
 ```json
 {
@@ -1019,11 +1019,11 @@ Response is the same as `POST /api/me/tokens`.
 
 ### `GET /api/admin/user-tokens`
 
-List all user tokens across all users. Requires **admin** role.
+List user tokens across all users. Requires `admin.users`. Tokens of users holding a permission the caller doesn't are left out.
 
 ### `DELETE /api/admin/user-tokens/:id`
 
-Revoke any user token. Requires **admin** role.
+Revoke a user token. Requires `admin.users`; a token of a user holding a permission the caller doesn't is `403`.
 
 ### `GET /api/admin/token-audit`
 

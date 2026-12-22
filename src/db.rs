@@ -1337,6 +1337,17 @@ pub fn revoke_user_token(db: &Db, user_id: i64, token_id: i64) -> rusqlite::Resu
 }
 
 /// Admin: revoke any user's token by ID (no ownership check).
+/// The email of the user owning token `token_id`, if it exists.
+pub fn user_token_owner(db: &Db, token_id: i64) -> rusqlite::Result<Option<String>> {
+    let conn = db.lock().unwrap();
+    conn.query_row(
+        "SELECT u.email FROM user_api_tokens t JOIN users u ON u.id = t.user_id WHERE t.id = ?1",
+        params![token_id],
+        |row| row.get(0),
+    )
+    .optional()
+}
+
 pub fn admin_revoke_user_token(db: &Db, token_id: i64) -> rusqlite::Result<bool> {
     let conn = db.lock().unwrap();
     let changed = conn.execute(
