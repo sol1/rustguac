@@ -435,14 +435,14 @@ request, pending demand.
 
 How web sessions run. **Every key is optional, and so is the section:** with no `[web]` section at all, web sessions run in containers with the defaults below. See [Web Browser Sessions](web-sessions.md) for how the two modes work.
 
-**Container mode needs** Docker (or Podman's Docker-compatible API) on the rustguac machine, and the `rustguac` user allowed to use its socket (`sudo usermod -aG docker rustguac`, then restart rustguac). To keep running Chromium on the rustguac machine as before 1.16, set `default_mode = "host"`.
+**Container mode needs** Docker on the rustguac machine and the `rustguac` user allowed to use its socket (`sudo usermod -aG docker rustguac`, then restart rustguac), or Podman's Docker-compatible socket (see [Podman](web-sessions.md#podman)). To keep running Chromium on the rustguac machine as before 1.16, set `default_mode = "host"`.
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
 | `default_mode` | string | `"container"` | Where a web session's browser runs when its entry doesn't choose: `"container"` or `"host"`. Ad-hoc sessions always use this. |
 | `allow_host_mode` | bool | `true` | Whether entries may choose host mode. `false` = containers only. |
 | `default_browser` | string | `"chromium"` | Browser when an entry doesn't choose: `"chromium"` or `"firefox"`. Host mode runs Chromium only. |
-| `docker_socket` | string | `"/var/run/docker.sock"` | Container runtime API socket. |
+| `docker_socket` | string | `"/var/run/docker.sock"` | Container runtime API socket: Docker's, or Podman's (see [Podman](web-sessions.md#podman)). Rootless Docker is not supported. |
 | `pull_images` | bool | `true` | Pull a missing browser image the first time it is needed. `false` = an admin pulls images in advance. |
 | `socket_dir` | path | `"/run/rustguac/web"` | Directory for each session's sockets. 60 bytes at most (Unix socket paths are limited to 108). The systemd unit creates `/run/rustguac`. |
 | `memory_limit_mb` | integer | `2048` | Memory limit per browser container, MB. A ceiling, not a reservation. A busy site such as yahoo.com sits near 1 GB idle; over the limit the kernel kills a page process and Chromium shows "Aw, Snap" with error code 9. |

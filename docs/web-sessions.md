@@ -18,7 +18,7 @@ This is useful for:
 | Network | None of its own. Everything goes through rustguac's filtering proxy | The rustguac machine's network |
 | `allowed_domains` | Enforced by rustguac's proxy | Enforced inside Chromium (`--host-rules`) |
 | `web_allowed_networks` | Checked for every address a page connects to | Checked for the URL's host when the session starts |
-| Needs | Docker (or Podman) and the browser images | `tigervnc-standalone-server`, `chromium`, `x11-utils` |
+| Needs | Docker or Podman ([see Podman](#podman)) and the browser images | `tigervnc-standalone-server`, `chromium`, `x11-utils` |
 
 **Container mode is the default since 1.16**, with or without a `[web]` section in `config.toml`. Host mode is still supported: set `[web] default_mode = "host"` to make it the default, or choose it per entry. An entry's **Runs in**, **Browser**, **Proxy route** and **Filtering** settings each default to the site setting. See the [`[web]` section](configuration.md#web-section) for every setting and its default.
 
@@ -140,6 +140,28 @@ docker run ... -v /var/run/docker.sock:/var/run/docker.sock -v /run/rustguac/web
 ```
 
 The directory must be owned by the uid rustguac runs as inside its image. Or set `default_mode = "host"` to run Chromium inside the rustguac container (see [Running under Docker](#running-under-docker)).
+
+### Podman
+
+Podman works through its Docker-compatible socket: point `[web] docker_socket` at it. rustguac asks the runtime what it is and adjusts: Podman is given the seccomp profile as a file (`socket_dir/seccomp.json`), and rootless Podman runs browser containers with `--userns=keep-id`, so they run as the `rustguac` user's own uid and can use its session directory. Tested with rootless Podman 5.4 (Debian 13), Chromium and Firefox.
+
+Rootless, as the `rustguac` user:
+
+```bash
+sudo apt install podman
+sudo usermod --add-subuids 200000-265535 --add-subgids 200000-265535 rustguac   # if /etc/subuid has no rustguac line
+sudo loginctl enable-linger rustguac
+sudo -u rustguac XDG_RUNTIME_DIR=/run/user/$(id -u rustguac) systemctl --user enable --now podman.socket
+```
+
+```toml
+[web]
+docker_socket = "/run/user/<rustguac's uid>/podman/podman.sock"
+```
+
+Then pull the images as the `rustguac` user, or let rustguac pull them on the first session.
+
+Rootless Docker is not supported: it maps the `rustguac` user to root inside the container, the browsers refuse to run as root, and it has no equivalent of `keep-id`. rustguac says so when a session starts. Use Docker, Podman, or host mode.
 
 ## How host mode works
 

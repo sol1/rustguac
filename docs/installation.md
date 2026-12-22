@@ -380,7 +380,7 @@ For bare-metal installs, rustguac requires:
 
 - **Rust toolchain** (1.75+)
 - **guacd** (built from guacamole-server source)
-- **Docker** (or Podman) — for web browser sessions in container mode, the default since 1.16; the `rustguac` user needs access to its socket
+- **Docker** (or Podman, see [Podman](web-sessions.md#podman)) — for web browser sessions in container mode, the default since 1.16; the `rustguac` user needs access to its socket
 - **Xvnc** (tigervnc-standalone-server) and **Chromium** — only for web browser sessions in host mode
 - **cryptsetup** — for LUKS encrypted drive storage
 - **Ghostscript** - for optional RDP printer redirection

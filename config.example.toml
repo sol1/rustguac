@@ -349,7 +349,9 @@ web_allowed_networks = ["127.0.0.0/8", "::1/128"]
 # Default: "chromium"
 # default_browser = "chromium"
 #
-# Container runtime API socket (Docker, or Podman's Docker-compatible socket).
+# Container runtime API socket (Docker, or Podman's Docker-compatible socket,
+# rootful or rootless; see docs/web-sessions.md, Podman). Rootless Docker is
+# not supported.
 # Default: "/var/run/docker.sock"
 # docker_socket = "/var/run/docker.sock"
 #
