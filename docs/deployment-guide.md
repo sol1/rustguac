@@ -45,15 +45,19 @@ This installs rustguac + guacd to `/opt/rustguac` with systemd services.
 
 ```bash
 docker pull sol1/rustguac:latest
-docker run --rm --entrypoint cat sol1/rustguac:latest /opt/rustguac/seccomp-chromium.json > seccomp-chromium.json
+sudo install -d -m 0700 -o $(docker run --rm --entrypoint id sol1/rustguac:latest -u rustguac) /run/rustguac/web
 docker run -d \
   -p 443:8089 \
-  --security-opt seccomp=seccomp-chromium.json \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  --group-add $(getent group docker | cut -d: -f3) \
+  -v /run/rustguac/web:/run/rustguac/web \
   -v rustguac-data:/opt/rustguac/data \
   -v rustguac-recordings:/opt/rustguac/recordings \
   -v ./config.toml:/opt/rustguac/config.toml \
   sol1/rustguac:latest
 ```
+
+The socket and `/run/rustguac/web` are for web sessions, which start a browser container per session through the host's Docker (and for VDI); see [installation.md](installation.md#option-c-docker) for what they do and how to run without them.
 
 The Docker image bundles guacd + FreeRDP + dependencies, so it runs cleanly on Ubuntu, RHEL, Rocky, Arch, and other distros where the bare-metal `.deb` would hit a FreeRDP ABI mismatch. See [installation.md](installation.md#other-linux-distributions) for the full story on non-Debian-13 targets.
 

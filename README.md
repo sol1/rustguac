@@ -98,7 +98,7 @@ guacd (C, from guacamole-server)
 | guacd | Bundled | Built from `apache/guacamole-server`, ships in the .deb and Docker image. No separate install. |
 | **Vault or OpenBao** | **Required for the Connections UI** | Stores connection entries and credentials server-side. Without it the Connections page is unavailable and users can only run ad-hoc sessions via the API. Use [`contrib/vault-quickstart.sh`](contrib/vault-quickstart.sh) for one-command setup (auto-detects `vault` or `bao`, supports `--dev` and `--local` modes). |
 | OIDC provider | Optional | For SSO. API-key auth works on its own. Authentik/Google/Okta/Keycloak/JumpCloud all tested. |
-| Docker | Optional | Only needed for VDI desktop containers. |
+| Docker or Podman | For web sessions and VDI | Web browser sessions run in a container per session by default (since 1.16); VDI desktops are containers too. Not needed for SSH, RDP, VNC and SPICE, or for web sessions with `[web] default_mode = "host"`. |
 
 ### Supported browsers
 
@@ -123,21 +123,17 @@ sudo systemctl enable --now rustguac
 
 ```bash
 docker pull sol1/rustguac:latest
-docker run --rm --entrypoint cat sol1/rustguac:latest /opt/rustguac/seccomp-chromium.json > seccomp-chromium.json
-docker run -d -p 8089:8089 --security-opt seccomp=seccomp-chromium.json sol1/rustguac:latest
-```
-
-The seccomp profile lets Chromium's sandbox start for web browser sessions; see [Web sessions: Running under Docker](docs/web-sessions.md#running-under-docker).
-
-For VDI support, mount the Docker socket:
-
-```bash
-docker run -d -p 8089:8089 \
-  --security-opt seccomp=seccomp-chromium.json \
+# Web sessions start a browser container per session through the host's Docker.
+# The session directory must exist on the host, owned by the image's rustguac user:
+sudo install -d -m 0700 -o $(docker run --rm --entrypoint id sol1/rustguac:latest -u rustguac) /run/rustguac/web
+docker run -d --name rustguac -p 8089:8089 \
   -v /var/run/docker.sock:/var/run/docker.sock \
   --group-add $(getent group docker | cut -d: -f3) \
+  -v /run/rustguac/web:/run/rustguac/web \
   sol1/rustguac:latest
 ```
+
+The Docker socket lets rustguac start browser containers for web sessions, and VDI desktops; it gives rustguac control of the host's Docker, which is as good as root there. `/run` is cleared at boot, so recreate the directory then (for example with `tmpfiles.d`). Without web sessions or VDI, leave out the socket, `--group-add` and the directory. To run Chromium inside the rustguac container instead, see [rustguac itself in Docker](docs/web-sessions.md#rustguac-itself-in-docker).
 
 ### Other distributions
 

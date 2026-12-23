@@ -141,20 +141,31 @@ Pre-built images are available on [Docker Hub](https://hub.docker.com/r/sol1/rus
 
 ```bash
 docker pull sol1/rustguac:latest
-docker run --rm --entrypoint cat sol1/rustguac:latest /opt/rustguac/seccomp-chromium.json > seccomp-chromium.json
-docker run -d -p 8089:8089 --security-opt seccomp=seccomp-chromium.json sol1/rustguac:latest
+# Web sessions start a browser container per session through the host's Docker.
+# The session directory must exist on the host, owned by the image's rustguac user:
+sudo install -d -m 0700 -o $(docker run --rm --entrypoint id sol1/rustguac:latest -u rustguac) /run/rustguac/web
+docker run -d --name rustguac -p 8089:8089 \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  --group-add $(getent group docker | cut -d: -f3) \
+  -v /run/rustguac/web:/run/rustguac/web \
+  sol1/rustguac:latest
 ```
 
 The same image is also on the GitHub Container Registry as `ghcr.io/sol1/rustguac` (from 1.14.5), if you'd rather pull from there.
 
-The seccomp profile lets Chromium's sandbox start, which web browser sessions need. Docker's default profile blocks the namespaces the sandbox uses, so without it every web session fails; SSH, RDP and VNC sessions work either way. The profile is Docker's default with only that change. See [Web sessions: Running under Docker](web-sessions.md#running-under-docker) for what it allows and the alternatives.
+**Web sessions** run each browser in its own container since 1.16, started through the host's Docker: hence the socket, `--group-add` (so the image's `rustguac` user can use it) and the session directory, which must be at the same path inside and out because the Docker daemon resolves it on the host. `/run` is cleared at boot, so recreate the directory then, for example with a `tmpfiles.d` line (`d /run/rustguac/web 0700 <uid> <uid> -`, the uid from `docker run --rm --entrypoint id sol1/rustguac:latest -u rustguac`). The socket gives rustguac control of the host's Docker, which is as good as root there; VDI needs the same. SSH, RDP, VNC and SPICE need none of it: leave the three lines out if you don't use web sessions or VDI.
 
-To build from source instead:
+To run Chromium inside the rustguac container instead (host mode, as before 1.16): set `[web] default_mode = "host"` in your `config.toml` (see [Customizing the configuration](#customizing-the-configuration)) and run with the seccomp profile shipped in the image in place of the socket lines:
 
 ```bash
-docker build -t rustguac .
-docker run -d -p 8089:8089 --security-opt seccomp=contrib/docker/seccomp-chromium.json rustguac
+docker run --rm --entrypoint cat sol1/rustguac:latest /opt/rustguac/seccomp-chromium.json > seccomp-chromium.json
+docker run -d --name rustguac -p 8089:8089 --security-opt seccomp=seccomp-chromium.json \
+  -v ./config.toml:/opt/rustguac/config.toml sol1/rustguac:latest
 ```
+
+The profile lets Chromium's sandbox start; Docker's default profile blocks the namespaces it uses. See [Web sessions: Running under Docker](web-sessions.md#running-under-docker) for what it allows and the alternatives.
+
+To build from source instead, `docker build -t rustguac .` and use `rustguac` as the image name above.
 
 The Docker image:
 - Uses a multi-stage build (Debian 13 trixie-slim runtime)
@@ -162,8 +173,9 @@ The Docker image:
 - Generates a self-signed TLS certificate for each container on first start (see [TLS certificate](#tls-certificate))
 - Enables TLS between rustguac and guacd by default
 - Serves HTTPS on port 8089 with that certificate (or put a reverse proxy in front)
-- Runs as the unprivileged `rustguac` user, with Chromium's sandbox enabled
-- Includes the seccomp profile for web sessions at `/opt/rustguac/seccomp-chromium.json`
+- Runs as the unprivileged `rustguac` user
+- Starts web session browser containers through the host's Docker socket when it is mounted (container mode, the default)
+- Includes Chromium and the seccomp profile for host-mode web sessions at `/opt/rustguac/seccomp-chromium.json`
 
 ### TLS certificate
 
@@ -217,10 +229,14 @@ services:
     image: sol1/rustguac:latest
     ports:
       - "8089:8089"
-    security_opt:
-      # Lets Chromium's sandbox start for web sessions (see Option C above)
-      - seccomp=./seccomp-chromium.json
+    # Web sessions and VDI start containers through the host's Docker (see
+    # Option C above). The group is the host's docker group id:
+    #   getent group docker | cut -d: -f3
+    group_add:
+      - "999"
     volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - /run/rustguac/web:/run/rustguac/web
       - ./config.toml:/opt/rustguac/config.toml
       - rustguac-data:/opt/rustguac/data
       - rustguac-recordings:/opt/rustguac/recordings
