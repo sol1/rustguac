@@ -324,6 +324,27 @@ impl ContainerDriver {
         Ok(())
     }
 
+    /// Pull a browser's image now if it is missing, so the first session
+    /// after an upgrade doesn't wait for it (or outlast a reverse proxy's
+    /// timeout while it downloads). Called at startup; failures are logged
+    /// and the first session tries again.
+    pub async fn prepull(&self, browser: WebBrowser) {
+        if !self.cfg.pull_images {
+            return;
+        }
+        let Ok(client) = self.client() else { return };
+        let image = self.cfg.images.for_browser(browser).to_string();
+        let started = std::time::Instant::now();
+        match self.ensure_image(client, &image).await {
+            Ok(()) if started.elapsed() > Duration::from_secs(1) => {
+                tracing::info!(image = %image, secs = started.elapsed().as_secs(), "Pulled web session image")
+            }
+            Ok(()) => {}
+            Err(e) => tracing::warn!(image = %image, error = %e,
+                "Could not pull the web session image at startup; the first web session will try again"),
+        }
+    }
+
     pub async fn spawn(
         &self,
         choice: &WebChoice,

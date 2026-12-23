@@ -1470,14 +1470,15 @@ async fn run_server(config: Config, database: Db) {
         database.clone(),
     ));
 
-    // Web sessions: clear containers a crash left behind, then say which
-    // modes can run here.
+    // Web sessions: clear containers a crash left behind, say which modes
+    // can run here, and fetch the default browser's image if it's missing.
     {
         let web = manager.web();
         web.spawn_keep_reaper();
         tokio::spawn(async move {
             web.container_driver().sweep().await;
             web.log_status().await;
+            web.prepull().await;
         });
     }
 

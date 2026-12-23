@@ -480,6 +480,14 @@ impl WebManager {
         &self.host
     }
 
+    /// Pull the default browser's image at startup when web sessions run in
+    /// containers by default.
+    pub async fn prepull(&self) {
+        if self.cfg.default_mode == WebMode::Container {
+            self.container.prepull(self.cfg.default_browser).await;
+        }
+    }
+
     /// Log which modes can run, with a warning for the default mode when it
     /// can't.
     pub async fn log_status(&self) {
