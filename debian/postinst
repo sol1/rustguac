@@ -25,6 +25,9 @@ rustguac: web sessions now run in containers by default.
   To keep running Chromium on this machine as before, add to config.toml:
       [web]
       default_mode = "host"
+  In containers, web_allowed_networks applies to everything a page loads,
+  not just the entry's URL. Read "Upgrading from 1.15 or earlier" in Web
+  Browser Sessions for this and other differences.
   Every setting and its default: the Docs page in rustguac (Web Browser
   Sessions, Configuration), or docs/ at https://github.com/sol1/rustguac
 

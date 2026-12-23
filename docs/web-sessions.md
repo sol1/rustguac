@@ -24,17 +24,50 @@ This is useful for:
 
 ### Upgrading from 1.15 or earlier
 
-Web entries switch to container mode on upgrade unless `config.toml` says otherwise. Before upgrading, either:
+**Web entries switch to container mode on upgrade** unless `config.toml` says otherwise, including on servers with no `[web]` section. There is no automatic fallback: if containers can't run, web sessions fail (SSH, RDP, VNC and VDI are not affected). Before upgrading a server that runs web sessions, do one of these.
 
-- install Docker and let rustguac use it: `sudo usermod -aG docker rustguac`, then restart rustguac. The browser images are pulled on the first web session; or
-- keep the old behaviour:
+**Run containers:**
 
-  ```toml
-  [web]
-  default_mode = "host"
-  ```
+1. Install Docker and let rustguac use it: `sudo usermod -aG docker rustguac`. (Or Podman; see [Podman](#podman).)
+2. On Ubuntu 23.10 or later, load the AppArmor profile; see [AppArmor](#apparmor).
+3. Upgrade and restart rustguac. It pulls the default browser's image (about 900 MB) in the background as it starts; the log says `Pulled web session image`. To pull in advance instead, see [Images](#images).
+4. Check the admin page's **Web Sessions** card, then open a web entry or two and go through the list below.
+
+**Or keep the old behaviour**, Chromium on the rustguac machine, before upgrading:
+
+```toml
+[web]
+default_mode = "host"
+```
+
+You can then move entries over one at a time with each entry's **Runs in** setting, or the other way round: keep containers as the default and set **Runs in: This host** on an entry that needs host mode.
+
+**The rustguac Docker image** has no `[web]` section in its default config, so it uses container mode too. It needs the host's Docker socket and the socket directory mounted, see [rustguac itself in Docker](#rustguac-itself-in-docker), or `default_mode = "host"` in your config.
 
 The .deb prints a reminder when `config.toml` has no `[web]` section, and the admin page's **Web Sessions** card warns until one is added or containers work. In 1.16 the .deb no longer installs Chromium and TigerVNC itself (they are Recommends); an upgrade keeps them.
+
+#### What can behave differently in container mode
+
+Check these for your entries. Each has a fix that keeps container mode.
+
+- **Pages that load from other networks.** `web_allowed_networks` used to be checked once, for the URL's host. rustguac's proxy now checks it for every connection the page makes. If it lists only internal ranges, an internal app that loads scripts or fonts from a public CDN, or signs in through a cloud identity provider (Entra ID, Okta, Google), now loses those requests: pages look broken or the login stops. Add the networks the app needs, or allow wider networks and narrow each entry with `allowed_domains`, which the proxy also enforces. The log names every refused host and address, with the session ID.
+- **`allowed_domains` and localhost.** Host mode always allowed `127.0.0.1`. In container mode a `localhost` URL is the rustguac machine and must be in the entry's allowed domains like any other host. rustguac's own listening address and guacd are always refused.
+- **An outbound proxy.** If the rustguac machine reaches the web only through a proxy, and host-mode Chromium picked it up from `http_proxy`/`https_proxy` in rustguac's environment, rustguac's proxy does not use those variables. Name the proxy in `[web.upstreams]` and set `[web] proxy`; see [Using Squid](#using-squid).
+- **Internal CAs.** A CA that host-mode Chromium trusted on the rustguac machine is not trusted inside the containers. Add it to `[web] ca_certs`, or to an entry's **Trusted CA certificates**; see [Trusting an internal CA](#trusting-an-internal-ca).
+- **Your own Chromium policy.** Changes made to `/etc/chromium/policies/managed/rustguac.json` don't reach the containers, which get a policy written per session. Use the entry's **Browser settings**, including **Extra browser policy**.
+- **Login scripts.** CDP scripts (Playwright, Puppeteer, curl to DevTools) work unchanged. Scripts that drive the X display directly, for example with `xdotool`, work in host mode only. Firefox entries can't use login scripts or autofill.
+- **Fonts.** The images have DejaVu, Liberation, Noto Color Emoji and WenQuanYi (CJK). Fonts installed on the rustguac machine aren't in the containers; build your own image if you need others (see [Images](#images)).
+
+The browser's time zone is the rustguac machine's, as in host mode.
+
+#### What changes even if you stay on host mode
+
+- **A disconnected browser is kept for 3 minutes**, so reconnecting to the same entry brings back the same page. Set `[web] idle_timeout_mins = 0` for the old behaviour. See [Reconnecting after a disconnect](#reconnecting-after-a-disconnect).
+- **Stopping rustguac** ends sessions cleanly and marks them "interrupted" in the history, instead of killing them at once.
+
+#### Docker access and security
+
+Being in the `docker` group lets the `rustguac` user control Docker, which is as good as root on that machine. rustguac only ever starts the containers described in [Container hardening](#container-hardening), but a compromise of rustguac would be a compromise of the machine. VDI has always needed the same access. Where that matters, run the browser containers on rootless Podman as the `rustguac` user ([Podman](#podman)), which needs no root-level access, or keep host mode.
 
 ## How container mode works
 
@@ -87,7 +120,7 @@ squid = "127.0.0.1:3128"
 
 ### Images
 
-rustguac pulls `sol1/rustguac-web-chromium:<version>` and `sol1/rustguac-web-firefox:<version>` (also on ghcr.io), matching its own version, the first time each is needed. To pull them in advance:
+rustguac pulls `sol1/rustguac-web-chromium:<version>` and `sol1/rustguac-web-firefox:<version>` (also on ghcr.io), matching its own version. The default browser's image is pulled in the background when rustguac starts (if container mode is the default); any other is pulled the first time it is needed. To pull them in advance:
 
 ```bash
 docker pull sol1/rustguac-web-chromium:<version>
@@ -136,10 +169,15 @@ apparmor_profile = "rustguac-web"
 From inside the rustguac image, container mode needs the Docker socket and the socket directory mounted from the host at the same path, because the Docker daemon resolves the session directory on the host:
 
 ```bash
-docker run ... -v /var/run/docker.sock:/var/run/docker.sock -v /run/rustguac/web:/run/rustguac/web sol1/rustguac:<version>
+sudo install -d -m 0700 -o $(docker run --rm --entrypoint id sol1/rustguac:<version> -u rustguac) /run/rustguac/web
+docker run ... \
+  --group-add $(getent group docker | cut -d: -f3) \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  -v /run/rustguac/web:/run/rustguac/web \
+  sol1/rustguac:<version>
 ```
 
-The directory must be owned by the uid rustguac runs as inside its image. Or set `default_mode = "host"` to run Chromium inside the rustguac container (see [Running under Docker](#running-under-docker)).
+`--group-add` lets the image's `rustguac` user use the host's Docker socket; the directory must be owned by the uid rustguac runs as inside its image (the `install` line does both). `/run` is cleared at reboot, so recreate the directory at boot, for example with a `tmpfiles.d` entry. Or set `default_mode = "host"` to run Chromium inside the rustguac container (see [Running under Docker](#running-under-docker)).
 
 ### Podman
 

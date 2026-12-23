@@ -756,7 +756,8 @@ pub struct WebConfig {
     pub docker_socket: String,
     #[serde(default)]
     pub images: WebImages,
-    /// Pull a missing image on first use. Default: true.
+    /// Pull a missing image: the default browser's at startup, others on
+    /// first use. Default: true.
     #[serde(default = "default_true")]
     pub pull_images: bool,
     /// Per-session socket directories live here. Keep it short: a Unix

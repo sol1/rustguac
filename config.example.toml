@@ -355,7 +355,8 @@ web_allowed_networks = ["127.0.0.0/8", "::1/128"]
 # Default: "/var/run/docker.sock"
 # docker_socket = "/var/run/docker.sock"
 #
-# Pull a missing browser image the first time it is needed.
+# Pull a missing browser image: the default browser's when rustguac starts,
+# any other the first time it is needed.
 # Default: true
 # pull_images = true
 #
