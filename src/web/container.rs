@@ -451,13 +451,18 @@ impl ContainerDriver {
         let body = ContainerCreateBody {
             image: Some(image.to_string()),
             user: Some(format!("{}:{}", uid, gid)),
-            env: Some(vec![
-                "HOME=/home/browser".into(),
-                format!("RG_WIDTH={}", spec.width),
-                format!("RG_HEIGHT={}", spec.height),
-                format!("RG_CDP={}", if spec.need_cdp { 1 } else { 0 }),
-                format!("RG_KIOSK={}", if entry.kiosk() { 1 } else { 0 }),
-            ]),
+            env: Some(
+                vec![
+                    "HOME=/home/browser".into(),
+                    format!("RG_WIDTH={}", spec.width),
+                    format!("RG_HEIGHT={}", spec.height),
+                    format!("RG_CDP={}", if spec.need_cdp { 1 } else { 0 }),
+                    format!("RG_KIOSK={}", if entry.kiosk() { 1 } else { 0 }),
+                ]
+                .into_iter()
+                .chain(host_timezone().map(|tz| format!("TZ={}", tz)))
+                .collect(),
+            ),
             labels: Some(labels),
             host_config: Some(host_config),
             ..Default::default()
@@ -741,6 +746,42 @@ fn write_private(path: &Path, data: &[u8]) -> Result<(), String> {
         .map_err(|e| format!("cannot write {}: {}", path.display(), e))
 }
 
+/// The rustguac machine's time zone, so the browser shows times the way it
+/// did in host mode (a container is otherwise in UTC): `TZ` if set, else
+/// `/etc/timezone`, else where `/etc/localtime` points. Worked out once.
+fn host_timezone() -> Option<&'static str> {
+    static TZ: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    TZ.get_or_init(|| {
+        let env = std::env::var("TZ").ok();
+        let file = std::fs::read_to_string("/etc/timezone").ok();
+        let link = std::fs::read_link("/etc/localtime")
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned());
+        timezone_from(env.as_deref(), file.as_deref(), link.as_deref())
+    })
+    .as_deref()
+}
+
+fn timezone_from(env: Option<&str>, file: Option<&str>, link: Option<&str>) -> Option<String> {
+    let valid = |z: &str| {
+        !z.is_empty()
+            && !z.starts_with('/')
+            && !z.contains("..")
+            && z.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/_+-".contains(c))
+    };
+    let from_link = link.and_then(|l| l.split_once("zoneinfo/").map(|(_, z)| z));
+    [
+        env.map(|z| z.trim().trim_start_matches(':')),
+        file.map(str::trim),
+        from_link,
+    ]
+    .into_iter()
+    .flatten()
+    .find(|z| valid(z))
+    .map(str::to_string)
+}
+
 /// Wait until Xvnc answers on its socket with the RFB greeting.
 async fn wait_for_vnc(sock: &Path, limit: Duration) -> Result<(), String> {
     let attempt = async {
@@ -850,6 +891,34 @@ mod tests {
     ///   RG_WEB_TEST_CHROMIUM=zz-rgweb-chromium:dev RG_WEB_TEST_FIREFOX=zz-rgweb-firefox:dev \
     ///     cargo test web::container -- --ignored --nocapture
     /// `RG_WEB_TEST_SOCKET` names another runtime's socket (Podman's).
+    #[test]
+    fn timezone_for_containers() {
+        let link = Some("/usr/share/zoneinfo/Australia/Sydney");
+        assert_eq!(
+            timezone_from(None, None, link).as_deref(),
+            Some("Australia/Sydney")
+        );
+        assert_eq!(
+            timezone_from(None, Some("Europe/Berlin\n"), link).as_deref(),
+            Some("Europe/Berlin")
+        );
+        assert_eq!(
+            timezone_from(Some(":UTC"), Some("Europe/Berlin"), link).as_deref(),
+            Some("UTC")
+        );
+        // A TZ that is a path or a rule string is skipped, not passed on.
+        assert_eq!(
+            timezone_from(Some("/etc/localtime"), None, link).as_deref(),
+            Some("Australia/Sydney")
+        );
+        assert_eq!(
+            timezone_from(Some("AEST-10AEDT,M10.1.0,M4.1.0/3"), None, None),
+            None
+        );
+        assert_eq!(timezone_from(None, None, Some("../../../tmp/x")), None);
+        assert_eq!(timezone_from(None, None, None), None);
+    }
+
     /// Docker gets the seccomp profile inline; Podman by path (its compat
     /// API reads `seccomp=` as a file), plus keep-id when rootless; rootless
     /// Docker is refused.
