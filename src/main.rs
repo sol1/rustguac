@@ -82,6 +82,11 @@ enum Command {
         /// role) instead of full admin, e.g. for a reporting script.
         #[arg(long)]
         role: Option<String>,
+        /// Use the key in this file instead of generating one, e.g. a
+        /// mounted Docker or Kubernetes secret. At least 32 characters; a
+        /// trailing newline is ignored. The key is not printed.
+        #[arg(long)]
+        key_file: Option<std::path::PathBuf>,
     },
 
     /// List all admin accounts
@@ -315,6 +320,7 @@ async fn main() {
             expires,
             if_none,
             role,
+            key_file,
         }) => {
             if if_none {
                 match db::list_admins(&database) {
@@ -335,6 +341,7 @@ async fn main() {
                 allowed_ips.as_deref(),
                 expires.as_deref(),
                 role.as_deref(),
+                key_file.as_deref(),
             );
         }
         Some(Command::ListAdmins) => cmd_list_admins(&database),
@@ -596,13 +603,29 @@ fn audit_cli(database: &Db, action: &str, target: &str, details: Option<&str>) {
     }
 }
 
+/// Read an API key made outside rustguac. The errors never quote the key.
+fn read_key_file(path: &std::path::Path) -> Result<String, String> {
+    let contents = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read key file {}: {e}", path.display()))?;
+    let key = contents.trim_end_matches(['\r', '\n']);
+    db::validate_provided_key(key).map_err(|e| format!("key file {}: {e}", path.display()))?;
+    Ok(key.to_string())
+}
+
 fn cmd_add_admin(
     database: &Db,
     name: &str,
     allowed_ips: Option<&str>,
     expires: Option<&str>,
     role: Option<&str>,
+    key_file: Option<&std::path::Path>,
 ) {
+    let provided_key = key_file.map(|path| {
+        read_key_file(path).unwrap_or_else(|e| {
+            eprintln!("Error: {e}");
+            std::process::exit(1);
+        })
+    });
     if let Some(r) = role {
         match roles::role_exists(database, r) {
             Ok(true) => {}
@@ -616,22 +639,38 @@ fn cmd_add_admin(
             }
         }
     }
-    match db::add_admin_with_role(database, name, allowed_ips, expires, role) {
-        Ok(key) => {
+    let created = match &provided_key {
+        Some(key) => {
+            db::add_admin_with_key(database, name, allowed_ips, expires, role, key).map(|()| None)
+        }
+        None => db::add_admin_with_role(database, name, allowed_ips, expires, role).map(Some),
+    };
+    match created {
+        Ok(generated_key) => {
             match role {
                 Some(r) => println!("Admin '{}' created with role '{}'.", name, r),
                 None => println!("Admin '{}' created.", name),
             }
-            println!("API Key: {}", key);
-            println!();
-            println!("Store this key securely — it cannot be retrieved again.");
+            match generated_key {
+                Some(key) => {
+                    println!("API Key: {}", key);
+                    println!();
+                    println!("Store this key securely — it cannot be retrieved again.");
+                }
+                None => println!("Using the API key from the key file."),
+            }
             // Headline only: whether the optional restrictions were applied,
             // never the key itself.
             let details = format!(
-                "ip_allowlist={} expiry={} role={}",
+                "ip_allowlist={} expiry={} role={} key={}",
                 allowed_ips.is_some(),
                 expires.is_some(),
-                role.unwrap_or("admin (all permissions)")
+                role.unwrap_or("admin (all permissions)"),
+                if provided_key.is_some() {
+                    "from file"
+                } else {
+                    "generated"
+                }
             );
             audit_cli(database, "add_admin", name, Some(&details));
         }
