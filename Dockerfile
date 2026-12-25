@@ -70,7 +70,7 @@ RUN /build/guacamole-server/configure \
     && bash /build/check-guacd-plugins.sh /opt/rustguac/lib \
     && mkdir -p /opt/rustguac/lib/freerdp3 \
     && cp /opt/rustguac/lib/libguac*.so* /opt/rustguac/lib/freerdp3/ \
-    && { cp /usr/lib/x86_64-linux-gnu/freerdp3/libguac*.so* /opt/rustguac/lib/freerdp3/ 2>/dev/null || true; }
+    && cp "/usr/lib/$(uname -m)-linux-gnu"/freerdp3/libguac*.so* /opt/rustguac/lib/freerdp3/
 
 # ---------------------------------------------------------------------------
 # Stage 2: Build rustguac
@@ -133,13 +133,14 @@ RUN echo "/opt/rustguac/lib" > /etc/ld.so.conf.d/rustguac.conf && ldconfig
 # resolves to "guac-common-svc.so" in its plugin path. The build installs it as
 # "libguac-common-svc-client.so", so we create a symlink with the expected name.
 # We also ensure the system FreeRDP plugin dir exists and contains the plugins.
-RUN mkdir -p /usr/lib/x86_64-linux-gnu/freerdp3 && \
+RUN plugin_dir="/usr/lib/$(uname -m)-linux-gnu/freerdp3" && \
+    mkdir -p "$plugin_dir" && \
     if [ -d /opt/rustguac/lib/freerdp3 ]; then \
-        cp /opt/rustguac/lib/freerdp3/*.so* /usr/lib/x86_64-linux-gnu/freerdp3/ 2>/dev/null; \
+        cp /opt/rustguac/lib/freerdp3/*.so* "$plugin_dir/" 2>/dev/null; \
         ln -sf libguac-common-svc-client.so /opt/rustguac/lib/freerdp3/guac-common-svc.so; \
-        ln -sf libguac-common-svc-client.so /usr/lib/x86_64-linux-gnu/freerdp3/guac-common-svc.so; \
+        ln -sf libguac-common-svc-client.so "$plugin_dir/guac-common-svc.so"; \
         echo "FreeRDP plugins installed:"; \
-        ls /usr/lib/x86_64-linux-gnu/freerdp3/guac* /opt/rustguac/lib/freerdp3/guac-common-svc.so 2>/dev/null; \
+        ls "$plugin_dir"/guac* /opt/rustguac/lib/freerdp3/guac-common-svc.so 2>/dev/null; \
     fi
 
 # Create writable runtime directories
