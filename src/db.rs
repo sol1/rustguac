@@ -442,13 +442,45 @@ pub fn add_admin_with_role(
     role: Option<&str>,
 ) -> rusqlite::Result<String> {
     let key = generate_key();
-    let key_hash = hash_key(&key);
+    add_admin_with_key(db, name, allowed_ips, expires_at, role, &key)?;
+    Ok(key)
+}
+
+/// Shortest key [`validate_provided_key`] accepts. A key someone picks has no
+/// guaranteed entropy, so at least rule out short ones.
+const MIN_PROVIDED_KEY_LEN: usize = 32;
+
+/// Check an API key made outside rustguac. It must be long enough, and
+/// plain visible ASCII so it can be sent in an `Authorization` header.
+pub fn validate_provided_key(key: &str) -> Result<(), String> {
+    if key.len() < MIN_PROVIDED_KEY_LEN {
+        return Err(format!(
+            "the key must be at least {MIN_PROVIDED_KEY_LEN} characters long"
+        ));
+    }
+    if !key.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err("the key may only contain visible ASCII characters, no spaces".into());
+    }
+    Ok(())
+}
+
+/// [`add_admin_with_role`] with a key made elsewhere, such as in a secret
+/// store. Check it with [`validate_provided_key`] first.
+pub fn add_admin_with_key(
+    db: &Db,
+    name: &str,
+    allowed_ips: Option<&str>,
+    expires_at: Option<&str>,
+    role: Option<&str>,
+    key: &str,
+) -> rusqlite::Result<()> {
+    let key_hash = hash_key(key);
     let conn = db.lock().unwrap();
     conn.execute(
         "INSERT INTO admins (name, api_key_hash, allowed_ips, expires_at, role) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![name, key_hash, allowed_ips, expires_at, role],
     )?;
-    Ok(key)
+    Ok(())
 }
 
 /// List all admins (no key material).
@@ -2410,6 +2442,27 @@ mod tests {
             parse_expires_at("2030-06-15").unwrap(),
             Utc.with_ymd_and_hms(2030, 6, 15, 23, 59, 59).unwrap()
         );
+    }
+
+    #[test]
+    fn provided_admin_key_authenticates_with_its_role() {
+        let db = test_db();
+        let key = "0123456789abcdef0123456789abcdef";
+        add_admin_with_key(&db, "backend", None, None, Some("poweruser"), key).unwrap();
+        let admin = validate_api_key(&db, key, None).unwrap();
+        assert_eq!(admin.name, "backend");
+        assert_eq!(admin.role.as_deref(), Some("poweruser"));
+        assert!(validate_api_key(&db, "0123456789abcdef0123456789abcdeg", None).is_err());
+    }
+
+    #[test]
+    fn provided_key_must_be_long_visible_ascii() {
+        assert!(validate_provided_key(&"k".repeat(32)).is_ok());
+        assert!(validate_provided_key("").is_err());
+        assert!(validate_provided_key(&"k".repeat(31)).is_err());
+        assert!(validate_provided_key(&format!("{} {}", "k".repeat(20), "k".repeat(20))).is_err());
+        assert!(validate_provided_key(&format!("{}\n", "k".repeat(40))).is_err());
+        assert!(validate_provided_key(&"\u{e9}".repeat(40)).is_err());
     }
 
     #[test]
