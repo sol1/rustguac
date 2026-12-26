@@ -84,6 +84,11 @@ pub struct CreateSessionRequest {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub dpi: Option<u32>,
+    /// The browser's IANA time zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`).
+    /// guacd gives it to RDP and SSH; an invalid or missing one falls back to
+    /// the rustguac machine's (`crate::timezone::for_session`).
+    #[serde(default)]
+    pub timezone: Option<String>,
     pub banner: Option<String>,
     /// Override drive/file transfer setting for this session.
     pub enable_drive: Option<bool>,
@@ -315,8 +320,10 @@ impl CreateSessionRequest {
     /// different devicePixelRatio, still reuses the Pending session.
     /// - `width`, `height`: the client's window or screen size.
     /// - `dpi`: the client's pixel density.
+    /// - `timezone`: the browser's time zone.
     /// - `banner`: the label shown over the session in the client.
-    const DISPLAY_ONLY_FIELDS: &'static [&'static str] = &["width", "height", "dpi", "banner"];
+    const DISPLAY_ONLY_FIELDS: &'static [&'static str] =
+        &["width", "height", "dpi", "timezone", "banner"];
 
     /// SHA-256, as hex, over the whole request except the display-only
     /// fields above. Two requests with the same fingerprint would open the
@@ -506,8 +513,8 @@ pub struct Session {
     pub web_session: Option<WebSession>,
     /// Connection params for deferred guacd connection (ephemeral keypair sessions).
     /// When set, the guacd connection is established when the WebSocket connects
-    /// instead of at session creation time.
-    pub deferred_params: Option<guacd::ConnectionParams>,
+    /// instead of at session creation time. With the session's time zone.
+    pub deferred_params: Option<(guacd::ConnectionParams, Option<String>)>,
     /// Per-session drive directory path (RDP sessions with drive enabled).
     pub drive_path: Option<std::path::PathBuf>,
     /// SSH tunnel chain (jump hosts) — kept alive for the session duration.
@@ -1227,6 +1234,7 @@ impl SessionManager {
         let mut width = raw_width.clamp(640, 8192);
         let mut height = raw_height.clamp(480, 8192);
         let dpi = raw_dpi.clamp(16, 384);
+        let timezone = crate::timezone::for_session(req.timezone.as_deref());
         if width != raw_width || height != raw_height || dpi != raw_dpi {
             tracing::warn!(
                 session_id = %session_id,
@@ -2351,12 +2359,13 @@ impl SessionManager {
                 session_id = %session_id,
                 "Deferring guacd connection (ephemeral keypair — waiting for user to add public key)"
             );
-            (None, String::new(), Some(conn_params))
+            (None, String::new(), Some((conn_params, timezone)))
         } else {
             // Connect to guacd and perform handshake
             let handshake_result = guacd::connect_and_handshake(
                 &self.config.guacd_addr,
                 &conn_params,
+                timezone.as_deref(),
                 self.guacd_tls.as_ref(),
             )
             .await;
@@ -2627,11 +2636,12 @@ impl SessionManager {
         }
 
         // If this is a deferred connection, connect to guacd now
-        if let Some(params) = session.deferred_params.take() {
+        if let Some((params, timezone)) = session.deferred_params.take() {
             tracing::info!(session_id = %id, "Establishing deferred guacd connection");
             match guacd::connect_and_handshake(
                 &self.config.guacd_addr,
                 &params,
+                timezone.as_deref(),
                 self.guacd_tls.as_ref(),
             )
             .await

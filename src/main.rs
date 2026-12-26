@@ -18,6 +18,7 @@ mod recording;
 mod recording_mp4;
 mod roles;
 mod session;
+mod timezone;
 mod tunnel;
 mod vault;
 mod vdi;

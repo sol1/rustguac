@@ -4276,6 +4276,10 @@ pub struct ConnectRequest {
     pub screen_height: Option<u32>,
     #[serde(default)]
     pub dpi: Option<u32>,
+    /// The browser's IANA time zone, for RDP and SSH (see
+    /// `CreateSessionRequest::timezone`).
+    #[serde(default)]
+    pub timezone: Option<String>,
     /// The browser user's keyboard layout (a guacd `server-layout` name),
     /// for an RDP or VDI entry with no layout of its own.
     #[serde(default)]
@@ -4448,6 +4452,8 @@ pub struct EntryDisplay {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub dpi: Option<u32>,
+    /// The browser's time zone (`CreateSessionRequest::timezone`).
+    pub timezone: Option<String>,
     /// The browser user's own keyboard layout, used for an RDP or VDI entry
     /// that leaves its layout at the server default.
     pub keyboard_layout: Option<String>,
@@ -4525,6 +4531,7 @@ pub fn session_request_from_entry(
         width: display.width,
         height: display.height,
         dpi: display.dpi,
+        timezone: display.timezone,
         banner: entry.banner,
         enable_drive: entry.enable_drive,
         enable_printing: entry.enable_printing,
@@ -4618,6 +4625,7 @@ fn entry_connect_request(
         width,
         height,
         dpi: req.dpi,
+        timezone: req.timezone.clone(),
         keyboard_layout: browser_keyboard_layout(req.keyboard_layout.as_deref()),
     };
     let attribution = EntryRef {
@@ -4937,6 +4945,7 @@ fn adhoc_session_request(
         width,
         height,
         dpi: req.dpi,
+        timezone: req.timezone.clone(),
         keyboard_layout: browser_keyboard_layout(req.keyboard_layout.as_deref()),
     };
     let mut create_req = session_request_from_entry(entry, display, None)?;
@@ -4964,6 +4973,9 @@ pub struct AdhocConnectRequest {
     pub screen_height: Option<u32>,
     #[serde(default)]
     pub dpi: Option<u32>,
+    /// The browser's IANA time zone (`CreateSessionRequest::timezone`).
+    #[serde(default)]
+    pub timezone: Option<String>,
     #[serde(default)]
     pub keyboard_layout: Option<String>,
 }
@@ -8519,6 +8531,9 @@ pub struct QuickConnectQuery {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub dpi: Option<u32>,
+    /// The browser's IANA time zone, e.g. `Europe/Berlin`. Optional: without
+    /// it the session gets the rustguac machine's.
+    pub timezone: Option<String>,
     // Address book mode
     pub scope: Option<String>,
     pub folder: Option<String>,
@@ -8822,6 +8837,7 @@ pub async fn quick_connect(
         width: query.width,
         height: query.height,
         dpi: query.dpi,
+        timezone: query.timezone.clone(),
         banner: None,
         enable_drive: None,
         enable_printing: None,
@@ -8915,6 +8931,7 @@ fn quick_connect_entry_request(
         width: query.width,
         height: query.height,
         dpi: query.dpi,
+        timezone: query.timezone.clone(),
         keyboard_layout: None,
     };
     let attribution = EntryRef {
@@ -9797,6 +9814,7 @@ mod tests {
             width: initial_width,
             height: initial_height,
             dpi: req.dpi,
+            timezone: None,
             banner: req.banner.or(ab_entry.banner),
             enable_drive: ab_entry.enable_drive,
             enable_printing: ab_entry.enable_printing,
@@ -9911,6 +9929,7 @@ mod tests {
             width: query.width,
             height: query.height,
             dpi: query.dpi,
+            timezone: None,
             banner: ab_entry.banner,
             enable_drive: ab_entry.enable_drive,
             enable_printing: ab_entry.enable_printing,
@@ -10193,6 +10212,7 @@ mod tests {
             width: None,
             height: None,
             dpi: None,
+            timezone: None,
             keyboard_layout: browser_keyboard_layout(layout),
         };
         let rdp = |layout: Option<&str>| AddressBookEntry {
@@ -10261,6 +10281,7 @@ mod tests {
             width: Some(1024),
             height: Some(768),
             dpi: Some(96),
+            timezone: None,
             keyboard_layout: None,
         };
         let req = session_request_from_entry(full_entry("ssh"), display, None).unwrap();
@@ -10277,6 +10298,7 @@ mod tests {
                 width: None,
                 height: None,
                 dpi: None,
+                timezone: None,
                 keyboard_layout: None,
             },
             None,
