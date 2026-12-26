@@ -91,6 +91,13 @@ rustguac add-admin --name ci-bot \
 rustguac add-admin --name docker-admin --if-none
 ```
 
+`--key-file` uses a key you already have instead of generating one, so a backend and rustguac can share a key from a secret store, such as a mounted Docker or Kubernetes secret. The key needs at least 32 visible ASCII characters without spaces, and is not printed. Use a random one:
+
+```bash
+openssl rand -hex 32 > rustguac-api-key
+rustguac add-admin --name backend --role poweruser --key-file rustguac-api-key
+```
+
 ### User API tokens
 
 User API tokens authenticate as the OIDC user who owns the token, with an effective role capped by the token's `max_role`. Tokens use the same `Authorization: Bearer <token>` header as admin API keys — rustguac tries admin keys first, then user tokens. See [User API tokens](#user-api-tokens) below for details.
@@ -503,6 +510,9 @@ rustguac add-admin --name myadmin --expires "2026-12-31T00:00:00Z"
 
 # Limited to one role's permissions
 rustguac add-admin --name reports --role report-reader
+
+# With a key you already have, instead of a generated one
+rustguac add-admin --name backend --key-file /run/secrets/rustguac-api-key
 
 # List admins
 rustguac list-admins
