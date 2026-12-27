@@ -259,7 +259,6 @@ pub struct DriveConfig {
     pub cleanup_on_close: bool,
     /// Delay in seconds before cleaning up drive dirs (0 = immediate). Default: 0.
     #[serde(default)]
-    #[allow(dead_code)]
     pub retention_secs: u64,
     /// LUKS container device/file path (e.g. "/opt/rustguac/drives.luks").
     /// When set (along with luks_key_path), rustguac manages LUKS open/close lifecycle.

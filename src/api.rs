@@ -1821,14 +1821,16 @@ pub async fn delete_recording(
     identity: Option<Extension<AuthIdentity>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    if let Some(Extension(ref id)) = identity {
-        if !id.has_perm(Perm::RecordingsDelete) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "insufficient permissions — admin role required"})),
-            )
-                .into_response();
-        }
+    // No identity (routes outside require_auth) is refused too.
+    if !identity
+        .as_ref()
+        .is_some_and(|Extension(id)| id.has_perm(Perm::RecordingsDelete))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "insufficient permissions — admin role required"})),
+        )
+            .into_response();
     }
 
     if !is_safe_recording_name(&name, manager.recording_path()) {
@@ -1886,14 +1888,16 @@ pub async fn list_users(
     identity: Option<Extension<AuthIdentity>>,
     Extension(database): Extension<Db>,
 ) -> impl IntoResponse {
-    if let Some(Extension(ref id)) = identity {
-        if !id.has_perm(Perm::AdminUsers) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response();
-        }
+    // No identity (routes outside require_auth) is refused too.
+    if !identity
+        .as_ref()
+        .is_some_and(|Extension(id)| id.has_perm(Perm::AdminUsers))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "admin role required"})),
+        )
+            .into_response();
     }
 
     let db_clone = database.clone();
@@ -2117,14 +2121,16 @@ pub async fn set_user_role(
     Path(email): Path<String>,
     Json(req): Json<SetRoleRequest>,
 ) -> impl IntoResponse {
-    if let Some(Extension(ref id)) = identity {
-        if !id.has_perm(Perm::AdminRoles) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response();
-        }
+    // No identity (routes outside require_auth) is refused too.
+    if !identity
+        .as_ref()
+        .is_some_and(|Extension(id)| id.has_perm(Perm::AdminRoles))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "admin role required"})),
+        )
+            .into_response();
     }
 
     let Some(Extension(ref caller)) = identity else {
@@ -2190,14 +2196,16 @@ pub async fn delete_user(
     Extension(database): Extension<Db>,
     Path(email): Path<String>,
 ) -> impl IntoResponse {
-    if let Some(Extension(ref id)) = identity {
-        if !id.has_perm(Perm::AdminUsers) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response();
-        }
+    // No identity (routes outside require_auth) is refused too.
+    if !identity
+        .as_ref()
+        .is_some_and(|Extension(id)| id.has_perm(Perm::AdminUsers))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "admin role required"})),
+        )
+            .into_response();
     }
 
     let Some(Extension(ref caller)) = identity else {
@@ -8362,14 +8370,16 @@ pub async fn admin_list_user_tokens(
     identity: Option<Extension<AuthIdentity>>,
     Extension(database): Extension<Db>,
 ) -> impl IntoResponse {
-    if let Some(Extension(ref id)) = identity {
-        if !id.has_perm(Perm::AdminUsers) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response();
-        }
+    // No identity (routes outside require_auth) is refused too.
+    if !identity
+        .as_ref()
+        .is_some_and(|Extension(id)| id.has_perm(Perm::AdminUsers))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "admin role required"})),
+        )
+            .into_response();
     }
 
     // Only tokens of users holding nothing the caller lacks: a user manager
@@ -8504,14 +8514,16 @@ pub async fn admin_token_audit(
     Extension(database): Extension<Db>,
     Query(query): Query<AuditLogQuery>,
 ) -> impl IntoResponse {
-    if let Some(Extension(ref id)) = identity {
-        if !id.has_perm(Perm::AdminAudit) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response();
-        }
+    // No identity (routes outside require_auth) is refused too.
+    if !identity
+        .as_ref()
+        .is_some_and(|Extension(id)| id.has_perm(Perm::AdminAudit))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "admin role required"})),
+        )
+            .into_response();
     }
 
     let limit = query.limit.unwrap_or(200).min(1000);
@@ -8537,14 +8549,16 @@ pub async fn admin_addressbook_audit(
     Extension(database): Extension<Db>,
     Query(query): Query<AuditLogQuery>,
 ) -> impl IntoResponse {
-    if let Some(Extension(ref id)) = identity {
-        if !id.has_perm(Perm::AdminAudit) {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "admin role required"})),
-            )
-                .into_response();
-        }
+    // No identity (routes outside require_auth) is refused too.
+    if !identity
+        .as_ref()
+        .is_some_and(|Extension(id)| id.has_perm(Perm::AdminAudit))
+    {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "admin role required"})),
+        )
+            .into_response();
     }
 
     let limit = query.limit.unwrap_or(200).min(1000);

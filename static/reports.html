@@ -424,14 +424,26 @@
         });
 
         // ── Export CSV ──
+        // Fetched with the same headers as the rest of the page, so an API
+        // key never goes in a URL (history, proxy logs), then saved.
         document.getElementById('export-csv-btn').addEventListener('click', function() {
-            var params = [];
             var filterUser = document.getElementById('filter-input').value;
-            if (filterUser) params.push('user=' + encodeURIComponent(filterUser));
-            if (apiKey) params.push('key=' + encodeURIComponent(apiKey));
             var url = '/api/reports/sessions/csv';
-            if (params.length > 0) url += '?' + params.join('&');
-            window.location.href = url;
+            if (filterUser) url += '?user=' + encodeURIComponent(filterUser);
+            fetch(url, { headers: apiHeaders(), credentials: 'same-origin' }).then(function(r) {
+                if (!r.ok) throw new Error('HTTP ' + r.status);
+                return r.blob();
+            }).then(function(blob) {
+                var a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = 'session-history.csv';
+                document.body.appendChild(a);
+                a.click();
+                a.remove();
+                setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
+            }).catch(function(e) {
+                alert('Export failed: ' + e.message);
+            });
         });
 
         // ── Top Connections ──

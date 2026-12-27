@@ -446,12 +446,11 @@ pub async fn require_auth(
     request: Request,
     next: Next,
 ) -> Response {
-    let db = request.extensions().get::<Db>().cloned();
-    let db = match db {
-        Some(db) => db,
-        None => {
-            return next.run(request).await;
-        }
+    // A router without the database can't authenticate anyone: refuse
+    // rather than let the request through unauthenticated.
+    let Some(db) = request.extensions().get::<Db>().cloned() else {
+        tracing::error!("auth middleware has no database; refusing the request");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
 
     let trusted = request.extensions().get::<TrustedProxies>().cloned();
@@ -576,12 +575,11 @@ pub async fn optional_auth(
     request: Request,
     next: Next,
 ) -> Response {
-    let db = request.extensions().get::<Db>().cloned();
-    let db = match db {
-        Some(db) => db,
-        None => {
-            return next.run(request).await;
-        }
+    // A router without the database can't authenticate anyone: refuse
+    // rather than let the request through unauthenticated.
+    let Some(db) = request.extensions().get::<Db>().cloned() else {
+        tracing::error!("auth middleware has no database; refusing the request");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
 
     let trusted = request.extensions().get::<TrustedProxies>().cloned();

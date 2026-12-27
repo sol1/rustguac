@@ -1583,16 +1583,6 @@ pub fn admin_revoke_user_token(db: &Db, token_id: i64) -> rusqlite::Result<bool>
     Ok(changed > 0)
 }
 
-/// Revoke all tokens for a user.
-#[allow(dead_code)]
-pub fn revoke_all_user_tokens(db: &Db, user_id: i64) -> rusqlite::Result<usize> {
-    let conn = db.lock().unwrap();
-    conn.execute(
-        "DELETE FROM user_api_tokens WHERE user_id = ?1",
-        params![user_id],
-    )
-}
-
 /// Clean up expired user API tokens.
 pub fn cleanup_expired_user_tokens(db: &Db) -> rusqlite::Result<usize> {
     let conn = db.lock().unwrap();

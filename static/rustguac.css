@@ -201,8 +201,6 @@ nav a.active::after {
     flex-shrink: 0;
 }
 .um-divider { height: 1px; background: var(--border); margin: var(--s-1) 0; }
-.um-logout { color: var(--text-muted); }
-.um-logout:hover { color: var(--primary); background: var(--input); }
 
 /* ── Buttons (unified ladder) ─────────────────────────────── */
 button {
