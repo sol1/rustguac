@@ -331,7 +331,7 @@
                 '</tr>';
         });
         html += '</tbody></table>';
-        if (more > 0) html += '<div class="search-more">+' + more + ' more — refine your search to narrow results</div>';
+        if (more > 0) html += '<div class="search-more">+' + more + ' more. Refine your search to narrow results.</div>';
         content.innerHTML = html;
         content.scrollTop = 0;
     }

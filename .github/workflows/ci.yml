@@ -61,7 +61,9 @@ jobs:
 
       - name: Client tests
         # Plain-node tests of the browser client (tests/*.mjs): no browser
-        # and no npm packages, just node's own test assertions.
+        # and no npm packages, just node's own test assertions. Includes
+        # unicode-safety.mjs, which fails on invisible or direction-changing
+        # characters anywhere in the repository.
         run: |
           apt-get install -y --no-install-recommends nodejs
           for t in tests/*.mjs; do
