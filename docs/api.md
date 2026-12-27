@@ -475,7 +475,7 @@ Delete a recording file. Requires **admin** role.
 
 ### `GET /api/users`
 
-List all OIDC users. Each user's `groups` is the list of OIDC groups from their last login, exactly as the provider sent them; `oidc_groups` is the same joined with commas, kept for older scripts (ambiguous when a group name contains a comma, such as an LDAP DN).
+List all OIDC users. Each user's `groups` is the list of OIDC groups from their last login, exactly as the provider sent them; `oidc_groups` is the same joined with commas, kept for older scripts (ambiguous when a group name contains a comma, such as an LDAP DN). `role` is the user's own role, which applies only while none of their groups has a mapping; a mapped role is never stored there. `GET /api/users/{email}/access` shows the roles in effect.
 
 ### `POST /api/users`
 
@@ -557,6 +557,8 @@ A mapping replaces the own role of every user in the group, so creating, changin
 ```
 
 `PUT` and `DELETE` are also `403` (`that role grants permissions you don't hold`) when the mapping's current role grants a permission you don't hold. None of this limits someone holding every permission.
+
+A mapping grants its role only while it matches: changing or deleting it takes effect on the next request, including for sessions and API tokens already in use, and members fall back to their own role. Changes to someone's groups at the identity provider apply at their next login.
 
 ### `PUT /api/admin/group-mappings/:id`
 
@@ -1078,7 +1080,7 @@ No authentication required. Serves the preloaded JSON catalog for a registered l
 
 ### `GET /api/me`
 
-Returns current user info. Requires authentication. `permissions` lists what the caller may do (see [Roles and permissions](roles-and-access-control.md#roles-and-permissions)); an admin API key holds every permission, or its role's if it was created with `--role`.
+Returns current user info. Requires authentication. `permissions` lists what the caller may do (see [Roles and permissions](roles-and-access-control.md#roles-and-permissions)); an admin API key holds every permission, or its role's if it was created with `--role`. `roles` are the roles in effect. `role` is one role to show: the user's own role, or while group mappings apply the highest mapped built-in role (or the first mapped custom role by name); for a user API token, the lower of that and the token's cap.
 
 ```json
 {

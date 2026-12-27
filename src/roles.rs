@@ -397,6 +397,19 @@ pub struct UserAccess {
     pub permissions: PermSet,
 }
 
+impl UserAccess {
+    /// The one role to show for the user: their direct role when it is in
+    /// effect, otherwise the highest mapped built-in or the first mapped
+    /// custom role by name (`login_role_for`).
+    pub fn shown_role(&self) -> String {
+        if self.direct_role_in_effect {
+            return self.direct_role.clone();
+        }
+        let mapped: Vec<String> = self.group_roles.iter().map(|(_, r)| r.clone()).collect();
+        login_role_for(&mapped).unwrap_or_else(|| self.direct_role.clone())
+    }
+}
+
 /// Work out a user's roles and permissions from their recorded groups (as of
 /// their last login), the current group mappings and their direct role.
 pub fn user_access(db: &Db, user: &User) -> rusqlite::Result<UserAccess> {
@@ -434,11 +447,11 @@ pub fn user_access(db: &Db, user: &User) -> rusqlite::Result<UserAccess> {
     })
 }
 
-/// The role to record in `users.role` at login when the user's groups match
-/// mappings: the highest matching built-in, or failing that the first
-/// matching custom role by name. Only an older release reads this after a
-/// downgrade, and either choice grants no more there than the union does
-/// here (a custom role is no access at all to an older release).
+/// The single role to show for a user whose groups match mappings: the
+/// highest matching built-in, or failing that the first matching custom
+/// role by name. Display only: permissions are the union of every matching
+/// role, and this is never written to `users.role` (a role recorded there
+/// would outlast the mapping).
 pub fn login_role_for(group_roles: &[String]) -> Option<String> {
     let best_builtin = perms::BUILTIN_ROLES
         .iter()
