@@ -1392,6 +1392,14 @@ async fn run_server(config: Config, database: Db) {
             presets,
         }
     };
+    let i18n_data = api::I18nData::from_config(config.i18n.as_ref(), &static_path);
+    if i18n_data.locales.len() > 1 {
+        tracing::info!(
+            count = i18n_data.locales.len(),
+            default = %i18n_data.default_locale,
+            "Loaded i18n locales"
+        );
+    }
     let trusted_proxies = auth::TrustedProxies(config.trusted_proxies.clone());
 
     // Pre-process HTML pages with branding (site title, logo) for flash-free rendering
@@ -1993,6 +2001,7 @@ async fn run_server(config: Config, database: Db) {
     // Build full router (all Router<()> at this point)
     let mut app: Router<()> = Router::new()
         .route("/api/auth/status", get(api::auth_status))
+        .route("/api/locales/{code}", get(api::get_locale))
         .merge(api_routes)
         .merge(ws_route)
         .merge(connect_route)
@@ -2047,6 +2056,7 @@ async fn run_server(config: Config, database: Db) {
         .layer(Extension(rdp_printing_allowed))
         .layer(Extension(site_title))
         .layer(Extension(theme_data))
+        .layer(Extension(i18n_data))
         .layer(Extension(trusted_proxies))
         .layer(Extension(branded_pages))
         // Static assets carry Last-Modified and an ETag from ServeDir but no
@@ -3136,5 +3146,169 @@ mod tests {
                 .unwrap();
             assert_eq!(resp.status(), axum::http::StatusCode::OK);
         }
+    }
+
+    #[tokio::test]
+    async fn i18n_routes_serve_status_catalogs_and_reject_invalid_codes() {
+        use axum::http::{header, StatusCode};
+        use axum::routing::get;
+        use tower::ServiceExt;
+
+        let tmp = std::env::temp_dir().join(format!("rustguac-i18n-http-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(tmp.join("locales/ru")).unwrap();
+        std::fs::write(
+            tmp.join("locales/ru/locale.json"),
+            r#"{"_meta":{"code":"ru","name":"Русский","english_name":"Russian","dir":"ltr"},"strings":{"nav.docs":"Документация"}}"#,
+        )
+        .unwrap();
+
+        let i18n_cfg = crate::config::I18nConfig {
+            default_locale: Some("ru".to_string()),
+            locales_dir: None,
+            detect_browser: true,
+        };
+        let i18n_data = api::I18nData::from_config(Some(&i18n_cfg), &tmp);
+        let ru_hash = i18n_data
+            .locales
+            .iter()
+            .find(|l| l.code == "ru")
+            .unwrap()
+            .hash
+            .clone();
+        assert_eq!(ru_hash.len(), 8);
+
+        let (admin_preset, admin_colors) = crate::config::ThemeConfig::default().resolve();
+        let theme_data = api::ThemeData {
+            admin_preset,
+            admin_colors,
+            logo_url: None,
+            presets: std::collections::HashMap::new(),
+        };
+
+        let app = axum::Router::new()
+            .route("/api/auth/status", get(api::auth_status))
+            .route("/api/locales/{code}", get(api::get_locale))
+            .layer(Extension(api::OidcEnabled(false)))
+            .layer(Extension(api::OidcAutoLogin(false)))
+            .layer(Extension(api::OidcHandle(None)))
+            .layer(Extension(api::SiteTitle("rustguac".to_string())))
+            .layer(Extension(theme_data))
+            .layer(Extension(i18n_data))
+            .layer(Extension(api::DriveConfigured {
+                configured: false,
+                enabled: false,
+            }))
+            .layer(Extension(api::RdpPrintingAllowed(false)));
+
+        // /api/auth/status exposes i18n metadata without authentication.
+        let status_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/auth/status")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(status_resp.status(), StatusCode::OK);
+        let status_bytes = axum::body::to_bytes(status_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let status_json: serde_json::Value = serde_json::from_slice(&status_bytes).unwrap();
+        assert_eq!(status_json["i18n"]["default_locale"], "ru");
+        assert_eq!(status_json["i18n"]["detect_browser"], true);
+        assert_eq!(status_json["i18n"]["locales"][0]["code"], "en");
+        assert_eq!(status_json["i18n"]["locales"][1]["code"], "ru");
+        assert_eq!(status_json["i18n"]["locales"][1]["name"], "Русский");
+        assert_eq!(status_json["i18n"]["locales"][1]["hash"], ru_hash);
+
+        // Versioned matching ?v= returns immutable cache headers.
+        let versioned = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(format!("/api/locales/ru?v={ru_hash}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(versioned.status(), StatusCode::OK);
+        assert_eq!(
+            versioned.headers()[header::CONTENT_TYPE],
+            "application/json"
+        );
+        assert_eq!(
+            versioned.headers()[header::X_CONTENT_TYPE_OPTIONS],
+            "nosniff"
+        );
+        assert_eq!(
+            versioned.headers()[header::CACHE_CONTROL],
+            "public, max-age=31536000, immutable"
+        );
+        let ru_bytes = axum::body::to_bytes(versioned.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let ru_json: serde_json::Value = serde_json::from_slice(&ru_bytes).unwrap();
+        assert_eq!(ru_json["strings"]["nav.docs"], "Документация");
+
+        // Unversioned and mismatched ?v= revalidate with no-cache.
+        for uri in ["/api/locales/ru", "/api/locales/ru?v=deadbeef"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(uri)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-cache", "{uri}");
+            assert_eq!(resp.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        }
+
+        // Built-in en returns empty catalog with no-cache.
+        let en_resp = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/locales/en")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(en_resp.status(), StatusCode::OK);
+        assert_eq!(en_resp.headers()[header::CACHE_CONTROL], "no-cache");
+        let en_bytes = axum::body::to_bytes(en_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let en_json: serde_json::Value = serde_json::from_slice(&en_bytes).unwrap();
+        assert_eq!(en_json["strings"], serde_json::json!({}));
+
+        // Unknown, invalid, and traversal codes return 404.
+        for uri in [
+            "/api/locales/xx",
+            "/api/locales/en.US",
+            "/api/locales/EN",
+            "/api/locales/..%2Fru",
+        ] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(uri)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{uri}");
+        }
+
+        std::fs::remove_dir_all(&tmp).ok();
     }
 }
