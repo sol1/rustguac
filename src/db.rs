@@ -1102,14 +1102,15 @@ pub fn delete_user_sessions(db: &Db, user_id: i64) -> rusqlite::Result<usize> {
     )
 }
 
-/// The user an email names: an exact match, or else the one user whose
-/// email matches ignoring case. `None` when there is none, or several.
-pub fn find_user(db: &Db, email: &str) -> rusqlite::Result<Option<User>> {
+/// Every user whose email matches ignoring case.
+pub fn users_matching_email(db: &Db, email: &str) -> rusqlite::Result<Vec<User>> {
     let conn = db.lock().unwrap();
-    match find_user_for_email(&conn, email)? {
-        EmailMatch::One(id, _) => user_by_id(&conn, id).map(Some),
-        _ => Ok(None),
-    }
+    let ids: Vec<i64> = {
+        let mut stmt = conn.prepare("SELECT id FROM users WHERE lower(email) = lower(?1)")?;
+        let rows = stmt.query_map(params![email], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    ids.into_iter().map(|id| user_by_id(&conn, id)).collect()
 }
 
 /// Look up a user by email.

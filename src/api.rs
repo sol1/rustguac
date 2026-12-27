@@ -197,38 +197,55 @@ fn validate_session_owner(owner: &str) -> Result<String, &'static str> {
     Ok(owner.to_string())
 }
 
-/// The user a session is created for (`owner`), by their stored email. The
-/// session is theirs: it opens their VDI desktop and home directory, and
-/// only they may make its first connection. So they must be an existing,
-/// enabled user holding no permission the caller lacks (an admin API key
-/// without a role holds every one).
+/// The user a session is created for (`owner`). The session is theirs: it
+/// opens their VDI desktop and home directory, and only they may make its
+/// first connection (matched ignoring case). So every user the name matches
+/// must be enabled and hold no permission the caller lacks (an admin API
+/// key without a role holds every one). A name no user has yet is allowed,
+/// for backends that open sessions for people who have not signed in: they
+/// hold nothing. A single match is named as stored.
 #[allow(clippy::result_large_err)]
 async fn session_owner_user(
     database: &Db,
     caller: &AuthIdentity,
     owner: &str,
 ) -> Result<String, Response> {
-    let (db, owner) = (database.clone(), owner.to_string());
+    let (db, name) = (database.clone(), owner.to_string());
     let found = tokio::task::spawn_blocking(
-        move || -> rusqlite::Result<Option<(String, bool, crate::perms::PermSet)>> {
-            let Some(user) = db::find_user(&db, &owner)? else {
-                return Ok(None);
-            };
-            let perms = crate::roles::user_access(&db, &user)?.permissions;
-            Ok(Some((user.email, user.disabled, perms)))
+        move || -> rusqlite::Result<Vec<(String, bool, crate::perms::PermSet)>> {
+            db::users_matching_email(&db, &name)?
+                .into_iter()
+                .map(|u| {
+                    let perms = crate::roles::user_access(&db, &u)?.permissions;
+                    Ok((u.email, u.disabled, perms))
+                })
+                .collect()
         },
     )
     .await;
-    let refuse =
-        |code: StatusCode, msg: &str| (code, Json(json!({ "error": msg }))).into_response();
+    let held = caller.permissions();
     match found {
-        Ok(Ok(None)) => Err(refuse(StatusCode::BAD_REQUEST, "owner is not a known user")),
-        Ok(Ok(Some((_, true, _)))) => Err(refuse(StatusCode::BAD_REQUEST, "owner is disabled")),
-        Ok(Ok(Some((_, false, perms)))) if !perms.is_subset(caller.permissions()) => {
-            Err(holds_more_than_you())
+        Ok(Ok(users)) => {
+            if users.iter().any(|(_, disabled, _)| *disabled) {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    Json(json!({"error": "owner is disabled"})),
+                )
+                    .into_response());
+            }
+            if users.iter().any(|(_, _, perms)| !perms.is_subset(held)) {
+                return Err(holds_more_than_you());
+            }
+            Ok(match users.as_slice() {
+                [(email, _, _)] => email.clone(),
+                _ => owner.to_string(),
+            })
         }
-        Ok(Ok(Some((email, false, _)))) => Ok(email),
-        _ => Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, "database error")),
+        _ => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "database error"})),
+        )
+            .into_response()),
     }
 }
 
@@ -12367,8 +12384,8 @@ mod tests {
     }
 
     /// A session made for someone else is theirs (their VDI desktop and
-    /// home, their first connection), so they must exist and hold nothing
-    /// the caller lacks.
+    /// home, their first connection), so a known owner must be enabled and
+    /// hold nothing the caller lacks.
     #[tokio::test]
     async fn session_owner_must_be_a_user_the_caller_covers() {
         let db = db::init_db(std::path::Path::new(":memory:")).unwrap();
@@ -12402,13 +12419,16 @@ mod tests {
                 .unwrap(),
             "boss@example.com"
         );
+        // Someone who has not signed in yet holds nothing.
         assert_eq!(
-            status(session_owner_user(&db, &key, "nobody@example.com").await),
-            StatusCode::BAD_REQUEST
+            session_owner_user(&db, &helpdesk, "New@Example.com")
+                .await
+                .unwrap(),
+            "New@Example.com"
         );
         assert_eq!(
             status(session_owner_user(&db, &key, "gone@example.com").await),
-            StatusCode::BAD_REQUEST
+            StatusCode::FORBIDDEN
         );
         // A user manager can't act as an admin, but can as someone below.
         assert_eq!(
@@ -12418,6 +12438,18 @@ mod tests {
         assert!(session_owner_user(&db, &helpdesk, "helpdesk@example.com")
             .await
             .is_ok());
+        // Every user the name matches ignoring case counts.
+        db.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO users (email, role) VALUES ('BOSS@example.com', 'viewer')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            status(session_owner_user(&db, &helpdesk, "Boss@Example.com").await),
+            StatusCode::FORBIDDEN
+        );
     }
 
     /// #232: moving and copying entries carries working credentials, so it
