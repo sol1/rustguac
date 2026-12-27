@@ -100,11 +100,13 @@ nav {
     padding-bottom: var(--s-3);
     border-bottom: 1px solid var(--border);
     display: flex;
+    flex-wrap: wrap;   /* a longer language or a narrow window wraps, never scrolls sideways */
     align-items: center;
-    gap: var(--s-5);
+    gap: var(--s-2) var(--s-5);
     font-size: var(--fz-md);
 }
 nav a {
+    white-space: nowrap;
     text-decoration: none;
     color: var(--text-muted);
     padding: var(--s-1) 0;
@@ -354,6 +356,9 @@ th {
     background: var(--surface);
     line-height: 1.6;
 }
+/* A table too wide for the window (a narrow screen, a longer language)
+   scrolls inside this box rather than the page scrolling sideways. */
+.table-scroll { overflow-x: auto; max-width: 100%; }
 tbody tr:nth-child(even) { background: rgba(255,255,255,0.02); }
 tbody tr:hover { background: var(--surface); }
 tbody tr:last-child td { border-bottom: none; }

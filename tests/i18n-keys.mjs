@@ -24,6 +24,7 @@ import { dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 
 const VALID_PLURAL_KEYS = new Set(['zero', 'one', 'two', 'few', 'many', 'other']);
 const KEY_RE = /^[a-z0-9_]+(\.[a-z0-9_]+)+$/;
@@ -455,6 +456,60 @@ async function loadLocaleFiles(localesDir) {
     return result;
 }
 
+// What a translation was made from: a short hash of the English, kept per
+// key in the pack's "_source" (the server never sends it to browsers). When
+// the English changes, the hash no longer matches and the key is reported
+// as out of date.
+export function sourceHash(english) {
+    const canon = typeof english === 'string'
+        ? english
+        : JSON.stringify(Object.keys(english).sort().map((k) => [k, english[k]]));
+    return createHash('sha256').update(canon, 'utf8').digest('hex').slice(0, 8);
+}
+
+// Per pack: keys it lacks (shown in English), keys whose English changed
+// since they were translated, and translations of keys no page uses. A
+// report, never an error: a UI change must not wait for its translations.
+function packCoverage(locale, expected) {
+    const strings = locale.data.strings || {};
+    const source = (locale.data && typeof locale.data._source === 'object' && locale.data._source) || {};
+    const missing = [];
+    const stale = [];
+    const orphaned = [];
+    for (const key of Object.keys(expected)) {
+        if (!Object.prototype.hasOwnProperty.call(strings, key)) missing.push(key);
+        else if (source[key] !== sourceHash(expected[key])) stale.push(key);
+    }
+    for (const key of Object.keys(strings)) {
+        if (!Object.prototype.hasOwnProperty.call(expected, key)) orphaned.push(key);
+    }
+    const total = Object.keys(expected).length;
+    return { code: locale.code, label: locale.label, total, translated: total - missing.length, missing, stale, orphaned };
+}
+
+// Record that the pack's translations of `keys` (default: every key it
+// has) were made from the current English.
+async function stampPack(staticDir, code, keys) {
+    const expected = JSON.parse(await readFile(join(staticDir, 'locales', 'en.json'), 'utf8')).strings;
+    const locale = (await loadLocaleFiles(join(staticDir, 'locales'))).find((l) => l.code === code && l.label !== 'en.json');
+    if (!locale) throw new Error(`no locale pack "${code}" in static/locales`);
+    const strings = locale.data.strings || {};
+    const source = Object.assign({}, locale.data._source || {});
+    const wanted = keys.length > 0 ? keys : Object.keys(strings);
+    let n = 0;
+    for (const key of wanted) {
+        if (!Object.prototype.hasOwnProperty.call(expected, key)) throw new Error(`"${key}" is not an English key`);
+        if (!Object.prototype.hasOwnProperty.call(strings, key)) throw new Error(`${locale.label} has no "${key}"`);
+        source[key] = sourceHash(expected[key]);
+        n++;
+    }
+    const sorted = {};
+    for (const k of Object.keys(source).sort()) if (Object.prototype.hasOwnProperty.call(strings, k)) sorted[k] = source[k];
+    const out = { _meta: locale.data._meta, strings: sortedStrings(strings), _source: sorted };
+    await writeFile(locale.path, JSON.stringify(out, null, 2) + '\n');
+    return { label: locale.label, stamped: n };
+}
+
 async function checkStaticTree(staticDir, { write = false } = {}) {
     const { refs, problems, pages } = await collectRefs(staticDir);
     const errors = [...problems];
@@ -507,7 +562,8 @@ async function checkStaticTree(staticDir, { write = false } = {}) {
             }
         }
     }
-    return { refs: refs.length, keys: Object.keys(expected).length, pages: pages.length, locales: locales.length, errors };
+    const coverage = locales.filter((l) => l.data && typeof l.data.strings === 'object').map((l) => packCoverage(l, expected));
+    return { refs: refs.length, keys: Object.keys(expected).length, pages: pages.length, locales: locales.length, errors, coverage };
 }
 
 // ---------------------------------------------------------------- self-tests
@@ -588,6 +644,26 @@ async function runSelfTests() {
         ]) {
             assert.ok(errs.includes(want), `expected error containing: ${want}\n--- got:\n${errs}`);
         }
+
+        // Coverage: missing, out of date (no or wrong source hash), orphaned;
+        // --stamp records the English a translation was made from.
+        const cov = join(base, 'cov');
+        await mkdir(join(cov, 'locales'), { recursive: true });
+        await writeFile(join(cov, 'index.html'), head +
+            '<b data-i18n="a.one">One</b><b data-i18n="a.two">Two</b><b data-i18n="a.three">Three</b>');
+        await checkStaticTree(cov, { write: true });
+        await writeFile(join(cov, 'locales', 'de.json'), JSON.stringify({
+            _meta: { code: 'de' },
+            strings: { 'a.one': 'Eins', 'a.two': 'Zwei', 'a.gone': 'Weg' },
+            _source: { 'a.one': sourceHash('One'), 'a.two': sourceHash('Old two') },
+        }));
+        let c = (await checkStaticTree(cov)).coverage[0];
+        assert.deepEqual([c.translated, c.missing, c.stale, c.orphaned], [2, ['a.three'], ['a.two'], ['a.gone']]);
+        assert.equal((await stampPack(cov, 'de', ['a.two'])).stamped, 1);
+        c = (await checkStaticTree(cov)).coverage[0];
+        assert.deepEqual(c.stale, []);
+        assert.notEqual(sourceHash({ one: 'x', other: 'y' }), sourceHash({ one: 'x', other: 'z' }));
+        assert.equal(sourceHash({ other: 'y', one: 'x' }), sourceHash({ one: 'x', other: 'y' }));
     } finally {
         await rm(base, { recursive: true, force: true });
     }
@@ -614,6 +690,18 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         console.log(`i18n-keys.mjs: ${files.join(', ')} OK (${Object.keys(keys).length} keys from ${ownRefs.length} references)`);
         process.exit(0);
     }
+    const stampAt = process.argv.indexOf('--stamp');
+    if (stampAt >= 0) {
+        const [code, ...keys] = process.argv.slice(stampAt + 1);
+        if (!code) {
+            console.error('usage: node tests/i18n-keys.mjs --stamp <lang> [key ...]');
+            process.exit(2);
+        }
+        const r = await stampPack(join(root, 'static'), code, keys);
+        console.log(`i18n-keys.mjs: ${r.label}: marked ${r.stamped} translation(s) as made from the current English`);
+        process.exit(0);
+    }
+    const report = process.argv.includes('--report');
     const res = await checkStaticTree(join(root, 'static'), { write });
     if (res.errors.length > 0) {
         for (const err of res.errors) console.error(`ERROR: ${err}`);
@@ -621,4 +709,12 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
         process.exit(1);
     }
     console.log(`i18n-keys.mjs: ${write ? 'wrote static/locales/en.json' : 'passed'} (${res.keys} keys from ${res.refs} references in ${res.pages} pages, ${res.locales} other locale pack(s))`);
+    for (const c of res.coverage || []) {
+        console.log(`  ${c.label}: ${c.translated}/${c.total} translated, ${c.missing.length} missing, ${c.stale.length} out of date, ${c.orphaned.length} orphaned`);
+        if (report) {
+            for (const [what, keys] of [['missing', c.missing], ['out of date', c.stale], ['orphaned', c.orphaned]]) {
+                for (const k of keys) console.log(`    ${what}: ${k}`);
+            }
+        }
+    }
 }

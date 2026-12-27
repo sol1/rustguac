@@ -39,6 +39,7 @@ One spec per change, named after the branch that introduced it:
 | `zero-click-fullscreen` | #257: same-tab iframe sized from the measured viewport |
 | `connections-adhoc` | #295: Connect to a host opens the entry editor in ad-hoc mode (no name, Connect for Save, entry-only options hidden for non-admins), offers the caller's credential variable names, posts to `/api/addressbook/adhoc/connect` and never `/api/sessions`; ephemeral keypair; missing variable named; admin Save as entry keeps `$var` references; works without Vault and from `#adhoc`; no button for operators |
 | `i18n` | #404: English only asks for no locale pack; a pack translates markup, placeholders and script text, moves `data-i18n-slot` children (code, links) to where the translation puts them, and Settings switches back to English |
+| `shipped-locales` | every language in `static/locales` loads on every page with no script error, no unfilled `{placeholder}` and no sideways scroll at 1366px |
 | `recordings-mp4` | #241: the mp4 button converts, shows progress and downloads; refused while live; hidden without server support |
 | `multi-protocol-entries` | #296: one row per host with a badge for every protocol (wrapping, none hidden), Connect for the primary and a menu for the rest; Host box and protocol tabs; an old single-protocol entry saves as one protocol |
 
