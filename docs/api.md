@@ -547,6 +547,17 @@ Create a mapping.
 
 `role` can be a built-in or custom role. Returns `201` with the mapping, `400 unknown role` if no role has that name, `403` if the role grants permissions you don't hold, and `409 Conflict` if a mapping for the group already exists. `PUT` checks the role the same way.
 
+A mapping replaces the own role of every user in the group, so creating, changing or deleting one is also `403` when it would change the permissions of a user who holds, or would then hold, a permission you don't (judged on each user's groups as of their last login). The answer names them:
+
+```json
+{
+  "error": "this would change the permissions of users who hold, or would hold, permissions you don't",
+  "users": ["admin@example.com"]
+}
+```
+
+`PUT` and `DELETE` are also `403` (`that role grants permissions you don't hold`) when the mapping's current role grants a permission you don't hold. None of this limits someone holding every permission.
+
 ### `PUT /api/admin/group-mappings/:id`
 
 Update a mapping.
@@ -1094,6 +1105,8 @@ All need an admin API key or a user holding the permission named. Changes are re
 | `POST /api/admin/roles` | `admin.roles` | Create a custom role: `{"name", "display_name", "description", "permissions": [...]}` |
 | `PUT /api/admin/roles/{name}` | `admin.roles` | Change a custom role's display name, description and permissions |
 | `DELETE /api/admin/roles/{name}?reassign_to=ROLE` | `admin.roles` | Delete a custom role. If it's in use, `reassign_to` is required; without it the answer is `409` with `usage` listing the users, mappings and token caps |
+
+Changing or deleting a custom role is `403` (`that role grants permissions you don't hold`) when the role as it stands grants a permission you don't hold, and `403` with `users` listing them when it would change the permissions of a user who holds, or would then hold, a permission you don't. A user counts when they hold the role directly or through a group mapping, or own an API token capped at it. Someone holding every permission is not limited by this.
 | `GET /api/users/{email}/access` | `admin.users` | A user's own role, the group mappings that apply, the roles in effect, and each permission with the roles granting it |
 | `GET /api/admin/admin-audit?limit=N` | `admin.audit` | Role, user and mapping changes, newest first |
 | `GET /api/me/token-roles` | logged in | Roles the caller can cap their own tokens at |
