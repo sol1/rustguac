@@ -148,13 +148,40 @@ impl DockerDriver {
         })
     }
 
-    /// Container name for a VDI session.
+    /// Container name for a VDI session: the readable `legacy_container_name`
+    /// and `_` (which the sanitized parts never contain) with 16 hex digits
+    /// of the SHA-256 of the exact account name and entry name. The readable
+    /// part alone is not unique (`a_b` and `a-b`, or user `a` on entry `b`
+    /// and user `a_b`, all give `rustguac-vdi-a-b`), and someone holding
+    /// another's name could keep them out of their desktop.
     fn container_name(spec: &ContainerSpec) -> String {
+        use sha2::{Digest, Sha256};
+        let entry = Self::entry_name(spec.entry_key.as_deref());
+        let key = match &entry {
+            Some(e) => format!("{}\0entry:{}", spec.username, e),
+            None => spec.username.clone(),
+        };
+        let digest = hex::encode(Sha256::digest(key.as_bytes()));
+        format!("{}_{}", Self::legacy_container_name(spec), &digest[..16])
+    }
+
+    /// The name versions before `container_name` gave a container:
+    /// `rustguac-vdi-<account>[-<entry>]`, sanitized.
+    fn legacy_container_name(spec: &ContainerSpec) -> String {
         let username = Self::sanitize_name_suffix(&spec.username);
         match Self::entry_name(spec.entry_key.as_deref()) {
             Some(entry_name) => format!("rustguac-vdi-{}-{}", username, entry_name),
             None => format!("rustguac-vdi-{}", username),
         }
+    }
+
+    /// Whether a container under the old name was made for this account
+    /// name, and so mounts its home directory. One made for another account
+    /// whose name sanitizes the same is left alone.
+    fn made_for_account(labels: Option<&HashMap<String, String>>, username: &str) -> bool {
+        labels
+            .and_then(|l| l.get("rustguac.username"))
+            .is_some_and(|u| u == username)
     }
 
     /// Candidate host ports to ask Docker to bind. Without a configured range,
@@ -368,6 +395,19 @@ impl VdiDriver for DockerDriver {
     > {
         Box::pin(self.do_list_managed_containers_detail())
     }
+
+    fn find_managed_container<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<super::ManagedContainer>, VdiError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(self.do_find_managed_container(name))
+    }
 }
 
 impl DockerDriver {
@@ -419,15 +459,53 @@ impl DockerDriver {
 
     async fn do_start_or_reuse(&self, spec: &ContainerSpec) -> Result<ContainerInfo, VdiError> {
         let name = Self::container_name(spec);
+        let not_found = |r: &Result<_, bollard::errors::Error>| {
+            matches!(
+                r,
+                Err(bollard::errors::Error::DockerResponseServerError {
+                    status_code: 404,
+                    ..
+                })
+            )
+        };
+        // A container an older version made for this account has the old
+        // name. It mounts the same home directory, so it is used (if it is
+        // this owner's, see `may_reuse`) rather than starting a second one
+        // beside it, until it is replaced or reaped.
+        if not_found(&self.client.inspect_container(&name, None).await) {
+            let legacy = Self::legacy_container_name(spec);
+            let found = self.client.inspect_container(&legacy, None).await;
+            match &found {
+                Ok(inspect) => {
+                    let labels = inspect.config.as_ref().and_then(|c| c.labels.as_ref());
+                    if Self::made_for_account(labels, &spec.username) {
+                        return self.start_or_reuse_named(spec, legacy).await;
+                    }
+                }
+                Err(e) if !not_found(&found) => {
+                    return Err(VdiError::Docker(format!(
+                        "failed to inspect container: {}",
+                        e
+                    )));
+                }
+                Err(_) => {}
+            }
+        }
+        self.start_or_reuse_named(spec, name).await
+    }
 
+    async fn start_or_reuse_named(
+        &self,
+        spec: &ContainerSpec,
+        name: String,
+    ) -> Result<ContainerInfo, VdiError> {
         // Check if container already exists
         match self.client.inspect_container(&name, None).await {
             Ok(inspect) => {
-                // Only the owner may use, replace or start the container:
-                // names come from account names, and a name can be reached
-                // from more than one account (`a_b` and `a-b` both name
-                // `rustguac-vdi-a-b`, and so do user `a` on entry `b` and
-                // user `a_b`). Nothing else is done to someone else's.
+                // Only the owner may use, replace or start the container.
+                // Names are unique to an account and entry, but an old-style
+                // name is not, and an entry's fixed account is shared by
+                // design. Nothing is done to someone else's.
                 let labels = inspect.config.as_ref().and_then(|c| c.labels.as_ref());
                 if let Err(why) =
                     super::may_reuse(labels, &spec.owner, &spec.username, spec.adopt_unlabeled)
@@ -584,6 +662,11 @@ impl DockerDriver {
             Err(bollard::errors::Error::DockerResponseServerError {
                 status_code: 404, ..
             }) => {
+                // An old-style container gone since it was looked up is not
+                // made again under its old name.
+                if name != Self::container_name(spec) {
+                    return Box::pin(self.do_start_or_reuse(spec)).await;
+                }
                 // Container doesn't exist — create it
                 tracing::info!(
                     container = %name,
@@ -926,25 +1009,66 @@ impl DockerDriver {
                     .first()
                     .map(|n| n.trim_start_matches('/').to_string())
                     .unwrap_or_default();
-                super::ManagedContainer {
-                    container_id: c.id.unwrap_or_default(),
-                    container_name,
-                    username: labels.get("rustguac.username").cloned().unwrap_or_default(),
-                    image: labels
-                        .get("rustguac.image")
-                        .cloned()
-                        .or_else(|| c.image.clone())
-                        .unwrap_or_default(),
-                    entry_key: labels.get("rustguac.entry").cloned(),
-                    thumbnail_url: None,       // populated by API layer
-                    has_active_session: false, // populated by API layer
-                    idle_timeout_mins: labels
-                        .get("rustguac.idle_timeout_mins")
-                        .and_then(|v| v.parse().ok()),
-                    owner: labels.get(super::OWNER_LABEL).cloned(),
-                }
+                Self::managed_container(c.id.unwrap_or_default(), container_name, &labels, c.image)
             })
             .collect())
+    }
+
+    /// A managed container's details from its labels.
+    fn managed_container(
+        container_id: String,
+        container_name: String,
+        labels: &HashMap<String, String>,
+        image: Option<String>,
+    ) -> super::ManagedContainer {
+        super::ManagedContainer {
+            container_id,
+            container_name,
+            username: labels.get("rustguac.username").cloned().unwrap_or_default(),
+            image: labels
+                .get("rustguac.image")
+                .cloned()
+                .or(image)
+                .unwrap_or_default(),
+            entry_key: labels.get("rustguac.entry").cloned(),
+            thumbnail_url: None,       // populated by API layer
+            has_active_session: false, // populated by API layer
+            idle_timeout_mins: labels
+                .get("rustguac.idle_timeout_mins")
+                .and_then(|v| v.parse().ok()),
+            owner: labels.get(super::OWNER_LABEL).cloned(),
+        }
+    }
+
+    /// The managed container of this name, asked of Docker directly.
+    async fn do_find_managed_container(
+        &self,
+        name: &str,
+    ) -> Result<Option<super::ManagedContainer>, VdiError> {
+        let inspect = match self.client.inspect_container(name, None).await {
+            Ok(i) => i,
+            Err(bollard::errors::Error::DockerResponseServerError {
+                status_code: 404, ..
+            }) => return Ok(None),
+            Err(e) => {
+                return Err(VdiError::Docker(format!(
+                    "failed to inspect container: {}",
+                    e
+                )))
+            }
+        };
+        let Some(labels) = inspect.config.as_ref().and_then(|c| c.labels.as_ref()) else {
+            return Ok(None);
+        };
+        if labels.get("rustguac.managed").map(String::as_str) != Some("true") {
+            return Ok(None);
+        }
+        Ok(Some(Self::managed_container(
+            inspect.id.clone().unwrap_or_default(),
+            Self::extract_container_name(&inspect, name),
+            labels,
+            inspect.config.as_ref().and_then(|c| c.image.clone()),
+        )))
     }
 }
 
@@ -1098,19 +1222,28 @@ mod tests {
         assert!(DockerDriver::container_name(&spec("alice", None)).starts_with("rustguac-vdi-"));
         assert!(DockerDriver::container_name(&spec("@@@", None)).starts_with("rustguac-vdi-"));
         assert_eq!(
-            DockerDriver::container_name(&spec("alice", None)),
+            DockerDriver::legacy_container_name(&spec("alice", None)),
             "rustguac-vdi-alice"
         );
+        let name = DockerDriver::container_name(&spec("alice", None));
+        let (readable, hash) = name.split_once('_').unwrap();
+        assert_eq!(readable, "rustguac-vdi-alice");
+        assert!(hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit()));
     }
 
     #[test]
     fn container_name_appends_sanitized_entry_name() {
+        let readable = |s: &ContainerSpec| {
+            let n = DockerDriver::container_name(s);
+            assert!(n.starts_with(&format!("{}_", DockerDriver::legacy_container_name(s))));
+            DockerDriver::legacy_container_name(s)
+        };
         assert_eq!(
-            DockerDriver::container_name(&spec("user", Some("shared/desktops/Dev Desktop"))),
+            readable(&spec("user", Some("shared/desktops/Dev Desktop"))),
             "rustguac-vdi-user-dev-desktop"
         );
         assert_eq!(
-            DockerDriver::container_name(&spec("user", Some("shared/desktops/accounting_vdi"))),
+            readable(&spec("user", Some("shared/desktops/accounting_vdi"))),
             "rustguac-vdi-user-accounting-vdi"
         );
     }
@@ -1118,9 +1251,55 @@ mod tests {
     #[test]
     fn container_name_uses_final_entry_key_segment() {
         assert_eq!(
-            DockerDriver::container_name(&spec("user", Some("team-a/folder/vdi.one"))),
+            DockerDriver::legacy_container_name(&spec("user", Some("team-a/folder/vdi.one"))),
             "rustguac-vdi-user-vdi-one"
         );
+        // Entries with the same final name still share the user's container.
+        assert_eq!(
+            DockerDriver::container_name(&spec("user", Some("a/desk"))),
+            DockerDriver::container_name(&spec("user", Some("b/desk")))
+        );
+    }
+
+    // The old names collide across accounts; the new ones must not, or one
+    // user could hold the name of another's desktop and keep them out.
+    #[test]
+    fn container_names_are_unique_to_account_and_entry() {
+        let pairs = [
+            ("a_b", None),
+            ("a", Some("x/b")),
+            ("a-b", None),
+            ("a.b", None),
+            ("A_b", None),
+            ("_a_b_", None),
+            ("a", Some("x/b-c")),
+            ("a_b", Some("x/c")),
+            ("a-b", Some("x/c")),
+        ];
+        let names: Vec<String> = pairs
+            .iter()
+            .map(|(u, e)| DockerDriver::container_name(&spec(u, *e)))
+            .collect();
+        assert_eq!(
+            DockerDriver::legacy_container_name(&spec("a_b", None)),
+            DockerDriver::legacy_container_name(&spec("a", Some("x/b")))
+        );
+        for (i, a) in names.iter().enumerate() {
+            for b in &names[i + 1..] {
+                assert_ne!(a, b);
+            }
+        }
+    }
+
+    // An old-style container is used only for the account it was made for,
+    // which is the one whose home directory it mounts.
+    #[test]
+    fn an_old_style_container_counts_only_for_its_account() {
+        let old = labels(&[("rustguac.username", "a_b")]);
+        assert!(DockerDriver::made_for_account(Some(&old), "a_b"));
+        assert!(!DockerDriver::made_for_account(Some(&old), "a"));
+        assert!(!DockerDriver::made_for_account(Some(&old), "a-b"));
+        assert!(!DockerDriver::made_for_account(None, "a_b"));
     }
 
     #[test]
