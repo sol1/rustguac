@@ -276,7 +276,7 @@ Configures disk-loaded UI translations. All fields are optional; when omitted an
 |-----|------|---------|-------------|
 | `default_locale` | string | `"en"` | Default locale code when no user or browser choice matches. |
 | `locales_dir` | string | (unset) | External directory of `<lang>.json` or `<lang>/locale.json` packs. Overrides `<static_path>/locales/`. |
-| `detect_browser` | bool | `true` | Match `navigator.languages` before falling back to `default_locale`. |
+| `detect_browser` | bool | `true` | Match `navigator.languages` before falling back to `default_locale`. rustguac ships German, Spanish and Polish, so with `true` a browser preferring one of them shows it; set `false` to keep `default_locale` unless a user picks another language in Settings. |
 
 See [i18n.md](i18n.md) for the pack format, precedence rules, and Docker mount example.
 
