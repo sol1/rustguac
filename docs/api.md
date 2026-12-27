@@ -1105,7 +1105,7 @@ All need an admin API key or a user holding the permission named. Changes are re
 | `GET /api/admin/admin-audit?limit=N` | `admin.audit` | Role, user and mapping changes, newest first |
 | `GET /api/me/token-roles` | logged in | Roles the caller can cap their own tokens at |
 
-Changing or deleting a custom role is `403` (`that role grants permissions you don't hold`) when the role as it stands grants a permission you don't hold, and `403` with `count` (and `users` listing them, for a caller holding `admin.users`) when it would change the permissions of a user who holds, or would then hold, a permission you don't. A user counts when they hold the role directly or through a group mapping, or own an API token capped at it. Someone holding every permission is not limited by this.
+Changing or deleting a custom role is `403` (`that role grants permissions you don't hold`) when the role as it stands grants a permission you don't hold, and `403` with `count` (and `users` listing them, for a caller holding `admin.users`) when it would change the permissions of a user who holds, or would then hold, a permission you don't. A user counts when they hold the role directly or through a group mapping, or own an API token capped at it. Someone holding every permission is not limited by this. Deleting with `reassign_to` a role that a group mapping uses also rewrites that mapping, so it needs every permission, like any other mapping change.
 
 ### `GET /auth/login`
 

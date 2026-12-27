@@ -9909,6 +9909,30 @@ pub async fn delete_role(
         }
     }
     let reassign = q.reassign_to.filter(|r| !r.trim().is_empty());
+    if reassign.is_some() {
+        // Reassigning rewrites the group mappings that use the role, and
+        // only a full admin changes mappings.
+        let (db, n) = (database.clone(), name.clone());
+        let mapped = tokio::task::spawn_blocking(move || {
+            db::list_group_mappings(&db).map(|ms| ms.iter().any(|m| m.role == n))
+        })
+        .await;
+        match mapped {
+            Ok(Ok(false)) => {}
+            Ok(Ok(true)) => {
+                if let Some(refused) = mappings_refused(&identity) {
+                    return refused;
+                }
+            }
+            _ => {
+                return (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({"error": "database error"})),
+                )
+                    .into_response()
+            }
+        }
+    }
     if let Some(ref to) = reassign {
         // Its holders end up with the replacement's permissions.
         let to_perms = {
@@ -10378,6 +10402,51 @@ mod tests {
     fn login_with(db: &Db, email: &str, groups: &[&str]) {
         let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
         db::upsert_user(db, email, "", None, "viewer", &groups, true).unwrap();
+    }
+
+    /// Deleting a role with reassign_to rewrites the mappings that use it,
+    /// so a role manager can only do it for a role no mapping uses.
+    #[tokio::test]
+    async fn reassigning_a_mapped_role_needs_a_full_admin() {
+        use crate::perms::PermSet;
+        let (db, manager) = takeover_setup();
+        let state = || State(Arc::new(adhoc_test_manager()));
+        let delete = |name: &str, who: Option<Extension<AuthIdentity>>| {
+            let (db, name) = (db.clone(), name.to_string());
+            async move {
+                delete_role(
+                    state(),
+                    who,
+                    Extension(db),
+                    Path(name),
+                    Query(DeleteRoleQuery {
+                        reassign_to: Some("support".into()),
+                    }),
+                )
+                .await
+                .status()
+            }
+        };
+        for name in ["mapped", "unmapped"] {
+            crate::roles::create_custom_role(&db, name, "", "", PermSet::of(&[Perm::DocsView]))
+                .unwrap();
+        }
+        db::create_group_mapping(&db, "readers", "mapped").unwrap();
+        assert_eq!(
+            delete("mapped", manager.clone()).await,
+            StatusCode::FORBIDDEN
+        );
+        assert!(db::list_group_mappings(&db)
+            .unwrap()
+            .iter()
+            .any(|m| m.oidc_group == "readers" && m.role == "mapped"));
+        assert_eq!(delete("unmapped", manager).await, StatusCode::NO_CONTENT);
+        let key = Some(Extension(AuthIdentity::ApiKey("ops".to_string().into())));
+        assert_eq!(delete("mapped", key).await, StatusCode::NO_CONTENT);
+        assert!(db::list_group_mappings(&db)
+            .unwrap()
+            .iter()
+            .any(|m| m.oidc_group == "readers" && m.role == "support"));
     }
 
     #[tokio::test]
