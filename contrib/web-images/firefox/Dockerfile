@@ -2,6 +2,7 @@
 #   docker build -f firefox/Dockerfile -t sol1/rustguac-web-firefox .
 FROM debian:trixie-slim
 RUN apt-get update \
+    && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y \
     && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         tigervnc-standalone-server firefox-esr socat ca-certificates \
         fonts-dejavu-core fonts-liberation2 fonts-noto-color-emoji fonts-wqy-microhei \

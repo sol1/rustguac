@@ -20,7 +20,8 @@ use std::time::Duration;
 use bollard::models::{ContainerCreateBody, HostConfig};
 use bollard::query_parameters::{
     CreateContainerOptions, CreateImageOptions, InspectImageOptions, ListContainersOptions,
-    LogsOptions, RemoveContainerOptions, StartContainerOptions,
+    ListImagesOptions, LogsOptions, RemoveContainerOptions, RemoveImageOptions,
+    StartContainerOptions,
 };
 use bollard::Docker;
 use futures_util::StreamExt;
@@ -41,6 +42,8 @@ const SECCOMP_PROFILE: &str = include_str!("seccomp.json");
 /// Label on every web session container (VDI uses `rustguac.managed`).
 const LABEL_WEB: &str = "rustguac.web";
 const LABEL_SESSION: &str = "rustguac.web.session";
+/// Label every browser image carries (see contrib/web-images).
+const IMAGE_LABEL_BROWSER: &str = "org.rustguac.web.browser";
 
 /// A running container session.
 pub struct ContainerSession {
@@ -311,17 +314,45 @@ impl ContainerDriver {
             ));
         }
         tracing::info!(image = %image, "Pulling web session image");
-        let opts = CreateImageOptions {
-            from_image: Some(image.to_string()),
-            ..Default::default()
-        };
-        let mut stream = client.create_image(Some(opts), None, None);
-        while let Some(item) = stream.next().await {
-            if let Err(e) = item {
-                return Err(format!("could not pull {}: {}", image, e));
+        pull(client, image).await
+    }
+
+    /// Fetch a newer copy of each browser image already on this host, so an
+    /// image republished with browser fixes reaches new sessions without a
+    /// rustguac upgrade. Sessions already running keep the copy they started
+    /// with. An image not here yet is left for its first session to pull.
+    pub async fn refresh_images(&self) {
+        if !self.cfg.pull_images {
+            return;
+        }
+        let Ok(client) = self.client() else { return };
+        let mut images: Vec<String> = [WebBrowser::Chromium, WebBrowser::Firefox]
+            .into_iter()
+            .map(|b| self.cfg.images.for_browser(b).to_string())
+            .collect();
+        images.dedup();
+        for image in images {
+            let Ok(before) = client
+                .inspect_image(&image, None::<InspectImageOptions>)
+                .await
+            else {
+                continue;
+            };
+            if let Err(e) = pull(client, &image).await {
+                tracing::warn!(image = %image, error = %e,
+                    "Could not check for a newer web session image; trying again later");
+                continue;
+            }
+            let after = client
+                .inspect_image(&image, None::<InspectImageOptions>)
+                .await
+                .ok()
+                .and_then(|i| i.id);
+            if after.is_some() && after != before.id {
+                tracing::info!(image = %image, "Updated web session image; new sessions use it");
             }
         }
-        Ok(())
+        remove_replaced_images(client).await;
     }
 
     /// Pull a browser's image now if it is missing, so the first session
@@ -867,6 +898,48 @@ async fn tail_logs(client: &Docker, id: &str) -> String {
         }
     }
     out.trim().replace('\n', " | ")
+}
+
+/// Pull `image`, waiting for the runtime to finish. Only changed layers are
+/// downloaded, so pulling an image that is already current costs one check
+/// with the registry.
+async fn pull(client: &Docker, image: &str) -> Result<(), String> {
+    let opts = CreateImageOptions {
+        from_image: Some(image.to_string()),
+        ..Default::default()
+    };
+    let mut stream = client.create_image(Some(opts), None, None);
+    while let Some(item) = stream.next().await {
+        if let Err(e) = item {
+            return Err(format!("could not pull {}: {}", image, e));
+        }
+    }
+    Ok(())
+}
+
+/// Remove browser images a pull left untagged. One a container still uses
+/// (a running or kept session) can't be removed yet and goes next time.
+async fn remove_replaced_images(client: &Docker) {
+    let mut filters = HashMap::new();
+    filters.insert("dangling".to_string(), vec!["true".to_string()]);
+    filters.insert("label".to_string(), vec![IMAGE_LABEL_BROWSER.to_string()]);
+    let opts = ListImagesOptions {
+        filters: Some(filters),
+        ..Default::default()
+    };
+    let Ok(list) = client.list_images(Some(opts)).await else {
+        return;
+    };
+    for img in list {
+        match client
+            .remove_image(&img.id, None::<RemoveImageOptions>, None)
+            .await
+        {
+            Ok(_) => tracing::info!(image_id = %img.id, "Removed a replaced web session image"),
+            Err(e) => tracing::debug!(image_id = %img.id, error = %e,
+                "Replaced web session image still in use; removing it later"),
+        }
+    }
 }
 
 #[cfg(test)]

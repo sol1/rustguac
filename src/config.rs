@@ -760,6 +760,12 @@ pub struct WebConfig {
     /// first use. Default: true.
     #[serde(default = "default_true")]
     pub pull_images: bool,
+    /// Hours between checks for a newer copy of each browser image already
+    /// on this host, so a republished image (the published ones are rebuilt
+    /// when Debian ships browser fixes) reaches new sessions without an
+    /// upgrade. Needs `pull_images`. 0 = never. Default: 24.
+    #[serde(default = "default_web_image_refresh_hours")]
+    pub image_refresh_hours: u64,
     /// Per-session socket directories live here. Keep it short: a Unix
     /// socket path must fit in 108 bytes.
     #[serde(default = "default_web_socket_dir")]
@@ -822,6 +828,7 @@ impl Default for WebConfig {
             docker_socket: default_docker_socket(),
             images: WebImages::default(),
             pull_images: true,
+            image_refresh_hours: default_web_image_refresh_hours(),
             socket_dir: default_web_socket_dir(),
             memory_limit_mb: default_web_memory_limit_mb(),
             cpu_limit: default_web_cpu_limit(),
@@ -901,6 +908,10 @@ fn default_web_memory_limit_mb() -> u64 {
 
 fn default_web_cpu_limit() -> f64 {
     2.0
+}
+
+fn default_web_image_refresh_hours() -> u64 {
+    24
 }
 
 fn default_web_pids_limit() -> i64 {
@@ -1845,6 +1856,15 @@ mod tests {
         assert!(names.contains(&"terminal"));
         assert!(names.contains(&"nord"));
         assert!(names.contains(&"corporate"));
+    }
+
+    #[test]
+    fn web_images_are_refreshed_daily_by_default() {
+        assert_eq!(WebConfig::default().image_refresh_hours, 24);
+        let cfg: WebConfig = toml::from_str("").unwrap();
+        assert_eq!(cfg.image_refresh_hours, 24);
+        let cfg: WebConfig = toml::from_str("image_refresh_hours = 0").unwrap();
+        assert_eq!(cfg.image_refresh_hours, 0);
     }
 
     #[test]
