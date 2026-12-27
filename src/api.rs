@@ -211,21 +211,31 @@ async fn session_owner_user(
     owner: &str,
 ) -> Result<String, Response> {
     let (db, name) = (database.clone(), owner.to_string());
-    let found = tokio::task::spawn_blocking(
-        move || -> rusqlite::Result<Vec<(String, bool, crate::perms::PermSet)>> {
-            db::users_matching_email(&db, &name)?
-                .into_iter()
-                .map(|u| {
-                    let perms = crate::roles::user_access(&db, &u)?.permissions;
-                    Ok((u.email, u.disabled, perms))
-                })
-                .collect()
-        },
-    )
+    type Found = (Vec<(String, bool, crate::perms::PermSet)>, bool);
+    let found = tokio::task::spawn_blocking(move || -> rusqlite::Result<Found> {
+        let users = db::users_matching_email(&db, &name)?
+            .into_iter()
+            .map(|u| {
+                let perms = crate::roles::user_access(&db, &u)?.permissions;
+                Ok((u.email, u.disabled, perms))
+            })
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let names_a_key = db::list_admins(&db)?
+            .iter()
+            .any(|a| a.name.eq_ignore_ascii_case(name.trim()));
+        Ok((users, names_a_key))
+    })
     .await;
     let held = caller.permissions();
     match found {
-        Ok(Ok(users)) => {
+        // An admin API key's name isn't a person: a session "owned" by it
+        // would be misattributed and could start that key's VDI desktop.
+        Ok(Ok((_, true))) => Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "owner names an admin API key"})),
+        )
+            .into_response()),
+        Ok(Ok((users, false))) => {
             if users.iter().any(|(_, disabled, _)| *disabled) {
                 return Err((
                     StatusCode::FORBIDDEN,
@@ -13627,6 +13637,12 @@ mod tests {
             .unwrap();
         assert_eq!(
             status(session_owner_user(&db, &helpdesk, "Boss@Example.com").await),
+            StatusCode::FORBIDDEN
+        );
+        // An admin API key's name isn't a person, in any case.
+        db::add_admin(&db, "ci-bot", None, None).unwrap();
+        assert_eq!(
+            status(session_owner_user(&db, &helpdesk, "CI-Bot").await),
             StatusCode::FORBIDDEN
         );
     }
