@@ -501,7 +501,7 @@ Set a user's role.
 
 ### `DELETE /api/users/:email`
 
-Delete a user.
+Delete a user. With Vault configured, their [credential variables](credential-variables.md#deleting-a-user) are deleted from Vault too; if Vault is unreachable the user is still deleted and a warning is logged.
 
 ### `POST /api/users/:email/disable`
 

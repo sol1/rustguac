@@ -2038,34 +2038,16 @@ impl VaultClient {
     }
 
     // ── User credential variables ──
+    //
+    // Keyed by `user_key(email)`; `VaultBackends` in api.rs decides which key
+    // a user reads and when the legacy key's data may be taken over.
 
-    /// Read a user's stored credential variables from Vault.
-    /// Path: `<base_path>/users/<sanitized_email>`
-    pub async fn get_user_credentials(
-        &self,
-        email: &str,
-    ) -> Result<HashMap<String, String>, VaultError> {
-        self.get_user_credentials_by_key(&sanitize_email_key(email))
-            .await
-    }
-
-    /// Write a user's credential variables to Vault (full replace).
-    /// Path: `<base_path>/users/<sanitized_email>`
-    pub async fn put_user_credentials(
-        &self,
-        email: &str,
-        creds: &HashMap<String, String>,
-    ) -> Result<(), VaultError> {
-        self.put_user_credentials_by_key(&sanitize_email_key(email), creds)
-            .await
-    }
-
-    /// Read credential variables by the already-sanitised users key. Used by
-    /// `vault-migrate` (which enumerates raw keys and must not re-sanitise).
-    pub async fn get_user_credentials_by_key(
+    /// Read credential variables by users key, or `None` when nothing is
+    /// stored there (as opposed to an empty set the user saved).
+    pub async fn get_user_credentials_opt(
         &self,
         key: &str,
-    ) -> Result<HashMap<String, String>, VaultError> {
+    ) -> Result<Option<HashMap<String, String>>, VaultError> {
         let path = format!("/v1/{}/data/{}/users/{}", self.mount, self.base_path, key);
         let resp = self.request(reqwest::Method::GET, &path, None).await?;
 
@@ -2081,9 +2063,9 @@ impl VaultClient {
                             .collect()
                     })
                     .unwrap_or_default();
-                Ok(map)
+                Ok(Some(map))
             }
-            404 => Ok(HashMap::new()), // No credentials stored yet
+            404 => Ok(None), // No credentials stored yet
             403 => Err(VaultError::Forbidden),
             s => Err(VaultError::Parse(format!(
                 "get user credentials failed ({})",
@@ -2092,24 +2074,63 @@ impl VaultClient {
         }
     }
 
-    /// Write credential variables by the already-sanitised users key (full
-    /// replace). Companion to [`get_user_credentials_by_key`] for migration.
+    /// Read credential variables by the raw users key, empty when none are
+    /// stored. Used by `vault-migrate` (which enumerates raw keys).
+    pub async fn get_user_credentials_by_key(
+        &self,
+        key: &str,
+    ) -> Result<HashMap<String, String>, VaultError> {
+        Ok(self
+            .get_user_credentials_opt(key)
+            .await?
+            .unwrap_or_default())
+    }
+
+    /// Write credential variables by the raw users key (full replace).
     pub async fn put_user_credentials_by_key(
         &self,
         key: &str,
         creds: &HashMap<String, String>,
     ) -> Result<(), VaultError> {
+        self.write_user_credentials(key, creds, false)
+            .await
+            .map(|_| ())
+    }
+
+    /// Write credential variables only if nothing is stored under `key` yet
+    /// (KV v2 check-and-set 0). `Ok(false)` when something already is.
+    pub async fn put_user_credentials_if_absent(
+        &self,
+        key: &str,
+        creds: &HashMap<String, String>,
+    ) -> Result<bool, VaultError> {
+        self.write_user_credentials(key, creds, true).await
+    }
+
+    async fn write_user_credentials(
+        &self,
+        key: &str,
+        creds: &HashMap<String, String>,
+        only_if_absent: bool,
+    ) -> Result<bool, VaultError> {
         let path = format!("/v1/{}/data/{}/users/{}", self.mount, self.base_path, key);
-        let body = serde_json::json!({ "data": creds });
+        let body = if only_if_absent {
+            serde_json::json!({ "options": { "cas": 0 }, "data": creds })
+        } else {
+            serde_json::json!({ "data": creds })
+        };
         let resp = self
             .request(reqwest::Method::POST, &path, Some(&body))
             .await?;
 
         match resp.status().as_u16() {
-            200 | 204 => Ok(()),
+            200 | 204 => Ok(true),
             403 => Err(VaultError::Forbidden),
             s => {
                 let text = resp.text().await.unwrap_or_default();
+                if only_if_absent && s == 400 && text.contains("check-and-set") {
+                    return Ok(false);
+                }
                 Err(VaultError::Parse(format!(
                     "put user credentials failed ({}): {}",
                     s, text
@@ -2129,10 +2150,9 @@ impl VaultClient {
         }
     }
 
-    /// Delete a user's credential variables from Vault.
-    #[allow(dead_code)] // Will be used by admin endpoint
-    pub async fn delete_user_credentials(&self, email: &str) -> Result<(), VaultError> {
-        let key = sanitize_email_key(email);
+    /// Delete the credential variables stored under a users key (every
+    /// version, through the metadata endpoint). Nothing stored is not an error.
+    pub async fn delete_user_credentials_by_key(&self, key: &str) -> Result<(), VaultError> {
         let path = format!(
             "/v1/{}/metadata/{}/users/{}",
             self.mount, self.base_path, key
@@ -2386,9 +2406,66 @@ pub(crate) fn validate_path(path: &str) -> Result<(), VaultError> {
     Ok(())
 }
 
-/// Sanitize an email address for use as a Vault path component.
-/// Replaces `@` with `_at_` and strips any characters not in `[a-zA-Z0-9._-]`.
-fn sanitize_email_key(email: &str) -> String {
+/// The key, under `<base_path>/users/`, of the secret holding a user's
+/// credential variables. `email` is the email rustguac stores for the user
+/// (`users.email`), which is what every signed-in identity carries, so a
+/// user always maps to the same key. Case is kept, as Vault paths are case
+/// sensitive and the stored email never changes.
+///
+/// There are two forms, and the function is injective over all emails:
+///
+/// * Plain. An email `local@domain` with exactly one `@`, where `local` and
+///   `domain` are non-empty and use only `[A-Za-z0-9.-]`, keeps the key it
+///   always had, `local_at_domain` (see [`legacy_user_key`]), so existing
+///   data needs no migration. Over that set the key is injective: neither
+///   part contains `_`, so the only `_` in the key are the two around the
+///   `at` that replaced the `@`, and splitting at the first `_` gives back
+///   `local` and `domain`.
+/// * Escaped. Every other email becomes `~` followed by the email with each
+///   byte outside `[A-Za-z0-9.-]` written as `_` and two lowercase hex
+///   digits. `_` only ever starts an escape (a literal `_` is `_5f`), so the
+///   key decodes back to exactly one email.
+///
+/// An escaped key never equals a plain key, nor any key the old scheme could
+/// produce for any email: [`legacy_user_key`] only emits `[A-Za-z0-9._-]`,
+/// and every escaped key starts with `~`. So data left at a legacy path by a
+/// user who has since moved to an escaped key, or been deleted, is never
+/// what someone else's key points at.
+pub fn user_key(email: &str) -> String {
+    if is_plain_email(email) {
+        return legacy_user_key(email);
+    }
+    let mut key = String::with_capacity(email.len() * 3 + 1);
+    key.push('~');
+    for b in email.bytes() {
+        if b.is_ascii_alphanumeric() || b == b'-' || b == b'.' {
+            key.push(b as char);
+        } else {
+            key.push_str(&format!("_{:02x}", b));
+        }
+    }
+    key
+}
+
+/// `local@domain`, one `@`, both parts non-empty and only `[A-Za-z0-9.-]`.
+fn is_plain_email(email: &str) -> bool {
+    let plain = |s: &str| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'.')
+    };
+    match email.split_once('@') {
+        Some((local, domain)) => plain(local) && plain(domain),
+        None => false,
+    }
+}
+
+/// The key every user's credential variables were first stored under: `@`
+/// becomes `_at_` and every character outside `[a-zA-Z0-9._-]` is dropped.
+/// Not injective (`bob+x@d` and `bobx@d` share a key), so it is only still
+/// used for plain emails (see [`user_key`]) and, for everyone else, as the
+/// place their data is taken over from once (`VaultBackends`).
+pub fn legacy_user_key(email: &str) -> String {
     email
         .replace('@', "_at_")
         .chars()
@@ -3531,13 +3608,112 @@ mod tests {
     }
 
     #[test]
-    fn test_sanitize_email_key() {
-        assert_eq!(
-            sanitize_email_key("alice@example.com"),
-            "alice_at_example.com"
-        );
-        assert_eq!(sanitize_email_key("bob+tag@foo.co"), "bobtag_at_foo.co");
-        assert_eq!(sanitize_email_key("../../evil"), "....evil");
+    fn legacy_user_key_is_the_old_sanitised_form() {
+        assert_eq!(legacy_user_key("alice@example.com"), "alice_at_example.com");
+        assert_eq!(legacy_user_key("bob+tag@foo.co"), "bobtag_at_foo.co");
+        assert_eq!(legacy_user_key("../../evil"), "....evil");
+    }
+
+    #[test]
+    fn plain_emails_keep_their_old_key() {
+        for email in [
+            "alice@example.com",
+            "Alice.Smith@Example.COM",
+            "a-b.c@d-e.f",
+            "x@y",
+        ] {
+            assert_eq!(user_key(email), legacy_user_key(email), "{email}");
+        }
+        // Mixed case is kept, so a mixed-case user's existing data is found.
+        assert_eq!(user_key("Alice@Example.com"), "Alice_at_Example.com");
+    }
+
+    #[test]
+    fn other_emails_get_an_escaped_key() {
+        assert_eq!(user_key("bob+x@d.com"), "~bob_2bx_40d.com");
+        assert_eq!(user_key("a_b@c"), "~a_5fb_40c");
+        assert_eq!(user_key("j\u{f6}e@x"), "~j_c3_b6e_40x");
+        assert_eq!(user_key("../../evil"), "~.._2f.._2fevil");
+        assert_eq!(user_key("a@b@c"), "~a_40b_40c");
+        assert_eq!(user_key("@d"), "~_40d");
+        assert_eq!(user_key(""), "~");
+        assert!(!user_key("a/b@c").contains('/'));
+    }
+
+    #[test]
+    fn user_keys_do_not_collide_where_legacy_keys_did() {
+        let pairs = [
+            ("bob+x@d", "bobx@d"),
+            ("a_at_b@c", "a@b_at_c"),
+            ("x@at_y", "x_at@y"),
+            ("j\u{f6}e@x", "je@x"),
+            ("Alice@x", "alice@x"),
+        ];
+        for (a, b) in pairs {
+            if a.eq_ignore_ascii_case(b) {
+                assert_ne!(legacy_user_key(a), legacy_user_key(b));
+            } else {
+                assert_eq!(legacy_user_key(a), legacy_user_key(b), "{a} / {b}");
+            }
+            assert_ne!(user_key(a), user_key(b), "{a} / {b}");
+        }
+    }
+
+    /// Decode an escaped key, to show the encoding is injective.
+    fn decode_escaped(key: &str) -> Vec<u8> {
+        let body = key.strip_prefix('~').expect("escaped");
+        let bytes = body.as_bytes();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'_' {
+                let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).unwrap();
+                out.push(u8::from_str_radix(hex, 16).unwrap());
+                i += 3;
+            } else {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn escaped_keys_decode_and_never_look_like_legacy_keys() {
+        let emails = [
+            "bob+x@d",
+            "a_at_b@c",
+            "a@b_at_c",
+            "x@at_y",
+            "x_at@y",
+            "j\u{f6}e@x",
+            "no-at-sign",
+            "_at_",
+            "~x@y",
+            "e_61",
+            "a",
+        ];
+        for email in emails {
+            let key = user_key(email);
+            assert!(key.starts_with('~'), "{email}");
+            assert_eq!(decode_escaped(&key), email.as_bytes(), "{email}");
+            // Nothing the old scheme produces can start with `~`, so an
+            // escaped key is never a legacy path, of this or any email.
+            assert!(!legacy_user_key(email).contains('~'));
+            for other in emails {
+                assert_ne!(key, legacy_user_key(other), "{email} vs legacy {other}");
+            }
+        }
+        // Every key is distinct across the whole set, plain ones included.
+        let mut all: Vec<String> = emails
+            .iter()
+            .chain(["bobx@d", "je@x", "alice@x"].iter())
+            .map(|e| user_key(e))
+            .collect();
+        let n = all.len();
+        all.sort();
+        all.dedup();
+        assert_eq!(all.len(), n);
     }
 
     #[test]

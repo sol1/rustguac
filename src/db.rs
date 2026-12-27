@@ -421,6 +421,20 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
         backfill_token_makers(&conn)?;
     }
 
+    // Migration: record who the users were when credential variables moved
+    // off the old Vault key, which several emails could share
+    // (`vault::legacy_user_key`). Only a user recorded here may take over the
+    // data stored under their old key, and only if no other user, recorded or
+    // current, has the same old key. A user created later never can, so an
+    // account made to collide with someone else's old key gets nothing.
+    // Taken once, when the table is first made.
+    let has_legacy_cred_keys = conn
+        .prepare("SELECT user_id FROM legacy_cred_keys LIMIT 0")
+        .is_ok();
+    if !has_legacy_cred_keys {
+        record_legacy_cred_keys(&conn)?;
+    }
+
     // Migration: auth_sessions token → token_hash (v1.0.0 security hardening)
     let has_old_token_col: bool = conn
         .prepare("SELECT token FROM auth_sessions LIMIT 0")
@@ -438,6 +452,39 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
     }
 
     Ok(Arc::new(Mutex::new(conn)))
+}
+
+/// Create `legacy_cred_keys` holding every current user's id and old
+/// credential-variable key, in one transaction so it is never half made.
+fn record_legacy_cred_keys(conn: &Connection) -> rusqlite::Result<()> {
+    let users: Vec<(i64, String)> = {
+        let mut stmt = conn.prepare("SELECT id, email FROM users")?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    conn.execute_batch("BEGIN")?;
+    let made = (|| {
+        conn.execute_batch(
+            "CREATE TABLE legacy_cred_keys (
+                 user_id    INTEGER PRIMARY KEY,
+                 legacy_key TEXT NOT NULL
+             )",
+        )?;
+        for (id, email) in &users {
+            conn.execute(
+                "INSERT INTO legacy_cred_keys (user_id, legacy_key) VALUES (?1, ?2)",
+                params![id, crate::vault::legacy_user_key(email)],
+            )?;
+        }
+        Ok(())
+    })();
+    match made {
+        Ok(()) => conn.execute_batch("COMMIT"),
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK");
+            Err(e)
+        }
+    }
 }
 
 /// Fill `user_api_tokens.minted_by` from the "created" audit entries, whose
@@ -1128,6 +1175,23 @@ pub fn list_users(db: &Db) -> rusqlite::Result<Vec<User>> {
             oidc_groups: row.get(8)?,
         })
     })?;
+    rows.collect()
+}
+
+/// Every user's id and stored email.
+pub fn user_ids_and_emails(db: &Db) -> rusqlite::Result<Vec<(i64, String)>> {
+    let conn = db.lock().unwrap();
+    let mut stmt = conn.prepare("SELECT id, email FROM users ORDER BY id")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
+/// The users there were when credential variables moved off the old Vault
+/// key, as (user id, old key). See `init_db`.
+pub fn legacy_cred_keys(db: &Db) -> rusqlite::Result<Vec<(i64, String)>> {
+    let conn = db.lock().unwrap();
+    let mut stmt = conn.prepare("SELECT user_id, legacy_key FROM legacy_cred_keys")?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
     rows.collect()
 }
 
@@ -2077,6 +2141,36 @@ pub fn resolve_role_from_groups(db: &Db, groups: &[String]) -> rusqlite::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The users there are at the upgrade are recorded with their old
+    /// credential key, once; users added afterwards never are.
+    #[test]
+    fn legacy_cred_keys_are_recorded_once_at_upgrade() {
+        let path =
+            std::env::temp_dir().join(format!("rustguac-legacy-keys-{}.db", uuid::Uuid::new_v4()));
+        let db = init_db(&path).unwrap();
+        // A fresh database starts with nobody recorded.
+        assert!(legacy_cred_keys(&db).unwrap().is_empty());
+        let before = create_user(&db, "bob+x@d.com", "", "operator").unwrap();
+        // Pretend this database predates the table.
+        db.lock()
+            .unwrap()
+            .execute_batch("DROP TABLE legacy_cred_keys")
+            .unwrap();
+        drop(db);
+
+        let db = init_db(&path).unwrap();
+        assert_eq!(
+            legacy_cred_keys(&db).unwrap(),
+            vec![(before.id, "bobx_at_d.com".to_string())]
+        );
+        create_user(&db, "bobx@d.com", "", "operator").unwrap();
+        drop(db);
+        let db = init_db(&path).unwrap();
+        assert_eq!(legacy_cred_keys(&db).unwrap().len(), 1);
+        drop(db);
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn test_hash_key_sha256() {

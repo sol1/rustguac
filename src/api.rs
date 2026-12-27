@@ -2188,6 +2188,8 @@ pub async fn set_user_role(
 pub async fn delete_user(
     identity: Option<Extension<AuthIdentity>>,
     Extension(database): Extension<Db>,
+    Extension(vault): Extension<VaultState>,
+    Extension(vault_configured): Extension<VaultConfigured>,
     Path(email): Path<String>,
 ) -> impl IntoResponse {
     if let Some(Extension(ref id)) = identity {
@@ -2212,6 +2214,9 @@ pub async fn delete_user(
     match tokio::task::spawn_blocking(move || db::delete_user(&db_clone, &email)).await {
         Ok(Ok(true)) => {
             audit_admin(&database, caller, "user.delete", &target, None);
+            if vault_configured.0 {
+                delete_deleted_users_credentials(&database, &vault, &target).await;
+            }
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Ok(false)) => (
@@ -2224,6 +2229,31 @@ pub async fn delete_user(
             Json(json!({"error": "failed to delete user"})),
         )
             .into_response(),
+    }
+}
+
+/// Remove a just-deleted user's credential variables from Vault. Best
+/// effort: the user is already gone, so a Vault that is down or refuses only
+/// earns a warning, and an admin removes what is left by hand.
+async fn delete_deleted_users_credentials(database: &Db, vault: &VaultBackends, email: &str) {
+    let db_clone = database.clone();
+    let remaining = match tokio::task::spawn_blocking(move || db::user_ids_and_emails(&db_clone))
+        .await
+    {
+        Ok(Ok(users)) => users,
+        _ => {
+            tracing::warn!(user = %email, "Credential variables of the deleted user were left in Vault: the users table could not be read");
+            return;
+        }
+    };
+    let failures = vault.delete_user_credentials(email, &remaining).await;
+    if !failures.is_empty() {
+        tracing::warn!(
+            user = %email,
+            keys = ?credential_keys_to_delete(email, &remaining),
+            failures = ?failures,
+            "Credential variables of the deleted user were left in Vault; delete them by hand"
+        );
     }
 }
 
@@ -2750,6 +2780,10 @@ pub struct VaultBackends {
     /// Serves the `instance` (local) scope. Aliases `default` unless
     /// `[vault_local]` is configured.
     pub local: VaultCell,
+    /// The users table, consulted before a user takes over credential
+    /// variables stored under their old Vault key (`read_user_credentials`).
+    /// `None` means that never happens.
+    pub user_db: Option<Db>,
 }
 
 impl VaultBackends {
@@ -2966,10 +3000,8 @@ impl VaultBackends {
         email: &str,
         shared: bool,
     ) -> Result<std::collections::HashMap<String, String>, VaultError> {
-        self.cred_client(shared)
-            .await?
-            .get_user_credentials(email)
-            .await
+        let client = self.cred_client(shared).await?;
+        self.read_user_credentials(&client, email).await
     }
 
     pub async fn put_user_credentials_scoped(
@@ -2980,8 +3012,103 @@ impl VaultBackends {
     ) -> Result<(), VaultError> {
         self.cred_client(shared)
             .await?
-            .put_user_credentials(email, creds)
+            .put_user_credentials_by_key(&crate::vault::user_key(email), creds)
             .await
+    }
+
+    /// A user's credential variables on one backend, from their key
+    /// (`vault::user_key`). A user whose key changed (any email that is not
+    /// plain `local@domain`) and has nothing there yet takes over what is
+    /// stored under their old key, copied and left in place, but only when
+    /// `legacy_key_takeover` says the old key was theirs alone. Otherwise
+    /// they start empty and a warning names both keys for an admin.
+    async fn read_user_credentials(
+        &self,
+        client: &VaultClient,
+        email: &str,
+    ) -> Result<std::collections::HashMap<String, String>, VaultError> {
+        let key = crate::vault::user_key(email);
+        if let Some(found) = client.get_user_credentials_opt(&key).await? {
+            return Ok(found);
+        }
+        let legacy = crate::vault::legacy_user_key(email);
+        if legacy == key {
+            return Ok(Default::default());
+        }
+        let Some(old) = client.get_user_credentials_opt(&legacy).await? else {
+            return Ok(Default::default());
+        };
+        let verdict = match &self.user_db {
+            Some(db) => match (db::user_ids_and_emails(db), db::legacy_cred_keys(db)) {
+                (Ok(users), Ok(recorded)) => legacy_key_takeover(email, &users, &recorded),
+                _ => Err("the user database could not be read"),
+            },
+            None => Err("no user database"),
+        };
+        if let Err(reason) = verdict {
+            tracing::warn!(
+                user = %email,
+                old_key = %legacy,
+                new_key = %key,
+                reason,
+                "Credential variables under the old Vault key were not copied to the \
+                 user's new key; if they are this user's, an admin can copy them"
+            );
+            return Ok(Default::default());
+        }
+        match client.put_user_credentials_if_absent(&key, &old).await {
+            Ok(true) => {
+                tracing::info!(
+                    user = %email,
+                    old_key = %legacy,
+                    new_key = %key,
+                    "Copied credential variables to the user's new Vault key"
+                );
+                Ok(old)
+            }
+            // Written meanwhile (another request copied, or the user saved):
+            // that is the current set.
+            Ok(false) => Ok(client
+                .get_user_credentials_opt(&key)
+                .await?
+                .unwrap_or_default()),
+            Err(e) => {
+                tracing::warn!(user = %email, error = %e, "Copying credential variables to the user's new Vault key failed");
+                Ok(old)
+            }
+        }
+    }
+
+    /// Delete the credential variables of a user just removed from the
+    /// users table, on every backend that holds credentials. `remaining` is
+    /// every user left. Returns what could not be deleted, for the caller to
+    /// log; a backend that is down is one of those.
+    pub async fn delete_user_credentials(
+        &self,
+        email: &str,
+        remaining: &[(i64, String)],
+    ) -> Vec<String> {
+        let keys = credential_keys_to_delete(email, remaining);
+        let mut failures = Vec::new();
+        let mut backends = vec![("local", false)];
+        if self.creds_split() {
+            backends.push(("shared", true));
+        }
+        for (name, shared) in backends {
+            let client = match self.cred_client(shared).await {
+                Ok(c) => c,
+                Err(e) => {
+                    failures.push(format!("{name} Vault: {e}"));
+                    continue;
+                }
+            };
+            for key in &keys {
+                if let Err(e) = client.delete_user_credentials_by_key(key).await {
+                    failures.push(format!("{name} Vault, users/{key}: {e}"));
+                }
+            }
+        }
+        failures
     }
 
     /// Merged view (local wins on a name collision) for connect-time
@@ -4897,6 +5024,62 @@ pub async fn ab_connect_entry(
             (status, Json(json!({"error": msg}))).into_response()
         }
     }
+}
+
+/// Whether `email` may take over the credential variables stored under its
+/// old Vault key (`vault::legacy_user_key`). `users` is every user as (id,
+/// stored email); `recorded` is every user there was when the key changed,
+/// as (id, old key) (`db::legacy_cred_keys`).
+///
+/// Yes only when this user was recorded then, and nobody else, recorded or
+/// current, has the same old key. So data two users already shared is
+/// copied to neither, and an account created after the change can never be
+/// handed data someone else stored, whatever order things happen in: it
+/// was not recorded, and a recorded user it collides with is a second
+/// holder. A deleted user's id is never reused, so a new account with a
+/// deleted user's email is not recorded either.
+fn legacy_key_takeover(
+    email: &str,
+    users: &[(i64, String)],
+    recorded: &[(i64, String)],
+) -> Result<(), &'static str> {
+    let legacy = crate::vault::legacy_user_key(email);
+    let Some(&(id, _)) = users.iter().find(|(_, e)| e == email) else {
+        return Err("no such user");
+    };
+    if users
+        .iter()
+        .any(|(other, e)| *other != id && crate::vault::legacy_user_key(e) == legacy)
+    {
+        return Err("another user's email has the same old key");
+    }
+    if !recorded.iter().any(|(r, _)| *r == id) {
+        return Err("the user was created after the key change");
+    }
+    if recorded.iter().any(|(r, k)| *r != id && *k == legacy) {
+        return Err("another user had the same old key at the key change");
+    }
+    Ok(())
+}
+
+/// The users keys to delete with a user: theirs, and their old key when it
+/// differs and no remaining user's email has the same old key. A remaining
+/// user's key never equals the deleted user's key (`vault::user_key` is
+/// injective and stored emails are unique), and equals the deleted user's
+/// old key only when that user's own old key is it (a plain email), which
+/// the check covers. So nobody else's data is deleted.
+fn credential_keys_to_delete(email: &str, remaining: &[(i64, String)]) -> Vec<String> {
+    let key = crate::vault::user_key(email);
+    let legacy = crate::vault::legacy_user_key(email);
+    let mut keys = vec![key.clone()];
+    if legacy != key
+        && !remaining
+            .iter()
+            .any(|(_, e)| crate::vault::legacy_user_key(e) == legacy)
+    {
+        keys.push(legacy);
+    }
+    keys
 }
 
 /// Where an ad-hoc connection's credential variables are read from: the
@@ -7805,7 +7988,7 @@ fn partition_credential_writes(
 }
 
 /// GET /api/me/credentials — List own credential variables (names and masked
-/// values). Also reports whether the shared/local scope choice is available
+/// values). Operator+ required, as for saving them. Also reports whether the shared/local scope choice is available
 /// (`creds_split`) and the default scope for new variables, so the UI can show
 /// or hide the per-credential toggle.
 pub async fn get_my_credentials(
@@ -7814,7 +7997,18 @@ pub async fn get_my_credentials(
     Extension(default_scope): Extension<CredentialDefaultScope>,
 ) -> impl IntoResponse {
     let email = match identity {
-        Some(Extension(AuthIdentity::User { ref email, .. })) => email.clone(),
+        Some(Extension(ref id @ AuthIdentity::User { ref email, .. }))
+            if id.has_perm(Perm::CredentialsSelf) =>
+        {
+            email.clone()
+        }
+        Some(Extension(AuthIdentity::User { .. })) => {
+            return (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": "operator role required"})),
+            )
+                .into_response()
+        }
         _ => {
             return (
                 StatusCode::UNAUTHORIZED,
@@ -10370,6 +10564,375 @@ mod tests {
         assert_eq!(req.enable_drive, Some(true));
         assert_eq!(req.container_cpu_limit, Some(3.0));
         assert_eq!(req.max_recordings, Some(3));
+    }
+
+    // ── Credential variable keys ──
+
+    type KvStore = Arc<std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>>;
+
+    /// A Vault speaking just enough AppRole and KV v2 for `users/*`, keyed
+    /// by the raw users key, honouring check-and-set 0.
+    async fn fake_kv_vault() -> (Arc<VaultClient>, KvStore, tokio::task::JoinHandle<()>) {
+        use axum::extract::{Path as P, State};
+        use axum::routing::{delete, get, post};
+        let store: KvStore = Default::default();
+        async fn read(State(s): State<KvStore>, P(key): P<String>) -> Response {
+            match s.lock().unwrap().get(&key) {
+                Some(d) => Json(json!({"data": {"data": d}})).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        async fn write(
+            State(s): State<KvStore>,
+            P(key): P<String>,
+            Json(body): Json<serde_json::Value>,
+        ) -> Response {
+            let mut s = s.lock().unwrap();
+            if body["options"]["cas"] == json!(0) && s.contains_key(&key) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "check-and-set parameter did not match the current version",
+                )
+                    .into_response();
+            }
+            s.insert(key, body["data"].clone());
+            StatusCode::NO_CONTENT.into_response()
+        }
+        async fn remove(State(s): State<KvStore>, P(key): P<String>) -> StatusCode {
+            s.lock().unwrap().remove(&key);
+            StatusCode::NO_CONTENT
+        }
+        let app = axum::Router::new()
+            .route(
+                "/v1/auth/approle/login",
+                post(|| async {
+                    Json(json!({"auth": {"client_token": "t", "lease_duration": 3600}}))
+                }),
+            )
+            .route(
+                "/v1/secret/data/rustguac/users/{key}",
+                get(read).post(write),
+            )
+            .route("/v1/secret/metadata/rustguac/users/{key}", delete(remove))
+            .with_state(store.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let config = crate::config::VaultConfig {
+            addr: format!("http://{addr}"),
+            mount: "secret".into(),
+            base_path: "rustguac".into(),
+            role_id: "role".into(),
+            jwt_auth: None,
+            token_file: None,
+            namespace: None,
+            instance_name: None,
+            tls_skip_verify: false,
+            ca_cert: None,
+            client_cert: None,
+            client_key: None,
+        };
+        let client = Arc::new(VaultClient::new(&config, "secret").await.unwrap());
+        (client, store, server)
+    }
+
+    fn backends(client: Option<Arc<VaultClient>>, db: &Db) -> VaultBackends {
+        let cell: VaultCell = Arc::new(tokio::sync::RwLock::new(client));
+        VaultBackends {
+            default: cell.clone(),
+            shared: cell.clone(),
+            local: cell,
+            user_db: Some(db.clone()),
+        }
+    }
+
+    /// Record every current user as there at the key change, as the
+    /// upgrade does (`db::init_db`).
+    fn record_key_change(db: &Db) {
+        for (id, email) in db::user_ids_and_emails(db).unwrap() {
+            db.lock()
+                .unwrap()
+                .execute(
+                    "INSERT OR REPLACE INTO legacy_cred_keys (user_id, legacy_key) VALUES (?1, ?2)",
+                    rusqlite::params![id, crate::vault::legacy_user_key(&email)],
+                )
+                .unwrap();
+        }
+    }
+
+    fn put_raw(store: &KvStore, key: &str, creds: &[(&str, &str)]) {
+        let map: serde_json::Map<String, serde_json::Value> = creds
+            .iter()
+            .map(|(k, v)| (k.to_string(), json!(v)))
+            .collect();
+        store.lock().unwrap().insert(key.into(), json!(map));
+    }
+
+    fn raw(store: &KvStore, key: &str) -> Option<serde_json::Value> {
+        store.lock().unwrap().get(key).cloned()
+    }
+
+    fn mem_db() -> Db {
+        db::init_db(std::path::Path::new(":memory:")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn plain_email_reads_and_writes_its_old_key() {
+        let (client, store, server) = fake_kv_vault().await;
+        let db = mem_db();
+        db::create_user(&db, "Alice@Example.com", "", "operator").unwrap();
+        put_raw(&store, "Alice_at_Example.com", &[("pw", "a")]);
+        let vault = backends(Some(client), &db);
+        let got = vault
+            .get_user_credentials_scoped("Alice@Example.com", false)
+            .await
+            .unwrap();
+        assert_eq!(got.get("pw").map(String::as_str), Some("a"));
+        vault
+            .put_user_credentials_scoped(
+                "Alice@Example.com",
+                false,
+                &[("pw".to_string(), "b".to_string())].into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            raw(&store, "Alice_at_Example.com"),
+            Some(json!({"pw": "b"}))
+        );
+        assert_eq!(store.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn sole_holder_takes_over_its_old_key_once() {
+        let (client, store, server) = fake_kv_vault().await;
+        let db = mem_db();
+        db::create_user(&db, "bob+x@d.com", "", "operator").unwrap();
+        record_key_change(&db);
+        put_raw(&store, "bobx_at_d.com", &[("pw", "bob")]);
+        let vault = backends(Some(client), &db);
+
+        let got = vault
+            .get_user_credentials_scoped("bob+x@d.com", false)
+            .await
+            .unwrap();
+        assert_eq!(got.get("pw").map(String::as_str), Some("bob"));
+        assert_eq!(raw(&store, "~bob_2bx_40d.com"), Some(json!({"pw": "bob"})));
+        // The old key is left alone.
+        assert_eq!(raw(&store, "bobx_at_d.com"), Some(json!({"pw": "bob"})));
+
+        // Clearing everything is not undone by another copy.
+        vault
+            .put_user_credentials_scoped("bob+x@d.com", false, &Default::default())
+            .await
+            .unwrap();
+        let got = vault
+            .get_user_credentials_scoped("bob+x@d.com", false)
+            .await
+            .unwrap();
+        assert!(got.is_empty());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn account_created_after_the_change_gets_nobody_elses_data() {
+        let (client, store, server) = fake_kv_vault().await;
+        let db = mem_db();
+        // The victim, a plain email, keeps its old key as its own.
+        db::create_user(&db, "bobx@d.com", "", "operator").unwrap();
+        // A victim whose key changed and who has not signed in since.
+        db::create_user(&db, "carol+y@d.com", "", "operator").unwrap();
+        record_key_change(&db);
+        put_raw(&store, "bobx_at_d.com", &[("pw", "bob")]);
+        put_raw(&store, "caroly_at_d.com", &[("pw", "carol")]);
+        // Data left by a user deleted before the change.
+        put_raw(&store, "dave_at_d.com", &[("pw", "dave")]);
+        for email in ["bob+x@d.com", "carol=y@d.com", "dave+@d.com"] {
+            db::create_user(&db, email, "", "operator").unwrap();
+        }
+        let vault = backends(Some(client), &db);
+
+        for email in ["bob+x@d.com", "carol=y@d.com", "dave+@d.com"] {
+            let got = vault
+                .get_user_credentials_scoped(email, false)
+                .await
+                .unwrap();
+            assert!(got.is_empty(), "{email} got {got:?}");
+            assert_eq!(raw(&store, &crate::vault::user_key(email)), None, "{email}");
+        }
+        // The plain victim still has its data; the other, sharing an old
+        // key with a newer account, is not handed it either until an admin
+        // sorts it out.
+        let bob = vault
+            .get_user_credentials_scoped("bobx@d.com", false)
+            .await
+            .unwrap();
+        assert_eq!(bob.get("pw").map(String::as_str), Some("bob"));
+        let carol = vault
+            .get_user_credentials_scoped("carol+y@d.com", false)
+            .await
+            .unwrap();
+        assert!(carol.is_empty());
+        assert_eq!(raw(&store, "caroly_at_d.com"), Some(json!({"pw": "carol"})));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn users_already_sharing_an_old_key_get_nothing_copied() {
+        let (client, store, server) = fake_kv_vault().await;
+        let db = mem_db();
+        db::create_user(&db, "bob+x@d.com", "", "operator").unwrap();
+        db::create_user(&db, "bob=x@d.com", "", "operator").unwrap();
+        record_key_change(&db);
+        put_raw(&store, "bobx_at_d.com", &[("pw", "shared")]);
+        let vault = backends(Some(client), &db);
+        for email in ["bob+x@d.com", "bob=x@d.com"] {
+            assert!(vault
+                .get_user_credentials_scoped(email, false)
+                .await
+                .unwrap()
+                .is_empty());
+        }
+        // Still ambiguous after one of them is deleted: both were there.
+        db::delete_user(&db, "bob=x@d.com").unwrap();
+        assert!(vault
+            .get_user_credentials_scoped("bob+x@d.com", false)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(store.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    #[test]
+    fn takeover_needs_a_recorded_sole_holder() {
+        let legacy = crate::vault::legacy_user_key;
+        let users = vec![(1, "bob+x@d.com".to_string())];
+        let at_change = vec![(1, legacy("bob+x@d.com"))];
+        assert_eq!(
+            legacy_key_takeover("bob+x@d.com", &users, &at_change),
+            Ok(())
+        );
+        // Not recorded (created after, or a deleted user's email reused).
+        assert!(
+            legacy_key_takeover("bob+x@d.com", &[(2, "bob+x@d.com".into())], &at_change).is_err()
+        );
+        // Another current user shares the old key.
+        let both = vec![
+            (1, "bob+x@d.com".to_string()),
+            (3, "bob=x@d.com".to_string()),
+        ];
+        assert!(legacy_key_takeover("bob+x@d.com", &both, &at_change).is_err());
+        // Another user had it at the change, though since deleted.
+        let then = vec![(1, legacy("bob+x@d.com")), (4, legacy("bobx@d.com"))];
+        assert!(legacy_key_takeover("bob+x@d.com", &users, &then).is_err());
+        assert!(legacy_key_takeover("nobody@d.com", &users, &at_change).is_err());
+    }
+
+    #[test]
+    fn deleting_a_user_spares_old_keys_others_still_map_to() {
+        // A plain email: one key.
+        assert_eq!(
+            credential_keys_to_delete("bobx@d.com", &[]),
+            ["bobx_at_d.com"]
+        );
+        // A changed key, old key unshared: both go.
+        assert_eq!(
+            credential_keys_to_delete("bob+x@d.com", &[(2, "alice@d.com".into())]),
+            ["~bob_2bx_40d.com", "bobx_at_d.com"]
+        );
+        // The old key is a remaining user's (plain) key, or another
+        // remaining user's old key: it stays.
+        for other in ["bobx@d.com", "bob=x@d.com"] {
+            assert_eq!(
+                credential_keys_to_delete("bob+x@d.com", &[(2, other.into())]),
+                ["~bob_2bx_40d.com"],
+                "{other}"
+            );
+        }
+    }
+
+    /// `delete_user` refuses to leave no admin, so tests keep one.
+    async fn call_delete_user(db: &Db, vault: VaultBackends, email: &str) -> StatusCode {
+        if db::get_user_by_email(db, "boss@example.com").is_err() {
+            db::create_user(db, "boss@example.com", "", "admin").unwrap();
+        }
+        delete_user(
+            Some(Extension(AuthIdentity::ApiKey("ops".into()))),
+            Extension(db.clone()),
+            Extension(Arc::new(vault)),
+            Extension(VaultConfigured(true)),
+            Path(email.to_string()),
+        )
+        .await
+        .into_response()
+        .status()
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_deletes_their_credential_variables() {
+        let (client, store, server) = fake_kv_vault().await;
+        let db = mem_db();
+        db::create_user(&db, "bob+x@d.com", "", "operator").unwrap();
+        db::create_user(&db, "bobx@d.com", "", "operator").unwrap();
+        db::create_user(&db, "eve+z@d.com", "", "operator").unwrap();
+        put_raw(&store, "~bob_2bx_40d.com", &[("pw", "bob+x")]);
+        put_raw(&store, "bobx_at_d.com", &[("pw", "bobx")]);
+        put_raw(&store, "~eve_2bz_40d.com", &[("pw", "eve")]);
+        put_raw(&store, "evez_at_d.com", &[("pw", "eve-old")]);
+        put_raw(&store, "keep_at_d.com", &[("pw", "keep")]);
+
+        let status =
+            call_delete_user(&db, backends(Some(client.clone()), &db), "bob+x@d.com").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(raw(&store, "~bob_2bx_40d.com"), None);
+        // bobx@d.com still uses that key.
+        assert!(raw(&store, "bobx_at_d.com").is_some());
+
+        let status = call_delete_user(&db, backends(Some(client.clone()), &db), "bobx@d.com").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(raw(&store, "bobx_at_d.com"), None);
+
+        let status = call_delete_user(&db, backends(Some(client), &db), "eve+z@d.com").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert_eq!(raw(&store, "~eve_2bz_40d.com"), None);
+        assert_eq!(raw(&store, "evez_at_d.com"), None);
+        assert_eq!(store.lock().unwrap().len(), 1);
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn deleting_a_user_while_vault_is_down_still_deletes_them() {
+        let db = mem_db();
+        db::create_user(&db, "bob+x@d.com", "", "operator").unwrap();
+        let status = call_delete_user(&db, backends(None, &db), "bob+x@d.com").await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(db::get_user_by_email(&db, "bob+x@d.com").is_err());
+    }
+
+    #[tokio::test]
+    async fn reading_own_credentials_needs_credentials_self() {
+        let (client, store, server) = fake_kv_vault().await;
+        let db = mem_db();
+        put_raw(&store, "v_at_d.com", &[("pw", "x")]);
+        let vault: VaultState = Arc::new(backends(Some(client), &db));
+        let status = |role: &'static str| {
+            let vault = vault.clone();
+            async move {
+                get_my_credentials(
+                    Some(Extension(user("v@d.com", role))),
+                    Extension(vault),
+                    Extension(CredentialDefaultScope("local".into())),
+                )
+                .await
+                .into_response()
+                .status()
+            }
+        };
+        assert_eq!(status("viewer").await, StatusCode::FORBIDDEN);
+        assert_eq!(status("operator").await, StatusCode::OK);
+        server.abort();
     }
 
     // ── Ad-hoc connections ──
@@ -13488,6 +14051,7 @@ mod token_maker_tests {
             default: Arc::new(tokio::sync::RwLock::new(None)),
             shared: Arc::new(tokio::sync::RwLock::new(None)),
             local: Arc::new(tokio::sync::RwLock::new(None)),
+            user_db: None,
         });
         let app = axum::Router::new()
             .route("/api/me", axum::routing::get(me))
