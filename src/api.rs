@@ -1176,9 +1176,16 @@ impl ThemePresetMeta {
     }
 }
 
-/// Canonical root directories for registered directory theme plugins.
+/// Pre-validated, pre-hashed assets for registered directory theme plugins.
 #[derive(Clone)]
-pub struct ThemeAssetRoots(pub Arc<std::collections::HashMap<String, std::path::PathBuf>>);
+pub struct ThemeAssets(
+    pub  Arc<
+        std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, crate::config::RegisteredThemeAsset>,
+        >,
+    >,
+);
 
 /// Resolved theme data shared via Extension.
 #[derive(Clone)]
@@ -1204,18 +1211,18 @@ impl ThemeData {
     pub fn from_config(
         theme_cfg: Option<&crate::config::ThemeConfig>,
         static_path: &std::path::Path,
-    ) -> (Self, ThemeAssetRoots) {
+    ) -> (Self, ThemeAssets) {
         let cfg = theme_cfg.cloned().unwrap_or_default();
         let defs = crate::config::load_theme_definitions(static_path, cfg.themes_dir.as_deref());
 
-        // Keep roots for all loaded plugins so inherited assets resolve even if a base is hidden.
-        let mut roots = std::collections::HashMap::new();
+        // Keep assets for all loaded plugins so inherited assets resolve even if a base is hidden.
+        let mut assets_by_theme = std::collections::HashMap::new();
         let mut color_pairs = Vec::with_capacity(defs.len());
         let mut def_by_id = std::collections::HashMap::with_capacity(defs.len());
         let mut all_order = Vec::with_capacity(defs.len());
         for def in defs {
-            if let Some(ref root) = def.root_dir {
-                roots.insert(def.id.clone(), root.clone());
+            if !def.assets.is_empty() {
+                assets_by_theme.insert(def.id.clone(), def.assets.clone());
             }
             color_pairs.push((def.id.clone(), def.colors.clone()));
             all_order.push(def.id.clone());
@@ -1276,7 +1283,7 @@ impl ThemeData {
             preset_meta,
             hide_title: cfg.hide_title,
         };
-        (data, ThemeAssetRoots(Arc::new(roots)))
+        (data, ThemeAssets(Arc::new(assets_by_theme)))
     }
 
     /// Global `[theme].logo_url` takes precedence over the active theme's logo.

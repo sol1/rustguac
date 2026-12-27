@@ -1382,10 +1382,8 @@ pub struct ThemeConfig {
 impl ThemeConfig {
     /// Resolve config into a full ThemeColors palette using only the Rust
     /// built-in presets. Convenience wrapper over [`Self::resolve_with`] for
-    /// callers that don't have a static_path to load disk themes from
-    /// (notably tests). Production code in `main.rs` calls
-    /// [`load_themes`] + [`Self::resolve_with`] so user-added `*.toml` files
-    /// are honoured.
+    /// Production code in `main.rs` calls [`load_theme_definitions`] +
+    /// [`Self::resolve_with`] so user-added themes are honoured.
     #[allow(dead_code)]
     pub fn resolve(&self) -> (String, ThemeColors) {
         let themes: Vec<(String, ThemeColors)> = builtin_presets()
@@ -1614,7 +1612,7 @@ pub fn validate_css_value(val: &str) -> bool {
     }
     if val
         .chars()
-        .any(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '<' | '>'))
+        .any(|c| c.is_control() || matches!(c, ';' | '{' | '}' | '<' | '>' | '\\'))
     {
         return false;
     }
@@ -1716,6 +1714,14 @@ pub struct ThemeAsset {
     pub url: String,
 }
 
+/// Pre-validated, pre-hashed theme asset registered at startup.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredThemeAsset {
+    pub canonical_path: PathBuf,
+    pub content_type: &'static str,
+    pub hash: String,
+}
+
 /// Resolved theme definition covering built-ins, flat `.toml` files, and directory plugins.
 #[derive(Debug, Clone)]
 pub struct ThemeDefinition {
@@ -1729,8 +1735,8 @@ pub struct ThemeDefinition {
     pub stylesheet: Option<ThemeAsset>,
     pub logo: Option<ThemeAsset>,
     pub favicon: Option<ThemeAsset>,
-    /// Canonical root directory for directory plugins.
-    pub root_dir: Option<PathBuf>,
+    /// Pre-validated, pre-hashed assets for directory plugins.
+    pub assets: std::collections::HashMap<String, RegisteredThemeAsset>,
 }
 
 impl ThemeDefinition {
@@ -1746,7 +1752,7 @@ impl ThemeDefinition {
             stylesheet: None,
             logo: None,
             favicon: None,
-            root_dir: None,
+            assets: std::collections::HashMap::new(),
         }
     }
 }
@@ -1768,7 +1774,6 @@ struct RawThemeManifest {
 #[derive(Debug, Clone)]
 struct DirectoryThemeCandidate {
     id: String,
-    root_dir: PathBuf,
     name: Option<String>,
     description: Option<String>,
     color_scheme: Option<ColorScheme>,
@@ -1780,6 +1785,7 @@ struct DirectoryThemeCandidate {
     stylesheet: Option<ThemeAsset>,
     logo: Option<ThemeAsset>,
     favicon: Option<ThemeAsset>,
+    assets: std::collections::HashMap<String, RegisteredThemeAsset>,
 }
 
 #[derive(Debug, Clone)]
@@ -1806,53 +1812,187 @@ pub fn is_allowed_theme_asset_ext(path: &std::path::Path) -> Option<&'static str
     }
 }
 
-/// Validate a relative plugin asset path and verify it resolves inside `canonical_root`.
-pub fn resolve_theme_asset_path(canonical_root: &std::path::Path, rel: &str) -> Option<PathBuf> {
+/// Validate a relative plugin asset path syntax and extension allowlist.
+pub fn validate_theme_asset_rel_path(rel: &str) -> bool {
     if rel.is_empty() || rel.starts_with('/') || rel.contains('\\') || rel.contains('\0') {
-        return None;
+        return false;
     }
     for seg in rel.split('/') {
         if seg.is_empty() || seg == "." || seg == ".." {
-            return None;
+            return false;
         }
         if !seg
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
         {
-            return None;
+            return false;
         }
     }
-    let rel_path = std::path::Path::new(rel);
-    is_allowed_theme_asset_ext(rel_path)?;
-    let target = std::fs::canonicalize(canonical_root.join(rel_path)).ok()?;
-    if !target.starts_with(canonical_root) || !target.is_file() {
-        return None;
+    is_allowed_theme_asset_ext(std::path::Path::new(rel)).is_some()
+}
+
+fn hash_file_short_sha256(path: &std::path::Path) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
     }
-    Some(target)
+    Ok(hex::encode(hasher.finalize())[..8].to_string())
+}
+
+const MAX_THEME_ASSET_SCAN_DEPTH: usize = 16;
+
+fn scan_theme_assets_recursive(
+    theme_id: &str,
+    canonical_root: &std::path::Path,
+    dir: &std::path::Path,
+    rel_prefix: &str,
+    depth: usize,
+    visited_dirs: &mut std::collections::HashSet<PathBuf>,
+    out: &mut std::collections::HashMap<String, RegisteredThemeAsset>,
+) {
+    if depth > MAX_THEME_ASSET_SCAN_DEPTH {
+        tracing::warn!(
+            theme = %theme_id,
+            path = %dir.display(),
+            "skipping theme asset directory: max recursion depth exceeded"
+        );
+        return;
+    }
+    let Ok(canon_dir) = std::fs::canonicalize(dir) else {
+        return;
+    };
+    if !canon_dir.starts_with(canonical_root) || !visited_dirs.insert(canon_dir) {
+        return;
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(e) => e,
+        Err(e) => {
+            tracing::warn!(theme = %theme_id, path = %dir.display(), error = %e, "skipping theme asset directory: read failed");
+            return;
+        }
+    };
+
+    for entry in entries.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if name.is_empty()
+            || name == "."
+            || name == ".."
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        {
+            continue;
+        }
+        let rel = if rel_prefix.is_empty() {
+            name.to_string()
+        } else {
+            format!("{rel_prefix}/{name}")
+        };
+        let canon = match std::fs::canonicalize(&path) {
+            Ok(p) => p,
+            Err(_) => continue,
+        };
+        if !canon.starts_with(canonical_root) {
+            tracing::warn!(
+                theme = %theme_id,
+                asset = %rel,
+                "skipping theme asset: symlink escapes theme root"
+            );
+            continue;
+        }
+        let meta = match std::fs::metadata(&canon) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.is_dir() {
+            scan_theme_assets_recursive(
+                theme_id,
+                canonical_root,
+                &canon,
+                &rel,
+                depth + 1,
+                visited_dirs,
+                out,
+            );
+        } else if meta.is_file() {
+            let Some(content_type) = is_allowed_theme_asset_ext(std::path::Path::new(&rel)) else {
+                continue;
+            };
+            if meta.len() > MAX_THEME_ASSET_BYTES {
+                tracing::warn!(
+                    theme = %theme_id,
+                    asset = %rel,
+                    bytes = meta.len(),
+                    "skipping theme asset: exceeds size limit"
+                );
+                continue;
+            }
+            match hash_file_short_sha256(&canon) {
+                Ok(hash) => {
+                    out.insert(
+                        rel,
+                        RegisteredThemeAsset {
+                            canonical_path: canon,
+                            content_type,
+                            hash,
+                        },
+                    );
+                }
+                Err(e) => {
+                    tracing::warn!(theme = %theme_id, asset = %rel, error = %e, "skipping theme asset: read failed");
+                }
+            }
+        }
+    }
+}
+
+fn scan_theme_assets(
+    theme_id: &str,
+    canonical_root: &std::path::Path,
+) -> std::collections::HashMap<String, RegisteredThemeAsset> {
+    let mut visited_dirs = std::collections::HashSet::new();
+    let mut out = std::collections::HashMap::new();
+    scan_theme_assets_recursive(
+        theme_id,
+        canonical_root,
+        canonical_root,
+        "",
+        0,
+        &mut visited_dirs,
+        &mut out,
+    );
+    out
 }
 
 fn load_manifest_asset(
     theme_id: &str,
-    canonical_root: &std::path::Path,
+    assets: &std::collections::HashMap<String, RegisteredThemeAsset>,
     rel: &str,
     allowed_exts: &[&str],
     field: &str,
 ) -> Option<ThemeAsset> {
-    use sha2::{Digest, Sha256};
-
-    let target = match resolve_theme_asset_path(canonical_root, rel) {
-        Some(p) => p,
-        None => {
-            tracing::warn!(
-                theme = %theme_id,
-                field,
-                asset = %rel,
-                "skipping theme asset: missing, disallowed extension, or outside theme root"
-            );
-            return None;
-        }
-    };
-    let ext = target
+    if !validate_theme_asset_rel_path(rel) {
+        tracing::warn!(
+            theme = %theme_id,
+            field,
+            asset = %rel,
+            "skipping theme asset: invalid path or disallowed extension"
+        );
+        return None;
+    }
+    let ext = std::path::Path::new(rel)
         .extension()
         .and_then(|s| s.to_str())
         .map(|s| s.to_ascii_lowercase())
@@ -1866,35 +2006,19 @@ fn load_manifest_asset(
         );
         return None;
     }
-    let meta = match std::fs::metadata(&target) {
-        Ok(m) => m,
-        Err(e) => {
-            tracing::warn!(theme = %theme_id, field, asset = %rel, error = %e, "skipping theme asset: stat failed");
-            return None;
-        }
-    };
-    if meta.len() > MAX_THEME_ASSET_BYTES {
+    let Some(registered) = assets.get(rel) else {
         tracing::warn!(
             theme = %theme_id,
             field,
             asset = %rel,
-            bytes = meta.len(),
-            "skipping theme asset: exceeds size limit"
+            "skipping theme asset: missing, exceeds size limit, or outside theme root"
         );
         return None;
-    }
-    let bytes = match std::fs::read(&target) {
-        Ok(b) => b,
-        Err(e) => {
-            tracing::warn!(theme = %theme_id, field, asset = %rel, error = %e, "skipping theme asset: read failed");
-            return None;
-        }
     };
-    let hash = hex::encode(Sha256::digest(&bytes))[..8].to_string();
-    let url = format!("/theme-assets/{theme_id}/{rel}?v={hash}");
+    let url = format!("/theme-assets/{theme_id}/{rel}?v={}", registered.hash);
     Some(ThemeAsset {
         rel_path: rel.to_string(),
-        hash,
+        hash: registered.hash.clone(),
         url,
     })
 }
@@ -1909,7 +2033,7 @@ fn sanitize_manifest_label(raw: Option<String>) -> Option<String> {
 
 fn scan_theme_dir(
     dir: &std::path::Path,
-    candidates: &mut std::collections::HashMap<String, ThemeCandidate>,
+    candidates: &mut std::collections::HashMap<String, Vec<ThemeCandidate>>,
     order: &mut Vec<String>,
 ) {
     let entries = match std::fs::read_dir(dir) {
@@ -1975,13 +2099,13 @@ fn scan_theme_dir(
         if !candidates.contains_key(&id) {
             order.push(id.clone());
         }
-        candidates.insert(
-            id.clone(),
-            ThemeCandidate::Flat {
+        candidates
+            .entry(id.clone())
+            .or_default()
+            .push(ThemeCandidate::Flat {
                 id,
                 colors: Box::new(colors),
-            },
-        );
+            });
     }
 
     for (id, root, manifest_path) in plugin_dirs {
@@ -2020,155 +2144,151 @@ fn scan_theme_dir(
         };
         let mut tokens = manifest.tokens.unwrap_or_default();
         tokens.sanitize(&id);
+        let assets = scan_theme_assets(&id, &canonical_root);
         let stylesheet = manifest
             .stylesheet
             .as_deref()
-            .and_then(|rel| load_manifest_asset(&id, &canonical_root, rel, &["css"], "stylesheet"));
+            .and_then(|rel| load_manifest_asset(&id, &assets, rel, &["css"], "stylesheet"));
         let logo = manifest.logo.as_deref().and_then(|rel| {
-            load_manifest_asset(&id, &canonical_root, rel, &["svg", "png", "webp"], "logo")
+            load_manifest_asset(&id, &assets, rel, &["svg", "png", "webp"], "logo")
         });
         let favicon = manifest.favicon.as_deref().and_then(|rel| {
-            load_manifest_asset(
-                &id,
-                &canonical_root,
-                rel,
-                &["ico", "svg", "png", "webp"],
-                "favicon",
-            )
+            load_manifest_asset(&id, &assets, rel, &["ico", "svg", "png", "webp"], "favicon")
         });
         if !candidates.contains_key(&id) {
             order.push(id.clone());
         }
-        candidates.insert(
-            id.clone(),
-            ThemeCandidate::Directory(Box::new(DirectoryThemeCandidate {
-                id,
-                root_dir: canonical_root,
-                name: sanitize_manifest_label(manifest.name),
-                description: sanitize_manifest_label(manifest.description),
-                color_scheme: manifest.color_scheme,
-                extends: manifest.extends,
-                hide_title: manifest.hide_title,
-                flat_colors,
-                partial_colors: manifest.colors,
-                tokens,
-                stylesheet,
-                logo,
-                favicon,
-            })),
-        );
+        candidates
+            .entry(id.clone())
+            .or_default()
+            .push(ThemeCandidate::Directory(Box::new(
+                DirectoryThemeCandidate {
+                    id,
+                    name: sanitize_manifest_label(manifest.name),
+                    description: sanitize_manifest_label(manifest.description),
+                    color_scheme: manifest.color_scheme,
+                    extends: manifest.extends,
+                    hide_title: manifest.hide_title,
+                    flat_colors,
+                    partial_colors: manifest.colors,
+                    tokens,
+                    stylesheet,
+                    logo,
+                    favicon,
+                    assets,
+                },
+            )));
     }
 }
 
 fn resolve_candidate(
     id: &str,
-    candidates: &std::collections::HashMap<String, ThemeCandidate>,
+    candidates: &std::collections::HashMap<String, Vec<ThemeCandidate>>,
     builtins: &std::collections::HashMap<String, ThemeColors>,
     resolved: &mut std::collections::HashMap<String, ThemeDefinition>,
     visiting: &mut std::collections::HashSet<String>,
-    failed: &mut std::collections::HashSet<String>,
 ) -> Option<ThemeDefinition> {
     if let Some(done) = resolved.get(id) {
         return Some(done.clone());
     }
-    if failed.contains(id) {
-        return None;
-    }
-    let candidate = candidates.get(id)?;
-    let def = match candidate {
-        ThemeCandidate::Flat { id, colors } => {
-            ThemeDefinition::from_builtin(id, (**colors).clone())
-        }
-        ThemeCandidate::Directory(dir) => {
-            let DirectoryThemeCandidate {
-                id,
-                root_dir,
-                name,
-                description,
-                color_scheme,
-                extends,
-                hide_title,
-                flat_colors,
-                partial_colors,
-                tokens,
-                stylesheet,
-                logo,
-                favicon,
-            } = dir.as_ref();
-            if !visiting.insert(id.clone()) {
-                tracing::warn!(theme = %id, "skipping theme plugin: cyclic extends");
-                failed.insert(id.clone());
-                return None;
-            }
-            let base = if let Some(ref base_id) = extends {
-                if !is_valid_theme_name(base_id) {
-                    tracing::warn!(theme = %id, extends = %base_id, "skipping theme plugin: invalid extends name");
-                    visiting.remove(id);
-                    failed.insert(id.clone());
-                    return None;
-                }
-                if visiting.contains(base_id) {
-                    tracing::warn!(theme = %id, extends = %base_id, "skipping theme plugin: cyclic extends");
-                    visiting.remove(id);
-                    failed.insert(id.clone());
-                    return None;
-                }
-                match resolve_candidate(base_id, candidates, builtins, resolved, visiting, failed) {
-                    Some(b) => Some(b),
-                    None => {
-                        tracing::warn!(theme = %id, extends = %base_id, "skipping theme plugin: unknown or invalid base theme");
-                        visiting.remove(id);
-                        failed.insert(id.clone());
-                        return None;
-                    }
-                }
-            } else {
-                None
-            };
-            visiting.remove(id);
+    let stack = candidates.get(id)?;
 
-            let base_colors = if let Some(ref b) = base {
-                b.colors.clone()
-            } else if let Some(ref flat) = flat_colors {
-                flat.clone()
-            } else {
-                builtins
-                    .get("aurora")
-                    .cloned()
-                    .unwrap_or_else(|| builtin_presets()[0].1.clone())
-            };
-            let colors = match partial_colors {
-                Some(ref overrides) => overrides.apply_to(&base_colors),
-                None => base_colors,
-            };
-            let merged_tokens = match base {
-                Some(ref b) => tokens.merge_over(&b.tokens),
-                None => tokens.clone(),
-            };
-            ThemeDefinition {
-                id: id.clone(),
-                colors,
-                name: name.clone(),
-                description: description.clone(),
-                color_scheme: color_scheme.or_else(|| base.as_ref().and_then(|b| b.color_scheme)),
-                hide_title: hide_title
-                    .unwrap_or_else(|| base.as_ref().is_some_and(|b| b.hide_title)),
-                tokens: merged_tokens,
-                stylesheet: stylesheet
-                    .clone()
-                    .or_else(|| base.as_ref().and_then(|b| b.stylesheet.clone())),
-                logo: logo
-                    .clone()
-                    .or_else(|| base.as_ref().and_then(|b| b.logo.clone())),
-                favicon: favicon
-                    .clone()
-                    .or_else(|| base.as_ref().and_then(|b| b.favicon.clone())),
-                root_dir: Some(root_dir.clone()),
+    // Try highest-precedence candidate first; fall back down the stack on resolution failure.
+    for candidate in stack.iter().rev() {
+        let def = match candidate {
+            ThemeCandidate::Flat { id, colors } => {
+                ThemeDefinition::from_builtin(id, (**colors).clone())
             }
-        }
-    };
-    resolved.insert(def.id.clone(), def.clone());
-    Some(def)
+            ThemeCandidate::Directory(dir) => {
+                let DirectoryThemeCandidate {
+                    id,
+                    name,
+                    description,
+                    color_scheme,
+                    extends,
+                    hide_title,
+                    flat_colors,
+                    partial_colors,
+                    tokens,
+                    stylesheet,
+                    logo,
+                    favicon,
+                    assets,
+                } = dir.as_ref();
+                if !visiting.insert(id.clone()) {
+                    tracing::warn!(theme = %id, "skipping theme plugin: cyclic extends");
+                    continue;
+                }
+                let base = if let Some(ref base_id) = extends {
+                    if !is_valid_theme_name(base_id) {
+                        tracing::warn!(theme = %id, extends = %base_id, "skipping theme plugin: invalid extends name");
+                        visiting.remove(id);
+                        continue;
+                    }
+                    if visiting.contains(base_id) {
+                        tracing::warn!(theme = %id, extends = %base_id, "skipping theme plugin: cyclic extends");
+                        visiting.remove(id);
+                        continue;
+                    }
+                    match resolve_candidate(base_id, candidates, builtins, resolved, visiting) {
+                        Some(b) => Some(b),
+                        None => {
+                            tracing::warn!(theme = %id, extends = %base_id, "skipping theme plugin: unknown or invalid base theme");
+                            visiting.remove(id);
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                visiting.remove(id);
+
+                let base_colors = if let Some(ref b) = base {
+                    b.colors.clone()
+                } else if let Some(ref flat) = flat_colors {
+                    flat.clone()
+                } else {
+                    builtins
+                        .get("aurora")
+                        .cloned()
+                        .unwrap_or_else(|| builtin_presets()[0].1.clone())
+                };
+                let colors = match partial_colors {
+                    Some(ref overrides) => overrides.apply_to(&base_colors),
+                    None => base_colors,
+                };
+                let merged_tokens = match base {
+                    Some(ref b) => tokens.merge_over(&b.tokens),
+                    None => tokens.clone(),
+                };
+                ThemeDefinition {
+                    id: id.clone(),
+                    colors,
+                    name: name.clone(),
+                    description: description.clone(),
+                    color_scheme: color_scheme
+                        .or_else(|| base.as_ref().and_then(|b| b.color_scheme)),
+                    hide_title: hide_title
+                        .unwrap_or_else(|| base.as_ref().is_some_and(|b| b.hide_title)),
+                    tokens: merged_tokens,
+                    stylesheet: stylesheet
+                        .clone()
+                        .or_else(|| base.as_ref().and_then(|b| b.stylesheet.clone())),
+                    logo: logo
+                        .clone()
+                        .or_else(|| base.as_ref().and_then(|b| b.logo.clone())),
+                    favicon: favicon
+                        .clone()
+                        .or_else(|| base.as_ref().and_then(|b| b.favicon.clone())),
+                    assets: assets.clone(),
+                }
+            }
+        };
+        resolved.insert(def.id.clone(), def.clone());
+        return Some(def);
+    }
+
+    None
 }
 
 /// Strict allowlist for theme ids (alphanumeric + `_` + `-`, 1-64 chars).
@@ -2194,19 +2314,20 @@ pub fn load_theme_definitions(
 ) -> Vec<ThemeDefinition> {
     let mut order: Vec<String> = Vec::new();
     let mut builtins = std::collections::HashMap::new();
-    let mut candidates = std::collections::HashMap::new();
+    let mut candidates: std::collections::HashMap<String, Vec<ThemeCandidate>> =
+        std::collections::HashMap::new();
 
     for (name, colors) in builtin_presets() {
         let id = name.to_string();
         order.push(id.clone());
         builtins.insert(id.clone(), colors.clone());
-        candidates.insert(
-            id.clone(),
-            ThemeCandidate::Flat {
+        candidates
+            .entry(id.clone())
+            .or_default()
+            .push(ThemeCandidate::Flat {
                 id,
                 colors: Box::new(colors),
-            },
-        );
+            });
     }
 
     scan_theme_dir(&static_path.join("themes"), &mut candidates, &mut order);
@@ -2224,34 +2345,17 @@ pub fn load_theme_definitions(
 
     let mut resolved = std::collections::HashMap::new();
     let mut visiting = std::collections::HashSet::new();
-    let mut failed = std::collections::HashSet::new();
     let mut output = Vec::with_capacity(order.len());
 
     for id in order {
-        if let Some(def) = resolve_candidate(
-            &id,
-            &candidates,
-            &builtins,
-            &mut resolved,
-            &mut visiting,
-            &mut failed,
-        ) {
+        if let Some(def) =
+            resolve_candidate(&id, &candidates, &builtins, &mut resolved, &mut visiting)
+        {
             output.push(def);
-        } else if let Some(builtin_colors) = builtins.get(&id) {
-            // Preserve the built-in if a broken plugin tried to override it.
-            output.push(ThemeDefinition::from_builtin(&id, builtin_colors.clone()));
         }
     }
 
     output
-}
-
-#[allow(dead_code)]
-pub fn load_themes(static_path: &std::path::Path) -> Vec<(String, ThemeColors)> {
-    load_theme_definitions(static_path, None)
-        .into_iter()
-        .map(|def| (def.id, def.colors))
-        .collect()
 }
 
 // Internationalization ([i18n])
@@ -2962,9 +3066,9 @@ mod tests {
         // order). Existing deployments upgrading to 1.7.1 see no change.
         let tmp = std::env::temp_dir().join(format!("rustguac-test-{}", std::process::id()));
         std::fs::create_dir_all(&tmp).unwrap();
-        let themes = load_themes(&tmp);
+        let themes = load_theme_definitions(&tmp, None);
         assert_eq!(themes.len(), builtin_presets().len());
-        let names: Vec<&str> = themes.iter().map(|(n, _)| n.as_str()).collect();
+        let names: Vec<&str> = themes.iter().map(|d| d.id.as_str()).collect();
         let builtin_names: Vec<&str> = builtin_presets().iter().map(|(n, _)| *n).collect();
         assert_eq!(names, builtin_names);
         std::fs::remove_dir_all(&tmp).ok();
@@ -2977,9 +3081,9 @@ mod tests {
         let themes_dir = tmp.join("themes");
         std::fs::create_dir_all(&themes_dir).unwrap();
         std::fs::write(themes_dir.join("custom-brand.toml"), theme_toml("#ff00ff")).unwrap();
-        let themes = load_themes(&tmp);
-        let custom = themes.iter().find(|(n, _)| n == "custom-brand").unwrap();
-        assert_eq!(custom.1.primary, "#ff00ff");
+        let themes = load_theme_definitions(&tmp, None);
+        let custom = themes.iter().find(|d| d.id == "custom-brand").unwrap();
+        assert_eq!(custom.colors.primary, "#ff00ff");
         // All built-ins still present and unchanged.
         assert_eq!(themes.len(), builtin_presets().len() + 1);
         std::fs::remove_dir_all(&tmp).ok();
@@ -2993,9 +3097,9 @@ mod tests {
         let themes_dir = tmp.join("themes");
         std::fs::create_dir_all(&themes_dir).unwrap();
         std::fs::write(themes_dir.join("aurora.toml"), theme_toml("#abcdef")).unwrap();
-        let themes = load_themes(&tmp);
-        let aurora = themes.iter().find(|(n, _)| n == "aurora").unwrap();
-        assert_eq!(aurora.1.primary, "#abcdef");
+        let themes = load_theme_definitions(&tmp, None);
+        let aurora = themes.iter().find(|d| d.id == "aurora").unwrap();
+        assert_eq!(aurora.colors.primary, "#abcdef");
         // Count is unchanged (override, not addition).
         assert_eq!(themes.len(), builtin_presets().len());
         std::fs::remove_dir_all(&tmp).ok();
@@ -3021,11 +3125,11 @@ mod tests {
         }
         // One valid sentinel to confirm the loader is otherwise working.
         std::fs::write(themes_dir.join("ok-theme.toml"), theme_toml("#222222")).unwrap();
-        let themes = load_themes(&tmp);
-        assert!(themes.iter().any(|(n, _)| n == "ok-theme"));
+        let themes = load_theme_definitions(&tmp, None);
+        assert!(themes.iter().any(|d| d.id == "ok-theme"));
         for bad_name in ["with space", "<script>", "..hidden", &"x".repeat(65)] {
             assert!(
-                !themes.iter().any(|(n, _)| n == bad_name),
+                !themes.iter().any(|d| d.id == bad_name),
                 "invalid name should be rejected: {bad_name}"
             );
         }
@@ -3042,9 +3146,9 @@ mod tests {
         std::fs::create_dir_all(&themes_dir).unwrap();
         std::fs::write(themes_dir.join("bad.toml"), "this is = not\nvalid toml [[[").unwrap();
         std::fs::write(themes_dir.join("good.toml"), theme_toml("#333333")).unwrap();
-        let themes = load_themes(&tmp);
-        assert!(themes.iter().any(|(n, _)| n == "good"));
-        assert!(!themes.iter().any(|(n, _)| n == "bad"));
+        let themes = load_theme_definitions(&tmp, None);
+        assert!(themes.iter().any(|d| d.id == "good"));
+        assert!(!themes.iter().any(|d| d.id == "bad"));
         std::fs::remove_dir_all(&tmp).ok();
     }
 
@@ -3161,7 +3265,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn i18n_config_toml_defaults_and_overrides() {
         let bare: Config = toml::from_str("").unwrap();
         assert!(bare.i18n.is_none());
@@ -3217,6 +3320,8 @@ mod tests {
             "URL (https://evil.example/a.png)",
             "expression(alert(1))",
             "@import 'evil.css'",
+            r"\75rl(https://evil.example/x)",
+            r"foo\bar",
         ] {
             assert!(
                 !validate_css_value(bad),
@@ -3457,5 +3562,36 @@ mod tests {
         assert_eq!(preset, "catppuccin-macchiato");
         assert_eq!(colors.primary, "#123456");
     }
+
+    #[test]
+    fn load_theme_definitions_falls_back_to_lower_disk_theme_on_resolution_failure() {
+        let static_dir = temp_theme_dir("fallback-static");
+        let ext_dir = temp_theme_dir("fallback-ext");
+        std::fs::create_dir_all(static_dir.join("themes")).unwrap();
+        std::fs::create_dir_all(ext_dir.join("acme")).unwrap();
+        std::fs::create_dir_all(ext_dir.join("self-ovr")).unwrap();
+
+        std::fs::write(static_dir.join("themes/acme.toml"), theme_toml("#112233")).unwrap();
+        std::fs::write(ext_dir.join("acme/theme.toml"), r#"extends = "missing""#).unwrap();
+
+        std::fs::write(
+            static_dir.join("themes/self-ovr.toml"),
+            theme_toml("#445566"),
+        )
+        .unwrap();
+        std::fs::write(
+            ext_dir.join("self-ovr/theme.toml"),
+            r#"extends = "self-ovr""#,
+        )
+        .unwrap();
+
+        let defs = load_theme_definitions(&static_dir, Some(&ext_dir));
+        let acme = defs.iter().find(|d| d.id == "acme").unwrap();
+        assert_eq!(acme.colors.primary, "#112233");
+        let self_ovr = defs.iter().find(|d| d.id == "self-ovr").unwrap();
+        assert_eq!(self_ovr.colors.primary, "#445566");
+
+        std::fs::remove_dir_all(&static_dir).ok();
+        std::fs::remove_dir_all(&ext_dir).ok();
     }
 }

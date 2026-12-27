@@ -213,13 +213,15 @@ Note on `launch.html`: since `static/theme.js` was extracted, `launch.html` also
 
 ### Asset security and caching
 
-Plugin assets are served from `/theme-assets/{theme_id}/{*path}` with:
+Allowlisted plugin assets are indexed and hashed once at startup and streamed from disk on request via `/theme-assets/{theme_id}/{*path}` with:
 
 - Extension allowlist: `.css`, `.svg`, `.png`, `.webp`, `.ico`, `.woff2`, `.woff` (`.js`, `.mjs`, `.html`, `.htm`, and unknown extensions return `404`).
 - Canonical path containment: `.`, `..`, backslashes, and symlinks pointing outside the theme root return `404`.
 - `X-Content-Type-Options: nosniff` on all responses, and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'` on direct `.svg` responses.
 - `Cache-Control: public, max-age=31536000, immutable` when `?v=` matches the startup 8-hex SHA-256 hash; `Cache-Control: no-cache` otherwise.
-- Unsafe `[tokens]` values containing control characters, `;`, `{`, `}`, `<`, `>`, `url(`, `expression(`, or `@import` are dropped with a warning log.
+- Unsafe `[tokens]` values containing control characters, `\`, `;`, `{`, `}`, `<`, `>`, `url(`, `expression(`, or `@import` are dropped with a warning log.
+
+`/theme-assets/` is unauthenticated and serves allowlisted assets for all loaded theme directories (including presets hidden by `allowed_presets`, so inherited assets resolve). Do not place private files in a theme directory.
 
 ### External `themes_dir` and Docker
 

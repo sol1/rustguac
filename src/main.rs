@@ -44,7 +44,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use tower::{Layer, ServiceExt};
 use tower_governor::{governor::GovernorConfigBuilder, GovernorLayer};
-use tower_http::services::ServeDir;
+use tower_http::services::{ServeDir, ServeFile};
 use tracing_subscriber::EnvFilter;
 
 #[derive(Parser)]
@@ -1416,9 +1416,9 @@ async fn run_server(config: Config, database: Db) {
     let rdp_printing_allowed =
         RdpPrintingAllowed(config.rdp.as_ref().is_some_and(|rdp| rdp.allow_printing));
     let site_title = SiteTitle(config.site_title.clone());
-    let (theme_data, theme_asset_roots) =
+    let (theme_data, theme_assets) =
         api::ThemeData::from_config(config.theme.as_ref(), &static_path);
-let i18n_data = i18n::I18nData::from_config(config.i18n.as_ref(), &static_path);
+    let i18n_data = i18n::I18nData::from_config(config.i18n.as_ref(), &static_path);
     if i18n_data.locales.len() > 1 {
         tracing::info!(
             count = i18n_data.locales.len(),
@@ -2086,7 +2086,7 @@ let i18n_data = i18n::I18nData::from_config(config.i18n.as_ref(), &static_path);
         .layer(Extension(site_title))
         .layer(Extension(theme_data))
         .layer(Extension(i18n_data))
-        .layer(Extension(theme_asset_roots))
+        .layer(Extension(theme_assets))
         .layer(Extension(trusted_proxies))
         .layer(Extension(branded_pages))
         // Static assets carry Last-Modified and an ETag from ServeDir but no
@@ -2578,58 +2578,55 @@ struct ThemeAssetQuery {
     v: Option<String>,
 }
 
-/// Serve allowlisted declarative assets for registered directory theme plugins.
+/// Serve pre-indexed, allowlisted declarative assets for registered directory theme plugins.
 async fn serve_theme_asset(
     axum::extract::Path((theme_id, rel_path)): axum::extract::Path<(String, String)>,
     axum::extract::Query(query): axum::extract::Query<ThemeAssetQuery>,
-    Extension(roots): Extension<api::ThemeAssetRoots>,
+    Extension(assets): Extension<api::ThemeAssets>,
+    req: axum::extract::Request,
 ) -> axum::response::Response {
-    use axum::http::{header, StatusCode};
+    use axum::http::{header, HeaderValue, StatusCode};
     use axum::response::IntoResponse;
-    use sha2::{Digest, Sha256};
+    use tower::ServiceExt;
 
-    if !config::is_valid_theme_name(&theme_id) {
+    if !config::is_valid_theme_name(&theme_id) || !config::validate_theme_asset_rel_path(&rel_path)
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
-    let Some(root) = roots.0.get(&theme_id) else {
+    let Some(asset) = assets
+        .0
+        .get(&theme_id)
+        .and_then(|theme_map| theme_map.get(&rel_path))
+    else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(target) = config::resolve_theme_asset_path(root, &rel_path) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let Some(content_type) = config::is_allowed_theme_asset_ext(&target) else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    if !matches!(
-        tokio::fs::metadata(&target).await,
-        Ok(m) if m.is_file() && m.len() <= config::MAX_THEME_ASSET_BYTES
-    ) {
-        return StatusCode::NOT_FOUND.into_response();
+    let Ok(resp) = ServeFile::new(&asset.canonical_path).oneshot(req).await;
+    let mut response = resp.into_response();
+    if !(response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED) {
+        return response;
     }
-    let bytes = match tokio::fs::read(&target).await {
-        Ok(b) => b,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
-    };
-    let hash = hex::encode(Sha256::digest(&bytes))[..8].to_string();
-    let cache_control = if query.v.as_deref() == Some(hash.as_str()) {
+    let cache_control = if query.v.as_deref() == Some(asset.hash.as_str()) {
         IMMUTABLE_CACHE
     } else {
         "no-cache"
     };
-    let mut response = (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            (header::CACHE_CONTROL, cache_control),
-        ],
-        bytes,
-    )
-        .into_response();
-    if content_type == "image/svg+xml" {
-        response.headers_mut().insert(
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(asset.content_type),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    if asset.content_type == "image/svg+xml" {
+        headers.insert(
             header::CONTENT_SECURITY_POLICY,
-            axum::http::HeaderValue::from_static(SVG_ASSET_CSP),
+            HeaderValue::from_static(SVG_ASSET_CSP),
         );
         response.extensions_mut().insert(ThemeSvgAsset);
     }
@@ -3546,7 +3543,7 @@ mod tests {
             std::env::temp_dir().join(format!("rustguac-theme-http-{}", uuid::Uuid::new_v4()));
         let outside =
             std::env::temp_dir().join(format!("rustguac-theme-outside-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(tmp.join("themes/acme")).unwrap();
+        std::fs::create_dir_all(tmp.join("themes/acme/fonts")).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
 
         let css_bytes = b"body { letter-spacing: 0.01em; }";
@@ -3559,7 +3556,7 @@ mod tests {
         std::fs::write(tmp.join("themes/acme/override.css"), css_bytes).unwrap();
         std::fs::write(tmp.join("themes/acme/logo.svg"), svg_bytes).unwrap();
         std::fs::write(tmp.join("themes/acme/badge.png"), png_bytes).unwrap();
-        std::fs::write(tmp.join("themes/acme/ui.woff2"), woff2_bytes).unwrap();
+        std::fs::write(tmp.join("themes/acme/fonts/ui.woff2"), woff2_bytes).unwrap();
         std::fs::write(tmp.join("themes/acme/evil.js"), b"alert(1)").unwrap();
         std::fs::write(tmp.join("themes/acme/evil.mjs"), b"export default 1").unwrap();
         std::fs::write(tmp.join("themes/acme/index.html"), b"<html></html>").unwrap();
@@ -3597,7 +3594,7 @@ mod tests {
             hide_title: Some(true),
             ..Default::default()
         };
-        let (theme_data, theme_roots) = api::ThemeData::from_config(Some(&cfg), &tmp);
+        let (theme_data, theme_assets) = api::ThemeData::from_config(Some(&cfg), &tmp);
         assert_eq!(theme_data.effective_logo_url(), Some("/global-logo.svg"));
 
         let app = axum::Router::new()
@@ -3610,7 +3607,7 @@ mod tests {
             .layer(Extension(api::OidcHandle(None)))
             .layer(Extension(api::SiteTitle("rustguac".to_string())))
             .layer(Extension(theme_data))
-            .layer(Extension(theme_roots))
+            .layer(Extension(theme_assets))
             .layer(Extension(i18n::I18nData::from_config(None, &tmp)))
             .layer(Extension(api::DriveConfigured {
                 configured: false,
@@ -3677,7 +3674,7 @@ mod tests {
                 "text/css; charset=utf-8",
             ),
             ("/theme-assets/acme/badge.png", "image/png"),
-            ("/theme-assets/acme/ui.woff2", "font/woff2"),
+            ("/theme-assets/acme/fonts/ui.woff2", "font/woff2"),
         ] {
             let resp = app
                 .clone()
@@ -3693,6 +3690,25 @@ mod tests {
             assert_eq!(resp.headers()[header::CONTENT_TYPE], mime, "{path}");
             assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-cache", "{path}");
         }
+
+        // Hash comparison uses the startup snapshot even if the file changes on disk.
+        std::fs::write(
+            tmp.join("themes/acme/override.css"),
+            b"body { color: red; }",
+        )
+        .unwrap();
+        let after_edit = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(format!("/theme-assets/acme/override.css?v={css_hash}"))
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(after_edit.status(), StatusCode::OK);
+        assert_eq!(after_edit.headers()[header::CACHE_CONTROL], IMMUTABLE_CACHE);
 
         // SVG keeps restrictive CSP even after security_headers middleware runs.
         let svg_resp = app
