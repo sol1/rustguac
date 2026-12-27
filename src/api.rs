@@ -949,12 +949,14 @@ pub async fn system_status(
 }
 
 /// GET /api/auth/status — Returns whether OIDC is enabled. No auth required.
+#[allow(clippy::too_many_arguments)]
 pub async fn auth_status(
     Extension(oidc_enabled): Extension<OidcEnabled>,
     Extension(oidc_auto_login): Extension<OidcAutoLogin>,
     Extension(oidc): Extension<OidcHandle>,
     Extension(site_title): Extension<SiteTitle>,
     Extension(theme): Extension<ThemeData>,
+    Extension(i18n): Extension<crate::i18n::I18nData>,
     Extension(drive_configured): Extension<DriveConfigured>,
     Extension(rdp_printing_allowed): Extension<RdpPrintingAllowed>,
 ) -> impl IntoResponse {
@@ -993,7 +995,48 @@ pub async fn auth_status(
     if let Some(ref url) = theme.logo_url {
         resp["theme"]["logo_url"] = json!(url);
     }
+    resp["i18n"] = json!({
+        "default_locale": i18n.default_locale,
+        "detect_browser": i18n.detect_browser,
+        "locales": i18n.locales,
+    });
     Json(resp)
+}
+
+/// Query parameters for `GET /api/locales/{code}`.
+#[derive(Debug, Deserialize, Default)]
+pub struct LocaleQuery {
+    #[serde(default)]
+    pub v: Option<String>,
+}
+
+/// GET /api/locales/{code}: serves a locale catalog JSON without auth so
+/// pre-login and popup splash pages can translate before sign-in.
+pub async fn get_locale(
+    Path(code): Path<String>,
+    Query(query): Query<LocaleQuery>,
+    Extension(i18n): Extension<crate::i18n::I18nData>,
+) -> impl IntoResponse {
+    use axum::http::header;
+
+    let Some((json, immutable)) = i18n.lookup_catalog(&code, query.v.as_deref()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let cache_control = if immutable {
+        "public, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, "application/json"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CACHE_CONTROL, cache_control),
+        ],
+        json.to_string(),
+    )
+        .into_response()
 }
 
 /// Site title from config, shared via Extension.

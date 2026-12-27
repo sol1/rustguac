@@ -1045,14 +1045,25 @@ Returns an array of audit events with fields: `created_at`, `user_email`, `token
 
 ### `GET /api/auth/status`
 
-No authentication required. Returns whether OIDC is enabled and the site title.
+No authentication required. Returns whether OIDC is enabled, the site title, and available `i18n` locale metadata (`default_locale`, `detect_browser`, and `locales` entries).
 
 ```json
 {
   "oidc_enabled": true,
-  "site_title": "rustguac"
+  "site_title": "rustguac",
+  "i18n": {
+    "default_locale": "en",
+    "detect_browser": true,
+    "locales": [
+      { "code": "en", "name": "English", "english_name": "English", "dir": "ltr", "hash": "" }
+    ]
+  }
 }
 ```
+
+### `GET /api/locales/{code}`
+
+No authentication required. Serves the preloaded JSON catalog for a registered locale code (`Content-Type: application/json`, `X-Content-Type-Options: nosniff`). Sends `Cache-Control: public, max-age=31536000, immutable` when `?v=` matches the locale's startup hash, `Cache-Control: no-cache` otherwise, and `404` for unknown or invalid codes. See [i18n.md](i18n.md).
 
 ### `GET /api/me`
 

@@ -268,6 +268,18 @@ Place the logo file in the `static_path` directory (e.g. `/opt/rustguac/static/a
 -v /path/to/acme-logo.png:/opt/rustguac/static/acme-logo.png:ro
 ```
 
+## `[i18n]` section
+
+Configures disk-loaded UI translations. All fields are optional; when omitted and no extra locale files exist, rustguac stays in inline English with no extra requests.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `default_locale` | string | `"en"` | Default locale code when no user or browser choice matches. |
+| `locales_dir` | string | (unset) | External directory of `<lang>.json` or `<lang>/locale.json` packs. Overrides `<static_path>/locales/`. |
+| `detect_browser` | bool | `true` | Match `navigator.languages` before falling back to `default_locale`. |
+
+See [i18n.md](i18n.md) for the pack format, precedence rules, and Docker mount example.
+
 ## `[recording]` section
 
 Controls session recording behaviour and disk management.

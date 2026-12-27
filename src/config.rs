@@ -648,6 +648,7 @@ pub struct Config {
     pub vault_local: Option<VaultConfig>,
     pub drive: Option<DriveConfig>,
     pub theme: Option<ThemeConfig>,
+    pub i18n: Option<I18nConfig>,
     pub recording: Option<RecordingConfig>,
     pub vdi: Option<VdiConfig>,
     pub rdp: Option<RdpConfig>,
@@ -1546,6 +1547,36 @@ pub fn load_themes(static_path: &std::path::Path) -> Vec<(String, ThemeColors)> 
     themes
 }
 
+// Internationalization ([i18n])
+
+fn default_detect_browser() -> bool {
+    true
+}
+
+/// Optional `[i18n]` section in `config.toml`.
+#[derive(Debug, Deserialize, Clone)]
+pub struct I18nConfig {
+    /// Default locale code for visitors without a browser preference (default: `"en"`).
+    #[serde(default)]
+    pub default_locale: Option<String>,
+    /// Optional external directory containing `<lang>.json` or `<lang>/locale.json` packs.
+    #[serde(default)]
+    pub locales_dir: Option<PathBuf>,
+    /// Honor the browser's `Accept-Language` / `navigator.languages` when no explicit choice is saved.
+    #[serde(default = "default_detect_browser")]
+    pub detect_browser: bool,
+}
+
+impl Default for I18nConfig {
+    fn default() -> Self {
+        Self {
+            default_locale: None,
+            locales_dir: None,
+            detect_browser: true,
+        }
+    }
+}
+
 fn default_listen_addr() -> String {
     "127.0.0.1:8089".into()
 }
@@ -1682,6 +1713,7 @@ impl Default for Config {
             vault_local: None,
             drive: None,
             theme: None,
+            i18n: None,
             recording: None,
             vdi: None,
             rdp: None,
@@ -2419,5 +2451,38 @@ mod tests {
         assert!(!is_valid_theme_name("with!bang"));
         assert!(!is_valid_theme_name(&"x".repeat(65)));
         assert!(is_valid_theme_name(&"x".repeat(64)));
+    }
+
+    #[test]
+    fn i18n_config_toml_defaults_and_overrides() {
+        let bare: Config = toml::from_str("").unwrap();
+        assert!(bare.i18n.is_none());
+        assert!(I18nConfig::default().detect_browser);
+
+        let empty_section: Config = toml::from_str("[i18n]\n").unwrap();
+        let cfg = empty_section.i18n.unwrap();
+        assert!(cfg.detect_browser);
+        assert!(cfg.default_locale.is_none());
+        assert!(cfg.locales_dir.is_none());
+
+        let disabled: Config = toml::from_str("[i18n]\ndetect_browser = false\n").unwrap();
+        assert!(!disabled.i18n.unwrap().detect_browser);
+
+        let full: Config = toml::from_str(
+            r#"
+            [i18n]
+            default_locale = "ru"
+            locales_dir = "/etc/rustguac/locales"
+            detect_browser = true
+            "#,
+        )
+        .unwrap();
+        let full_cfg = full.i18n.unwrap();
+        assert_eq!(full_cfg.default_locale.as_deref(), Some("ru"));
+        assert_eq!(
+            full_cfg.locales_dir.as_deref(),
+            Some(std::path::Path::new("/etc/rustguac/locales"))
+        );
+        assert!(full_cfg.detect_browser);
     }
 }
