@@ -151,7 +151,16 @@ function makeEnv(options = {}) {
         log() {}
     };
 
-    const window = { document, localStorage, navigator, fetch, CustomEvent, console: consoleProxy, Intl };
+    const session = new Map();
+    const sessionStorage = {
+        getItem(k) { return session.has(k) ? session.get(k) : null; },
+        setItem(k, v) { session.set(k, String(v)); }
+    };
+    if (options.brokenStorage) {
+        localStorage.setItem = () => { throw new Error('quota'); };
+    }
+    const location = { reloads: 0, reload() { this.reloads++; } };
+    const window = { document, localStorage, sessionStorage, location, navigator, fetch, CustomEvent, console: consoleProxy, Intl };
     const ctx = vm.createContext({ window, document, localStorage, navigator, fetch, CustomEvent, console: consoleProxy, Intl });
     vm.runInContext(i18nSrc, ctx, { filename: 'static/i18n.js' });
 
@@ -164,6 +173,8 @@ function makeEnv(options = {}) {
         events,
         fetchCalls,
         warnings,
+        location,
+        session,
         getInnerHtmlWrites: () => innerHtmlWrites,
         fireDomReady() {
             const list = docListeners.get('DOMContentLoaded') || [];
@@ -456,6 +467,61 @@ function makeEnv(options = {}) {
     assert.equal(env.fetchCalls.length, 0);
     assert.equal(env.warnings.length, 0);
     assert.equal(env.window.rgLocale(), 'en');
+}
+
+// 8. English plural forms as the fallback.
+{
+    const env = makeEnv();
+    const forms = { one: '{count} entry', other: '{count} entries' };
+    assert.equal(env.window.rgT('x.count', { count: 1 }, forms), '1 entry');
+    assert.equal(env.window.rgT('x.count', { count: 3 }, forms), '3 entries');
+    assert.equal(env.window.rgT('x.count', null, forms), '{count} entries');
+}
+
+// 9. Reload once when a different catalog activates, never in a loop.
+{
+    const catalog = { _meta: { code: 'ru', name: 'Русский' }, strings: { hello: 'Привет' } };
+    const meta = { default_locale: 'en', locales: [{ code: 'en', name: 'English', hash: '' }, { code: 'ru', name: 'Русский', hash: 'r1' }] };
+    const fetchHandler = async () => ({ ok: true, json: async () => catalog });
+    const ru = { navigator: { language: 'ru-RU', languages: ['ru-RU'] }, fetchHandler };
+
+    // First visit in Russian: the page was drawn in English, so reload once.
+    const first = makeEnv(ru);
+    await first.window.rgInitI18n(meta);
+    assert.equal(first.location.reloads, 1);
+
+    // The reloaded page starts with the saved catalog: no second reload.
+    const again = makeEnv({ ...ru, storage: Object.fromEntries(first.store) });
+    await again.window.rgInitI18n(meta);
+    assert.equal(again.location.reloads, 0);
+
+    // A pack updated on the server (new hash) reloads once more.
+    const updated = makeEnv({ ...ru, storage: Object.fromEntries(first.store) });
+    await updated.window.rgInitI18n({ ...meta, locales: [meta.locales[0], { code: 'ru', name: 'Русский', hash: 'r2' }] });
+    assert.equal(updated.location.reloads, 1);
+
+    // English with nothing cached never reloads.
+    const en = makeEnv();
+    await en.window.rgInitI18n(meta);
+    assert.equal(en.location.reloads, 0);
+
+    // A catalog that cannot be saved would reload forever, so it does not reload.
+    const broken = makeEnv({ ...ru, brokenStorage: true });
+    await broken.window.rgInitI18n(meta);
+    assert.equal(broken.window.rgT('hello'), 'Привет');
+    assert.equal(broken.location.reloads, 0);
+
+    // The same switch is not repeated in one tab even if the cache is lost.
+    const repeat = makeEnv(ru);
+    repeat.session.set('rustguac_i18n_reloaded', 'ru:r1');
+    await repeat.window.rgInitI18n(meta);
+    assert.equal(repeat.location.reloads, 0);
+
+    // Pages that must not reload (a live session) opt out.
+    const live = makeEnv(ru);
+    await live.window.rgInitI18n(meta, { reload: false });
+    assert.equal(live.window.rgT('hello'), 'Привет');
+    assert.equal(live.location.reloads, 0);
 }
 
 console.log('i18n-runtime.mjs: all checks passed');

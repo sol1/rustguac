@@ -122,6 +122,7 @@
             .btn-small { padding: 0 var(--s-1); }
         }
     </style>
+    <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
 
     <!-- Guacamole JS modules (same as client.html) -->
@@ -168,21 +169,21 @@
         <h1>rustguac</h1>
     </div>
     <nav>
-        <a href="/connections.html">Connections</a>
-        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc">Sessions</a>
-        <a href="/recordings.html" class="active" data-perm="recordings.view">Recordings</a>
-        <a href="/reports.html" id="reports-link" data-perm="reports.view">Reports</a>
-        <a href="/docs.html">Docs</a>
-        <a href="/tokens.html" id="tokens-link" data-perm="tokens.self">Tokens</a>
-        <a href="/admin.html" id="admin-link" data-perm="admin.users">Admin</a>
-        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables"><span class="nav-key">&#128273;</span> Credentials</a>
-        <span id="user-menu-wrapper"><a href="#" id="logout-item">Logout</a><span id="user-menu-btn" title="Preferences">&#9881; Settings</span><div id="user-menu"><div class="um-section-label">Theme</div><div id="um-theme-list"></div></div></span>
+        <a href="/connections.html" data-i18n="nav.connections">Connections</a>
+        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc" data-i18n="nav.sessions">Sessions</a>
+        <a href="/recordings.html" class="active" data-perm="recordings.view" data-i18n="nav.recordings">Recordings</a>
+        <a href="/reports.html" id="reports-link" data-perm="reports.view" data-i18n="nav.reports">Reports</a>
+        <a href="/docs.html" data-i18n="nav.docs">Docs</a>
+        <a href="/tokens.html" id="tokens-link" data-perm="tokens.self" data-i18n="nav.tokens">Tokens</a>
+        <a href="/admin.html" id="admin-link" data-perm="admin.users" data-i18n="nav.admin">Admin</a>
+        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
+        <span id="user-menu-wrapper"><a href="#" id="logout-item" data-i18n="nav.logout">Logout</a><span id="user-menu-btn" title="Preferences" data-i18n-title="nav.settings_tip">&#9881; <span data-i18n="nav.settings">Settings</span></span><div id="user-menu"><div class="um-section-label" data-i18n="settings.theme">Theme</div><div id="um-theme-list"></div></div></span>
     </nav>
 
     <div id="player-section">
         <div id="player-header">
             <span id="player-title"></span>
-            <button id="player-close">&#x2715; close</button>
+            <button id="player-close">&#x2715; <span data-i18n="recordings.player.close">close</span></button>
         </div>
         <div id="player-display"></div>
         <div id="player-controls">
@@ -197,7 +198,7 @@
 
     <div style="max-width:1200px;margin-bottom:1em">
         <div class="list-tools">
-            <input type="text" id="rec-search" placeholder="Search recordings (user, entry, folder&#8230;)" class="list-search">
+            <input type="text" id="rec-search" placeholder="Search recordings (user, entry, folder&#8230;)" data-i18n-placeholder="recordings.search" class="list-search">
             <div id="rec-filters"></div>
         </div>
     </div>
@@ -205,8 +206,8 @@
     <div id="rec-pagination" style="max-width:1200px;margin-top:0.8em;font-family:monospace;font-size:0.9em"></div>
 
     <div id="typescript-section" style="display:none;max-width:1200px;margin-top:2em">
-        <h2 style="margin-bottom:0.2em">SSH Typescripts</h2>
-        <p style="color:var(--text-muted);font-size:0.9em;margin-top:0;max-width:70ch">
+        <h2 style="margin-bottom:0.2em" data-i18n="recordings.typescripts.title">SSH Typescripts</h2>
+        <p style="color:var(--text-muted);font-size:0.9em;margin-top:0;max-width:70ch" data-i18n="recordings.typescripts.intro">
             Plain-text audit logs of SSH terminal sessions. Listed here for
             accountability; the content is not downloadable through the web UI.
             Retrieving a typescript requires direct access to the rustguac host
@@ -220,9 +221,11 @@
     <script>
         var _ub=document.getElementById('user-menu-btn');if(_ub)_ub.addEventListener('click',function(e){e.stopPropagation();var m=document.getElementById('user-menu');m.style.display=m.style.display==='block'?'none':'block'});document.addEventListener('click',function(){var m=document.getElementById('user-menu');if(m)m.style.display='none'});
         fetch('/api/auth/status').then(function(r){return r.json()}).then(function(d){
-            if(d.site_title){document.title=d.site_title+' - Recordings';document.querySelector('h1').textContent=d.site_title;}
+            if(d.site_title){document.title=rgT('recordings.page_title', { site: d.site_title }, '{site} - Recordings');document.querySelector('h1').textContent=d.site_title;}
             initTheme(d.theme);
+            rgInitI18n(d && d.i18n);
         });
+        document.title = rgT('recordings.page_title', { site: 'rustguac' }, '{site} - Recordings');
         var apiKey = sessionStorage.getItem('rustguac_api_key');
 
         // Check auth: either API key or cookie
@@ -278,9 +281,9 @@
             return '<span class="entry-name">' + escapeHtml(m[1]) + '</span><span class="entry-sub">' + escapeHtml(m[2]) + '</span>';
         }
         function formatBytes(bytes) {
-            if (bytes < 1024) return bytes + ' B';
-            if (bytes < 1048576) return (bytes / 1024).toFixed(1) + ' KB';
-            return (bytes / 1048576).toFixed(1) + ' MB';
+            if (bytes < 1024) return rgT('recordings.size.b', { n: bytes }, '{n} B');
+            if (bytes < 1048576) return rgT('recordings.size.kb', { n: (bytes / 1024).toFixed(1) }, '{n} KB');
+            return rgT('recordings.size.mb', { n: (bytes / 1048576).toFixed(1) }, '{n} MB');
         }
 
         function formatTime(ms) {
@@ -332,12 +335,12 @@
             if (tsPage > pages) tsPage = pages;
             if (tsPage < 1) tsPage = 1;
             var slice = tsItems.slice((tsPage - 1) * PAGE_SIZE, (tsPage - 1) * PAGE_SIZE + PAGE_SIZE);
-            var html = '<table><thead><tr><th>Name</th><th>Size</th><th>Date</th></tr></thead><tbody>';
+            var html = '<table><thead><tr><th>' + escapeHtml(rgT('recordings.field.name', null, 'Name')) + '</th><th>' + escapeHtml(rgT('recordings.field.size', null, 'Size')) + '</th><th>' + escapeHtml(rgT('recordings.field.date', null, 'Date')) + '</th></tr></thead><tbody>';
             slice.forEach(function(t) {
                 var date = t.modified ? new Date(t.modified).toLocaleString() : '';
                 html += '<tr>' +
                     '<td>' + escapeHtml(t.name || '') + '</td>' +
-                    '<td>' + formatBytes(t.size_bytes) + '</td>' +
+                    '<td>' + escapeHtml(formatBytes(t.size_bytes)) + '</td>' +
                     '<td>' + date + '</td>' +
                     '</tr>';
             });
@@ -355,7 +358,7 @@
                 if (!tsItems.length) { section.style.display = 'none'; return; }
                 section.style.display = '';
                 var pathEl = document.getElementById('typescript-path');
-                pathEl.textContent = data.path ? ('Stored at ' + data.path + ' on the rustguac host.') : '';
+                pathEl.textContent = data.path ? rgT('recordings.typescripts.stored_at', { path: data.path }, 'Stored at {path} on the rustguac host.') : '';
                 renderTsPage();
             })
             .catch(function() { /* feature off or unauthorised, leave hidden */ });
@@ -377,10 +380,10 @@
             mount: document.getElementById('rec-filters'),
             id: 'recordings',
             facets: [
-                { key: 'type', label: 'Type', value: function(r) { return r.session_type; },
+                { key: 'type', label: rgT('recordings.field.type', null, 'Type'), value: function(r) { return r.session_type; },
                   render: function(v) { return '<span class="type-badge type-' + escapeAttr(v) + '">' + escapeHtml(v) + '</span>'; } },
-                { key: 'folder', label: 'Folder', value: function(r) { return r.folder; } },
-                { key: 'user', label: 'User', value: function(r) { return r.user; } }
+                { key: 'folder', label: rgT('recordings.field.folder', null, 'Folder'), value: function(r) { return r.folder; } },
+                { key: 'user', label: rgT('recordings.field.user', null, 'User'), value: function(r) { return r.user; } }
             ],
             onChange: function() { recPage = 1; renderRecordings(filterRecordings(recSearchQuery())); }
         });
@@ -399,16 +402,24 @@
         }
 
         // Render a Prev/Next pager into `el`. `total` items, `size` per page.
+        // `noun` is 'recording' or 'typescript'.
         function renderPager(el, page, total, dataAttr, noun) {
             var pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
+            var ts = noun === 'typescript';
             if (pages <= 1) {
-                el.innerHTML = '<span style="color:var(--text-muted)">' + total + ' ' + noun + (total === 1 ? '' : 's') + '</span>';
+                var count = ts
+                    ? rgT('recordings.typescripts.count', { count: total }, { one: '{count} typescript', other: '{count} typescripts' })
+                    : rgT('recordings.count', { count: total }, { one: '{count} recording', other: '{count} recordings' });
+                el.innerHTML = '<span style="color:var(--text-muted)">' + escapeHtml(count) + '</span>';
                 return;
             }
+            var info = ts
+                ? rgT('recordings.typescripts.page_info', { page: page, pages: pages, count: total }, { one: 'Page {page} of {pages} ({count} typescript)', other: 'Page {page} of {pages} ({count} typescripts)' })
+                : rgT('recordings.page_info', { page: page, pages: pages, count: total }, { one: 'Page {page} of {pages} ({count} recording)', other: 'Page {page} of {pages} ({count} recordings)' });
             el.innerHTML =
-                '<button class="btn-small" data-' + dataAttr + '="prev"' + (page <= 1 ? ' disabled' : '') + '>Prev</button>' +
-                '<span style="margin:0 0.8em;color:var(--text-muted)">Page ' + page + ' of ' + pages + ' (' + total + ' ' + noun + 's)</span>' +
-                '<button class="btn-small" data-' + dataAttr + '="next"' + (page >= pages ? ' disabled' : '') + '>Next</button>';
+                '<button class="btn-small" data-' + dataAttr + '="prev"' + (page <= 1 ? ' disabled' : '') + '>' + escapeHtml(rgT('recordings.prev', null, 'Prev')) + '</button>' +
+                '<span style="margin:0 0.8em;color:var(--text-muted)">' + escapeHtml(info) + '</span>' +
+                '<button class="btn-small" data-' + dataAttr + '="next"' + (page >= pages ? ' disabled' : '') + '>' + escapeHtml(rgT('recordings.next', null, 'Next')) + '</button>';
         }
 
         document.getElementById('rec-search').addEventListener('input', function() {
@@ -453,14 +464,18 @@
         var mp4Available = false;
         var mp4State = {};      // recording name -> none|running|ready|failed
         var mp4Polling = {};    // recording name -> true while this page polls
-        var MP4_LABELS = { running: 'converting\u2026', ready: 'mp4 \u2193', failed: 'mp4 (retry)' };
+        var MP4_LABELS = {
+            running: rgT('recordings.mp4.running', null, 'converting\u2026'),
+            ready: rgT('recordings.mp4.ready', null, 'mp4 \u2193'),
+            failed: rgT('recordings.mp4.failed_retry', null, 'mp4 (retry)')
+        };
 
         function mp4Button(name) {
             var st = mp4State[name] || 'none';
             return '<button class="btn-small btn-mp4" data-mp4="' + escapeAttr(name) + '"' +
                 (st === 'running' ? ' disabled' : '') +
-                ' title="Download as an MP4 video that plays anywhere">' +
-                (MP4_LABELS[st] || 'mp4') + '</button>';
+                ' title="' + escapeAttr(rgT('recordings.mp4.tip', null, 'Download as an MP4 video that plays anywhere')) + '">' +
+                escapeHtml(MP4_LABELS[st] || rgT('recordings.mp4.button', null, 'mp4')) + '</button>';
         }
 
         function setMp4State(name, st) {
@@ -476,7 +491,7 @@
         function downloadMp4(name) {
             fetch(mp4Url(name), { headers: apiHeaders(), credentials: 'same-origin' })
             .then(function(res) {
-                if (!res.ok) throw new Error('The MP4 is no longer available; convert it again.');
+                if (!res.ok) throw new Error(rgT('recordings.mp4.gone', null, 'The MP4 is no longer available; convert it again.'));
                 return res.blob();
             })
             .then(function(blob) {
@@ -498,7 +513,7 @@
                 delete mp4Polling[name];
                 setMp4State(name, data.state);
                 if (data.state === 'ready') downloadMp4(name);
-                else if (data.state === 'failed') rgAlert('MP4 conversion failed: ' + (data.error || 'unknown error'));
+                else if (data.state === 'failed') rgAlert(rgT('recordings.mp4.failed', { error: data.error || rgT('recordings.mp4.unknown_error', null, 'unknown error') }, 'MP4 conversion failed: {error}'));
             })
             .catch(function() { setTimeout(function() { pollMp4(name); }, 5000); });
         }
@@ -512,16 +527,16 @@
                 if (r.res.status === 200 && r.data.state === 'ready') { setMp4State(name, 'ready'); downloadMp4(name); return; }
                 if (r.res.status === 202) { pollMp4(name); return; }
                 setMp4State(name, 'none');
-                rgAlert(r.data.error || 'Could not start the MP4 conversion.');
+                rgAlert(r.data.error || rgT('recordings.mp4.start_failed', null, 'Could not start the MP4 conversion.'));
             })
-            .catch(function() { setMp4State(name, 'none'); rgAlert('Could not start the MP4 conversion.'); });
+            .catch(function() { setMp4State(name, 'none'); rgAlert(rgT('recordings.mp4.start_failed', null, 'Could not start the MP4 conversion.')); });
         }
 
         function renderRecPage() {
             var container = document.getElementById('recording-list');
             var pager = document.getElementById('rec-pagination');
             if (recView.length === 0) {
-                container.innerHTML = '<p class="empty">No recordings found.</p>';
+                container.innerHTML = '<p class="empty">' + escapeHtml(rgT('recordings.none', null, 'No recordings found.')) + '</p>';
                 pager.innerHTML = '';
                 return;
             }
@@ -531,17 +546,20 @@
             var slice = recView.slice((recPage - 1) * PAGE_SIZE, (recPage - 1) * PAGE_SIZE + PAGE_SIZE);
             function sortHeader(label, col) {
                 var arrow = recSortCol === col ? (recSortAsc ? ' &#9650;' : ' &#9660;') : '';
-                return '<th style="cursor:pointer" data-sort-col="' + col + '">' + label + arrow + '</th>';
+                return '<th style="cursor:pointer" data-sort-col="' + col + '">' + escapeHtml(label) + arrow + '</th>';
             }
             var html = '<table><thead><tr>' +
-                sortHeader('Entry', 'entry_display_name') +
-                sortHeader('User', 'user') +
-                sortHeader('Type', 'session_type') +
-                sortHeader('Folder', 'folder') +
-                sortHeader('Size', 'size_bytes') +
-                sortHeader('Date', 'modified') +
+                sortHeader(rgT('recordings.field.entry', null, 'Entry'), 'entry_display_name') +
+                sortHeader(rgT('recordings.field.user', null, 'User'), 'user') +
+                sortHeader(rgT('recordings.field.type', null, 'Type'), 'session_type') +
+                sortHeader(rgT('recordings.field.folder', null, 'Folder'), 'folder') +
+                sortHeader(rgT('recordings.field.size', null, 'Size'), 'size_bytes') +
+                sortHeader(rgT('recordings.field.date', null, 'Date'), 'modified') +
                 '<th></th><th></th>' + (mp4Available ? '<th></th>' : '') + '<th></th>' +
                 '</tr></thead><tbody>';
+            var playText = escapeHtml(rgT('recordings.play', null, 'play'));
+            var downloadText = escapeHtml(rgT('recordings.download', null, 'download'));
+            var deleteText = escapeHtml(rgT('recordings.delete', null, 'delete'));
             slice.forEach(function(r) {
                 var date = r.modified ? new Date(r.modified).toLocaleString() : (r.created_at ? new Date(r.created_at).toLocaleString() : '');
                 var entryName = r.entry_display_name || r.address_book_entry || r.name;
@@ -553,12 +571,12 @@
                     '<td>' + escapeHtml(r.user || '') + '</td>' +
                     '<td>' + typeBadge + '</td>' +
                     '<td>' + escapeHtml(r.folder || '') + '</td>' +
-                    '<td>' + formatBytes(r.size_bytes) + '</td>' +
+                    '<td>' + escapeHtml(formatBytes(r.size_bytes)) + '</td>' +
                     '<td>' + date + '</td>' +
-                    '<td><button class="btn-small" data-play="' + escapeAttr(r.name) + '">play</button></td>' +
-                    '<td><a class="btn-small" href="/api/recordings/' + encodeURIComponent(r.name) + '" download="' + escapeAttr(r.name) + '">download</a></td>' +
+                    '<td><button class="btn-small" data-play="' + escapeAttr(r.name) + '">' + playText + '</button></td>' +
+                    '<td><a class="btn-small" href="/api/recordings/' + encodeURIComponent(r.name) + '" download="' + escapeAttr(r.name) + '">' + downloadText + '</a></td>' +
                     (mp4Available ? '<td>' + mp4Button(r.name) + '</td>' : '') +
-                    '<td><button class="btn-small btn-delete" data-perm="recordings.delete" data-delete-rec="' + escapeAttr(r.name) + '">delete</button></td>' +
+                    '<td><button class="btn-small btn-delete" data-perm="recordings.delete" data-delete-rec="' + escapeAttr(r.name) + '">' + deleteText + '</button></td>' +
                     '</tr>';
             });
             html += '</tbody></table>';
@@ -591,7 +609,7 @@
             }
             var deleteName = e.target.getAttribute('data-delete-rec');
             if (deleteName) {
-                rgConfirm('Delete recording ' + deleteName + '?', { danger: true, confirmText: 'Delete' }).then(function(ok) {
+                rgConfirm(rgT('recordings.delete_confirm', { name: deleteName }, 'Delete recording {name}?'), { danger: true, confirmText: rgT('recordings.delete_confirm_button', null, 'Delete') }).then(function(ok) {
                     if (!ok) return;
                     fetch('/api/recordings/' + encodeURIComponent(deleteName), {
                         method: 'DELETE',
@@ -634,7 +652,7 @@
             }
             document.getElementById('player-display').innerHTML = '';
             document.getElementById('player-section').style.display = 'none';
-            document.getElementById('play-btn').textContent = 'Play';
+            document.getElementById('play-btn').textContent = rgT('recordings.player.play', null, 'Play');
             document.getElementById('seek-slider').value = 0;
             document.getElementById('player-time').textContent = '0:00 / 0:00';
         }
@@ -740,11 +758,11 @@
             };
 
             recording.onplay = function() {
-                playBtn.textContent = 'Pause';
+                playBtn.textContent = rgT('recordings.player.pause', null, 'Pause');
             };
 
             recording.onpause = function() {
-                playBtn.textContent = 'Play';
+                playBtn.textContent = rgT('recordings.player.play', null, 'Play');
             };
 
             recording.onseek = function(position) {

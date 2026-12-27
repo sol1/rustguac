@@ -86,6 +86,7 @@
             .content { padding: var(--s-3); }
         }
     </style>
+    <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
 </head>
 <body>
@@ -94,25 +95,26 @@
         <h1>rustguac</h1>
     </div>
     <nav>
-            <a href="/connections.html">Connections</a>
-            <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc">Sessions</a>
-            <a href="/recordings.html" data-perm="recordings.view">Recordings</a>
-            <a href="/reports.html" id="reports-link" data-perm="reports.view">Reports</a>
-            <a href="/docs.html" class="active">Docs</a>
-            <a href="/tokens.html" id="tokens-link" data-perm="tokens.self">Tokens</a>
-            <a href="/admin.html" id="admin-link" data-perm="admin.users">Admin</a>
-            <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables"><span class="nav-key">&#128273;</span> Credentials</a>
-            <span id="user-menu-wrapper"><a href="#" id="logout-item">Logout</a><span id="user-menu-btn" title="Preferences">&#9881; Settings</span><div id="user-menu"><div class="um-section-label">Theme</div><div id="um-theme-list"></div></div></span>
+            <a href="/connections.html" data-i18n="nav.connections">Connections</a>
+            <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc" data-i18n="nav.sessions">Sessions</a>
+            <a href="/recordings.html" data-perm="recordings.view" data-i18n="nav.recordings">Recordings</a>
+            <a href="/reports.html" id="reports-link" data-perm="reports.view" data-i18n="nav.reports">Reports</a>
+            <a href="/docs.html" class="active" data-i18n="nav.docs">Docs</a>
+            <a href="/tokens.html" id="tokens-link" data-perm="tokens.self" data-i18n="nav.tokens">Tokens</a>
+            <a href="/admin.html" id="admin-link" data-perm="admin.users" data-i18n="nav.admin">Admin</a>
+            <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
+            <span id="user-menu-wrapper"><a href="#" id="logout-item" data-i18n="nav.logout">Logout</a><span id="user-menu-btn" title="Preferences" data-i18n-title="nav.settings_tip">&#9881; <span data-i18n="nav.settings">Settings</span></span><div id="user-menu"><div class="um-section-label" data-i18n="settings.theme">Theme</div><div id="um-theme-list"></div></div></span>
         </nav>
 
     <div class="docs-layout">
         <div class="sidebar" id="sidebar"></div>
         <div class="content" id="content">
-            <div class="loading">Loading documentation...</div>
+            <div class="loading" data-i18n="docs.loading">Loading documentation...</div>
         </div>
     </div>
 
     <script>
+        document.title = rgT('docs.page_title', { site: 'rustguac' }, '{site} - Docs');
         var docs = [];
         var sidebar = document.getElementById('sidebar');
         var content = document.getElementById('content');
@@ -149,8 +151,8 @@
             .then(function(r) {
                 if (r.status === 401 || r.status === 403) {
                     content.textContent = r.status === 401
-                        ? 'Sign in to read the documentation.'
-                        : 'Your role does not include the documentation.';
+                        ? rgT('docs.sign_in', null, 'Sign in to read the documentation.')
+                        : rgT('docs.no_access', null, 'Your role does not include the documentation.');
                     return null;
                 }
                 return r.json();
@@ -180,7 +182,8 @@
                 showSection(getSlugFromHash() || docs[0].slug);
             })
             .catch(function() {
-                content.innerHTML = '<div class="loading">Failed to load documentation.</div>';
+                content.innerHTML = '<div class="loading"></div>';
+                content.firstChild.textContent = rgT('docs.load_failed', null, 'Failed to load documentation.');
             });
 
         // Handle browser back/forward
@@ -191,8 +194,9 @@
         // Theme and auth
         var _ub=document.getElementById('user-menu-btn');if(_ub)_ub.addEventListener('click',function(e){e.stopPropagation();var m=document.getElementById('user-menu');m.style.display=m.style.display==='block'?'none':'block'});document.addEventListener('click',function(){var m=document.getElementById('user-menu');if(m)m.style.display='none'});
         fetch('/api/auth/status').then(function(r){return r.json()}).then(function(d){
-            if(d.site_title){document.title=d.site_title+' - Docs';document.querySelector('h1').textContent=d.site_title;}
+            if(d.site_title){document.title=rgT('docs.page_title',{site:d.site_title},'{site} - Docs');document.querySelector('h1').textContent=d.site_title;}
             initTheme(d.theme);
+            rgInitI18n(d && d.i18n);
         });
         var apiKey = sessionStorage.getItem('rustguac_api_key');
         var roleLevel = { admin: 4, poweruser: 3, operator: 2, viewer: 1 };

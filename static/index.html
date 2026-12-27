@@ -66,6 +66,7 @@
             font-size: var(--fz-md);
         }
     </style>
+    <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
 </head>
 <body>
@@ -81,13 +82,13 @@
         </div>
 
         <div class="api-key-toggle" id="api-key-toggle">
-            <span class="chevron" id="api-key-chevron">&#9654;</span> Sign in with API key
+            <span class="chevron" id="api-key-chevron">&#9654;</span> <span data-i18n="login.api_key_toggle">Sign in with API key</span>
         </div>
 
         <form id="login-form">
-            <strong>Login</strong>
-            <label>API Key
-                <input type="password" id="api-key" placeholder="Bearer API key" required>
+            <strong data-i18n="login.title">Login</strong>
+            <label><span data-i18n="login.api_key">API Key</span>
+                <input type="password" id="api-key" placeholder="Bearer API key" data-i18n-placeholder="login.api_key_placeholder" required>
             </label>
             <button type="submit" id="login-btn">Login</button>
             <div id="error"></div>
@@ -98,13 +99,17 @@
         // Messages shown under the SSO button. Keys other than `unavailable`
         // match the sso_error codes the OIDC callback redirects with.
         var ssoMessages = {
-            failed: 'SSO login failed — please try again.',
-            no_account: 'You do not have an account here. Ask an administrator to add you.',
-            account_mismatch: 'This sign-in does not match the account used here before. Ask an administrator.',
-            email_unverified: 'Your identity provider says your email address is not verified. Ask an administrator.',
-            disabled: 'Your account is disabled. Contact an administrator.',
-            unavailable: 'SSO provider is temporarily unavailable — retrying…'
+            failed: rgT('login.sso.failed', null, 'SSO login failed. Please try again.'),
+            no_account: rgT('login.sso.no_account', null, 'You do not have an account here. Ask an administrator to add you.'),
+            account_mismatch: rgT('login.sso.account_mismatch', null, 'This sign-in does not match the account used here before. Ask an administrator.'),
+            email_unverified: rgT('login.sso.email_unverified', null, 'Your identity provider says your email address is not verified. Ask an administrator.'),
+            disabled: rgT('login.sso.disabled', null, 'Your account is disabled. Contact an administrator.'),
+            unavailable: rgT('login.sso.unavailable', null, 'The SSO provider is temporarily unavailable. Retrying\u2026')
         };
+        var ssoLabel = rgT('login.sso.button', null, 'Sign in with SSO');
+        var loginLabel = rgT('login.submit', null, 'Login');
+        document.getElementById('sso-btn').textContent = ssoLabel;
+        document.getElementById('login-btn').textContent = loginLabel;
         var ssoErrorEl = document.getElementById('sso-error');
 
         // Show SSO error if redirected back from a failed callback
@@ -167,13 +172,13 @@
             oidcAvailable = available;
             if (available) {
                 ssoBtn.disabled = false;
-                ssoBtn.textContent = 'Sign in with SSO';
+                ssoBtn.textContent = ssoLabel;
                 // Clear only our own notice; keep a login error from the callback.
                 if (ssoErrorEl.textContent === ssoMessages.unavailable) ssoErrorEl.textContent = '';
                 if (ssoPollTimer) { clearInterval(ssoPollTimer); ssoPollTimer = null; }
             } else {
                 ssoBtn.disabled = true;
-                ssoBtn.textContent = 'SSO unavailable';
+                ssoBtn.textContent = rgT('login.sso.button_unavailable', null, 'SSO unavailable');
                 ssoErrorEl.textContent = ssoMessages.unavailable;
                 if (!ssoPollTimer) {
                     ssoPollTimer = setInterval(function() {
@@ -204,6 +209,7 @@
                 document.querySelector('h1').textContent = data.site_title;
             }
             initTheme(data.theme);
+            rgInitI18n(data && data.i18n);
         });
 
         ssoBtn.addEventListener('click', function() {
@@ -226,14 +232,14 @@
             e.preventDefault();
             errorEl.textContent = '';
             btn.disabled = true;
-            btn.textContent = 'Checking...';
+            btn.textContent = rgT('login.checking', null, 'Checking...');
 
             var key = document.getElementById('api-key').value;
             fetch('/api/sessions', {
                 headers: { 'Authorization': 'Bearer ' + key }
             })
             .then(function(res) {
-                if (!res.ok) throw new Error('Invalid API key');
+                if (!res.ok) throw new Error(rgT('login.invalid_key', null, 'Invalid API key'));
                 sessionStorage.setItem('rustguac_api_key', key);
                 window.location.href = '/connections.html';
             })
@@ -242,7 +248,7 @@
             })
             .finally(function() {
                 btn.disabled = false;
-                btn.textContent = 'Login';
+                btn.textContent = loginLabel;
             });
         });
     </script>

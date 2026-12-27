@@ -83,7 +83,9 @@ const ctx = {
     fetch(url, options) { printLogs.push({ url, options }); return Promise.resolve(); },
     setTimeout(callback, delay) { timers.push({ callback, delay }); },
     clearTimeout() {},
-    setFileStatus: message => statuses.push(message)
+    setFileStatus: message => statuses.push(message),
+    // client.html's text goes through rgT (static/i18n.js); English only here.
+    rgT: (key, params, en) => en.replace(/\{(\w+)\}/g, (m, k) => params && params[k] != null ? String(params[k]) : m),
 };
 ctx.Guacamole.Status = { Code: { SUCCESS: 0 } };
 client.getState = () => ctx.Guacamole.Client.State.CONNECTED;
