@@ -19,6 +19,7 @@ const DOC_FILES: &[&str] = &[
     "integrations.md",
     "netbox.md",
     "migration.md",
+    "i18n.md",
     "api.md",
 ];
 

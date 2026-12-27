@@ -956,7 +956,7 @@ pub async fn auth_status(
     Extension(oidc): Extension<OidcHandle>,
     Extension(site_title): Extension<SiteTitle>,
     Extension(theme): Extension<ThemeData>,
-    Extension(i18n): Extension<I18nData>,
+    Extension(i18n): Extension<crate::i18n::I18nData>,
     Extension(drive_configured): Extension<DriveConfigured>,
     Extension(rdp_printing_allowed): Extension<RdpPrintingAllowed>,
 ) -> impl IntoResponse {
@@ -1010,71 +1010,18 @@ pub struct LocaleQuery {
     pub v: Option<String>,
 }
 
-/// Cached catalog JSON and content hash for a single registered locale.
-#[derive(Clone)]
-pub struct LocaleCatalogEntry {
-    pub hash: String,
-    pub json: String,
-}
-
-/// Loaded i18n configuration and locale catalogs shared via Extension.
-#[derive(Clone)]
-pub struct I18nData {
-    pub default_locale: String,
-    pub detect_browser: bool,
-    pub locales: Vec<crate::config::LocaleMeta>,
-    pub catalogs: Arc<std::collections::HashMap<String, LocaleCatalogEntry>>,
-}
-
-impl I18nData {
-    /// Load locales from `<static_path>/locales/` and optional `[i18n].locales_dir`.
-    pub fn from_config(
-        i18n_cfg: Option<&crate::config::I18nConfig>,
-        static_path: &std::path::Path,
-    ) -> Self {
-        let cfg = i18n_cfg.cloned().unwrap_or_default();
-        let entries = crate::config::load_locales(static_path, cfg.locales_dir.as_deref());
-        let default_locale = cfg.resolve_default(&entries);
-        let mut locales = Vec::with_capacity(entries.len());
-        let mut catalogs = std::collections::HashMap::with_capacity(entries.len());
-        for entry in entries {
-            catalogs.insert(
-                entry.meta.code.clone(),
-                LocaleCatalogEntry {
-                    hash: entry.meta.hash.clone(),
-                    json: entry.catalog_json,
-                },
-            );
-            locales.push(entry.meta);
-        }
-        Self {
-            default_locale,
-            detect_browser: cfg.detect_browser,
-            locales,
-            catalogs: Arc::new(catalogs),
-        }
-    }
-}
-
 /// GET /api/locales/{code}: serves a locale catalog JSON without auth so
 /// pre-login and popup splash pages can translate before sign-in.
 pub async fn get_locale(
     Path(code): Path<String>,
     Query(query): Query<LocaleQuery>,
-    Extension(i18n): Extension<I18nData>,
+    Extension(i18n): Extension<crate::i18n::I18nData>,
 ) -> impl IntoResponse {
     use axum::http::header;
 
-    if !crate::config::is_valid_locale_code(&code) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let Some(entry) = i18n.catalogs.get(&code) else {
+    let Some((json, immutable)) = i18n.lookup_catalog(&code, query.v.as_deref()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let immutable = query
-        .v
-        .as_deref()
-        .is_some_and(|v| !entry.hash.is_empty() && v == entry.hash);
     let cache_control = if immutable {
         "public, max-age=31536000, immutable"
     } else {
@@ -1087,7 +1034,7 @@ pub async fn get_locale(
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
             (header::CACHE_CONTROL, cache_control),
         ],
-        entry.json.clone(),
+        json.to_string(),
     )
         .into_response()
 }

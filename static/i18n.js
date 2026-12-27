@@ -193,7 +193,7 @@
         if (saved && isValidCode(saved) && hasOwn(_localesByCode, saved)) {
             return saved;
         }
-        if (i18nMeta.detect_browser === true && global.navigator) {
+        if (i18nMeta.detect_browser !== false && global.navigator) {
             var candidates = [];
             if (Array.isArray(global.navigator.languages)) {
                 candidates = global.navigator.languages.slice();

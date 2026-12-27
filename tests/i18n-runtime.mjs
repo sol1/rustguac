@@ -247,6 +247,17 @@ function makeEnv(options = {}) {
     });
     await e4.window.rgInitI18n(meta(false, 'pt-BR'));
     assert.equal(e4.window.rgLocale(), 'pt-BR');
+
+    // Omitted detect_browser defaults to true and matches navigator.languages.
+    const e5 = makeEnv({
+        navigator: { language: 'ru-RU', languages: ['ru-RU'] },
+        fetchHandler
+    });
+    await e5.window.rgInitI18n({
+        default_locale: 'pt-BR',
+        locales: meta(true).locales
+    });
+    assert.equal(e5.window.rgLocale(), 'ru');
 }
 
 // 3. Pluralization (ru + en), interpolation, unknown placeholder preservation, fallback.

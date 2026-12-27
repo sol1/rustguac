@@ -1053,7 +1053,7 @@ No authentication required. Returns whether OIDC is enabled, the site title, and
   "site_title": "rustguac",
   "i18n": {
     "default_locale": "en",
-    "detect_browser": false,
+    "detect_browser": true,
     "locales": [
       { "code": "en", "name": "English", "english_name": "English", "dir": "ltr", "hash": "" }
     ]

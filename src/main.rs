@@ -7,6 +7,7 @@ mod drive;
 mod entry_protocols;
 mod folder_move;
 mod guacd;
+mod i18n;
 mod import;
 mod migrate;
 mod oidc;
@@ -1392,7 +1393,7 @@ async fn run_server(config: Config, database: Db) {
             presets,
         }
     };
-    let i18n_data = api::I18nData::from_config(config.i18n.as_ref(), &static_path);
+    let i18n_data = i18n::I18nData::from_config(config.i18n.as_ref(), &static_path);
     if i18n_data.locales.len() > 1 {
         tracing::info!(
             count = i18n_data.locales.len(),
@@ -3167,7 +3168,7 @@ mod tests {
             locales_dir: None,
             detect_browser: true,
         };
-        let i18n_data = api::I18nData::from_config(Some(&i18n_cfg), &tmp);
+        let i18n_data = i18n::I18nData::from_config(Some(&i18n_cfg), &tmp);
         let ru_hash = i18n_data
             .locales
             .iter()
