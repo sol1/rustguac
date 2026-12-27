@@ -685,29 +685,35 @@ fn reconcile_claim_role(
     }
 }
 
-/// Work out a login's role from its groups. Matching group mappings grant
+/// Work out a login's role from its groups. Group mappings that apply grant
 /// their roles for as long as they match (`roles::user_access` reads them on
 /// each request), and are never written into the user's own role
 /// (`users.role`): a role recorded there would outlast the mapping or the
-/// group membership. With no match and `sync_role_on_login`, the own role is
-/// reset to `default_role`; otherwise it is kept. Returns the role shown for
-/// the user.
+/// group membership. With none applying and `sync_role_on_login`, the own
+/// role is reset to `default_role`; otherwise it is kept. Returns the role
+/// shown for the user.
 fn reconcile_login_role(
     database: &Db,
     user: &db::User,
     groups: &[String],
     config: &OidcConfig,
 ) -> Result<String, String> {
-    let mapped_role = db::resolve_role_from_groups(database, groups).map_err(|e| e.to_string())?;
-    let role = match mapped_role {
-        Some(role) => {
-            if !crate::roles::role_exists(database, &role).map_err(|e| e.to_string())? {
+    // `user` carries the groups this login just recorded.
+    let mut user = user.clone();
+    user.oidc_groups = db::encode_groups(groups);
+    let access = crate::roles::user_access(database, &user).map_err(|e| e.to_string())?;
+    if !access.direct_role_in_effect {
+        for (_, role) in &access.group_roles {
+            if !crate::roles::role_exists(database, role).map_err(|e| e.to_string())? {
                 return Err("invalid OIDC role".into());
             }
-            return Ok(role);
         }
-        None if config.sync_role_on_login => config.default_role.clone(),
-        None => return Ok(user.role.clone()),
+        return Ok(access.shown_role());
+    }
+    let role = if config.sync_role_on_login {
+        config.default_role.clone()
+    } else {
+        return Ok(user.role.clone());
     };
     if !crate::roles::role_exists(database, &role).map_err(|e| e.to_string())? {
         return Err("invalid OIDC role".into());
@@ -1191,6 +1197,41 @@ mod tests {
         assert_eq!(perms_of(&db, &user), role_perms("viewer"));
         assert!(!token_perms().contains(Perm::AdminRoles));
         assert_eq!(crate::auth::user_identity(&db, user, None).role(), "viewer");
+    }
+
+    #[test]
+    fn a_role_managers_mapping_cant_demote_an_admin_at_first_login() {
+        use crate::perms::{Perm, PermSet};
+        let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
+        crate::roles::create_custom_role(
+            &db,
+            "rm",
+            "",
+            "",
+            PermSet::of(&[Perm::AdminRoles, Perm::DocsView]),
+        )
+        .unwrap();
+        crate::db::create_user(&db, "rm@example.com", "", "rm").unwrap();
+        crate::db::create_group_mapping_by(
+            &db,
+            "staff",
+            "viewer",
+            Some(&crate::db::Minter::User("rm@example.com".into())),
+        )
+        .unwrap();
+        // Added ahead of their first login, so no groups were recorded.
+        crate::db::create_user(&db, "alice@example.com", "Alice", "admin").unwrap();
+        let groups = vec!["staff".to_string()];
+        for sync in [false, true] {
+            let user = login_user(&db, &groups);
+            assert_eq!(
+                super::reconcile_login_role(&db, &user, &groups, &role_config(sync, "admin"))
+                    .unwrap(),
+                "admin"
+            );
+            let user = login_user(&db, &groups);
+            assert_eq!(perms_of(&db, &user), PermSet::all());
+        }
     }
 
     #[test]

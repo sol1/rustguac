@@ -410,6 +410,15 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
         conn.execute_batch("ALTER TABLE users ADD COLUMN oidc_groups TEXT NOT NULL DEFAULT ''")?;
     }
 
+    // Migration: who made each group mapping. NULL (the CLI, and every
+    // mapping made before this) is not limited by its maker.
+    let has_mapping_creator: bool = conn
+        .prepare("SELECT created_by FROM group_role_mappings LIMIT 0")
+        .is_ok();
+    if !has_mapping_creator {
+        conn.execute_batch("ALTER TABLE group_role_mappings ADD COLUMN created_by TEXT")?;
+    }
+
     // Migration: a role per admin API key. NULL keeps a key a full admin.
     let has_admin_role: bool = conn.prepare("SELECT role FROM admins LIMIT 0").is_ok();
     if !has_admin_role {
@@ -1436,38 +1445,54 @@ pub struct GroupRoleMapping {
     pub oidc_group: String,
     pub role: String,
     pub created_at: String,
+    /// Who last created or changed it through the Admin page or API, as
+    /// `Minter::encode` writes it. None: the CLI, or a mapping from before
+    /// this was recorded; such a mapping is not limited by its maker.
+    pub created_by: Option<String>,
 }
 
 /// List all group-to-role mappings.
 pub fn list_group_mappings(db: &Db) -> rusqlite::Result<Vec<GroupRoleMapping>> {
     let conn = db.lock().unwrap();
-    let mut stmt = conn
-        .prepare("SELECT id, oidc_group, role, created_at FROM group_role_mappings ORDER BY id")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, oidc_group, role, created_at, created_by FROM group_role_mappings ORDER BY id",
+    )?;
     let rows = stmt.query_map([], |row| {
         Ok(GroupRoleMapping {
             id: row.get(0)?,
             oidc_group: row.get(1)?,
             role: row.get(2)?,
             created_at: row.get(3)?,
+            created_by: row.get(4)?,
         })
     })?;
     rows.collect()
 }
 
-/// Create a group-to-role mapping. Returns the new mapping.
+/// Create a group-to-role mapping from the CLI. Returns the new mapping.
 pub fn create_group_mapping(
     db: &Db,
     oidc_group: &str,
     role: &str,
 ) -> rusqlite::Result<GroupRoleMapping> {
+    create_group_mapping_by(db, oidc_group, role, None)
+}
+
+/// Create a group-to-role mapping, recording who made it (`created_by`).
+pub fn create_group_mapping_by(
+    db: &Db,
+    oidc_group: &str,
+    role: &str,
+    created_by: Option<&Minter>,
+) -> rusqlite::Result<GroupRoleMapping> {
     let conn = db.lock().unwrap();
     conn.execute(
-        "INSERT INTO group_role_mappings (oidc_group, role) VALUES (?1, ?2)",
-        params![oidc_group, role],
+        "INSERT INTO group_role_mappings (oidc_group, role, created_by) VALUES (?1, ?2, ?3)",
+        params![oidc_group, role, created_by.map(Minter::encode)],
     )?;
     let id = conn.last_insert_rowid();
     conn.query_row(
-        "SELECT id, oidc_group, role, created_at FROM group_role_mappings WHERE id = ?1",
+        "SELECT id, oidc_group, role, created_at, created_by FROM group_role_mappings WHERE id = ?1",
         params![id],
         |row| {
             Ok(GroupRoleMapping {
@@ -1475,22 +1500,35 @@ pub fn create_group_mapping(
                 oidc_group: row.get(1)?,
                 role: row.get(2)?,
                 created_at: row.get(3)?,
+                created_by: row.get(4)?,
             })
         },
     )
 }
 
-/// Update a group-to-role mapping by id.
+/// Update a group-to-role mapping by id from the CLI.
 pub fn update_group_mapping(
     db: &Db,
     id: i64,
     oidc_group: &str,
     role: &str,
 ) -> rusqlite::Result<bool> {
+    update_group_mapping_by(db, id, oidc_group, role, None)
+}
+
+/// Update a group-to-role mapping by id. Whoever changes it becomes its
+/// maker (`created_by`).
+pub fn update_group_mapping_by(
+    db: &Db,
+    id: i64,
+    oidc_group: &str,
+    role: &str,
+    created_by: Option<&Minter>,
+) -> rusqlite::Result<bool> {
     let conn = db.lock().unwrap();
     let changed = conn.execute(
-        "UPDATE group_role_mappings SET oidc_group = ?1, role = ?2 WHERE id = ?3",
-        params![oidc_group, role, id],
+        "UPDATE group_role_mappings SET oidc_group = ?1, role = ?2, created_by = ?4 WHERE id = ?3",
+        params![oidc_group, role, id, created_by.map(Minter::encode)],
     )?;
     Ok(changed > 0)
 }
@@ -2199,26 +2237,6 @@ pub fn cleanup_session_history(db: &Db, retain_days: u32) -> rusqlite::Result<us
     )
 }
 
-/// The role to show for a user at login from their OIDC groups and the
-/// group-to-role mappings. Returns `Some(role)` if at least one group matched
-/// a mapping, or `None` if none did (the caller chooses its fallback policy).
-///
-/// Permissions come from every matching mapping (`roles::user_access`); this
-/// is only the single role shown: the highest matching built-in, or failing
-/// that the first matching custom role by name (see `roles::login_role_for`).
-/// It is not written to `users.role`.
-pub fn resolve_role_from_groups(db: &Db, groups: &[String]) -> rusqlite::Result<Option<String>> {
-    if groups.is_empty() {
-        return Ok(None);
-    }
-    let matched: Vec<String> = list_group_mappings(db)?
-        .into_iter()
-        .filter(|m| groups.iter().any(|g| g == &m.oidc_group))
-        .map(|m| m.role)
-        .collect();
-    Ok(crate::roles::login_role_for(&matched))
-}
-
 // ── VDI accounts ──
 
 /// The key a VDI account is recorded under: the session creator's login
@@ -2379,6 +2397,17 @@ pub fn vdi_account_name_in_use(db: &Db, name: &str) -> rusqlite::Result<bool> {
 /// The `migrations` name of `forget_recorded_mapped_roles`.
 const FORGET_MAPPED_ROLES: &str = "forget-recorded-mapped-roles";
 
+/// What `forget_recorded_mapped_roles` did.
+#[derive(Debug, Default)]
+pub struct MappedRoleFix {
+    /// Own roles replaced, as (email, from, to).
+    pub changed: Vec<(String, String, String)>,
+    /// Users whose own role looks recorded from a mapping but was kept,
+    /// because the only replacement, `default_role`, would grant more, as
+    /// (email, role). For an admin to review.
+    pub review: Vec<(String, String)>,
+}
+
 /// Releases before this one wrote the role a group mapping gave into
 /// `users.role` at every login. When the mapping later stopped applying (the
 /// user left the group, or the mapping was deleted) the user fell back to
@@ -2388,18 +2417,28 @@ const FORGET_MAPPED_ROLES: &str = "forget-recorded-mapped-roles";
 ///
 /// A user's role is taken to come from a mapping when their recorded groups
 /// still match mappings and their role is the one a login would have
-/// written for them (`roles::login_role_for`), unless the audit logs show
-/// that role last being set on them directly (Admin page, API or CLI). Such
-/// a role is replaced with `default_role`, which is what they would have now
-/// had the login never written it. Nothing changes for them while the
-/// mapping applies. A role written by a mapping that no longer matches can't
-/// be told apart from a direct one and is kept.
+/// written for them (`roles::login_role_for`). It is replaced, never by
+/// something granting more than the user's own role would have had:
 ///
-/// Returns the emails changed. Does nothing, and leaves itself to run
-/// later, when `default_role` isn't a role.
-pub fn forget_recorded_mapped_roles(db: &Db, default_role: &str) -> rusqlite::Result<Vec<String>> {
+/// - with the role the audit logs show last being set on them directly
+///   (Admin page, API or CLI, followed through role deletions that
+///   reassigned it), when there is one: that is their own role, and a login
+///   wrote over it;
+/// - otherwise with `default_role`, when it grants nothing the recorded
+///   role doesn't;
+/// - otherwise not at all: the user is listed for review.
+///
+/// Nothing changes for them while the mapping applies. A role written by a
+/// mapping that no longer matches can't be told apart from a direct one and
+/// is kept. Does nothing, and leaves itself to run later, when
+/// `default_role` isn't a role.
+pub fn forget_recorded_mapped_roles(
+    db: &Db,
+    default_role: &str,
+) -> rusqlite::Result<MappedRoleFix> {
+    let mut fix = MappedRoleFix::default();
     if !crate::roles::role_exists(db, default_role)? {
-        return Ok(Vec::new());
+        return Ok(fix);
     }
     let mut conn = db.lock().unwrap();
     let done = conn
@@ -2411,7 +2450,7 @@ pub fn forget_recorded_mapped_roles(db: &Db, default_role: &str) -> rusqlite::Re
         .optional()?
         .is_some();
     if done {
-        return Ok(Vec::new());
+        return Ok(fix);
     }
     let tx = conn.transaction()?;
     let mappings: Vec<(String, String)> = {
@@ -2424,7 +2463,7 @@ pub fn forget_recorded_mapped_roles(db: &Db, default_role: &str) -> rusqlite::Re
         let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
-    let mut changed = Vec::new();
+    let default_perms = crate::roles::perms_of(&tx, default_role)?;
     for (email, role, groups) in users {
         let groups = decode_groups(&groups);
         let matched: Vec<String> = mappings
@@ -2432,37 +2471,60 @@ pub fn forget_recorded_mapped_roles(db: &Db, default_role: &str) -> rusqlite::Re
             .filter(|(g, _)| groups.iter().any(|ug| ug == g))
             .map(|(_, r)| r.clone())
             .collect();
-        if role == default_role
-            || crate::roles::login_role_for(&matched).as_deref() != Some(role.as_str())
-            || last_direct_role(&tx, &email)?.as_deref() == Some(role.as_str())
-        {
+        if crate::roles::login_role_for(&matched).as_deref() != Some(role.as_str()) {
+            continue;
+        }
+        let to = match last_direct_role(&tx, &email)? {
+            Some(direct) => direct,
+            None if role == default_role => continue,
+            None if default_perms.is_subset(crate::roles::perms_of(&tx, &role)?) => {
+                default_role.to_string()
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO admin_audit_log (actor, action, target, details)
+                     VALUES ('upgrade', 'user.role.review', ?1, ?2)",
+                    params![
+                        email,
+                        format!(
+                            "kept {role}: it looks recorded from a group mapping, \
+                             and default_role {default_role} would grant more"
+                        )
+                    ],
+                )?;
+                fix.review.push((email, role));
+                continue;
+            }
+        };
+        if to == role {
             continue;
         }
         tx.execute(
             "UPDATE users SET role = ?2 WHERE email = ?1",
-            params![email, default_role],
+            params![email, to],
         )?;
         tx.execute(
             "INSERT INTO admin_audit_log (actor, action, target, details)
              VALUES ('upgrade', 'user.role', ?1, ?2)",
             params![
                 email,
-                format!("{role} -> {default_role} (role recorded from a group mapping)")
+                format!("{role} -> {to} (role recorded from a group mapping)")
             ],
         )?;
-        changed.push(email);
+        fix.changed.push((email, role, to));
     }
     tx.execute(
         "INSERT INTO migrations (name) VALUES (?1)",
         params![FORGET_MAPPED_ROLES],
     )?;
     tx.commit()?;
-    Ok(changed)
+    Ok(fix)
 }
 
 /// The role most recently set on `email` directly, as the admin audit log
 /// (Admin page and API) or the CLI audit log records it, if either still
-/// has an entry.
+/// has an entry. A role since deleted is followed to the role it was
+/// reassigned to; one deleted without a recorded reassignment doesn't count.
 fn last_direct_role(conn: &Connection, email: &str) -> rusqlite::Result<Option<String>> {
     let details: Option<String> = conn
         .query_row(
@@ -2478,11 +2540,44 @@ fn last_direct_role(conn: &Connection, email: &str) -> rusqlite::Result<Option<S
         )
         .optional()?
         .flatten();
-    Ok(details.and_then(|d| {
+    let Some(mut role) = details.and_then(|d| {
         d.strip_prefix("role=")
             .map(str::to_string)
             .or_else(|| d.rsplit_once(" -> ").map(|(_, new)| new.to_string()))
-    }))
+    }) else {
+        return Ok(None);
+    };
+    for _ in 0..8 {
+        let exists = crate::roles::is_builtin(&role)
+            || conn
+                .query_row("SELECT 1 FROM roles WHERE name = ?1", params![role], |_| {
+                    Ok(())
+                })
+                .optional()?
+                .is_some();
+        if exists {
+            return Ok(Some(role));
+        }
+        let reassigned: Option<String> = conn
+            .query_row(
+                "SELECT details FROM (
+                     SELECT details, created_at, 0 AS src, id FROM admin_audit_log
+                      WHERE target = ?1 AND action = 'role.delete'
+                     UNION ALL
+                     SELECT details, created_at, 1 AS src, id FROM cli_audit_log
+                      WHERE target = ?1 AND action = 'delete_role'
+                 ) ORDER BY created_at DESC, src DESC, id DESC LIMIT 1",
+                params![role],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        match reassigned.and_then(|d| d.strip_prefix("reassigned to ").map(str::to_string)) {
+            Some(to) => role = to,
+            None => return Ok(None),
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]
@@ -3473,13 +3568,15 @@ mod tests {
     }
 
     /// Upgrading drops the group-mapped roles older releases wrote into
-    /// users' own roles, and keeps roles set on users directly.
+    /// users' own roles: back to the role last set on them directly, else to
+    /// `default_role` when that grants no more, else kept for review.
     #[test]
     fn upgrade_forgets_roles_recorded_from_group_mappings() {
         use crate::perms::{role_perms, PermSet};
         let db = init_db(Path::new(":memory:")).unwrap();
         create_group_mapping(&db, "admins", "admin").unwrap();
         create_group_mapping(&db, "ops", "operator").unwrap();
+        create_group_mapping(&db, "contractors", "viewer").unwrap();
         // As an older release left them after a login.
         let legacy = |email: &str, role: &str, groups: &[&str]| {
             create_user(&db, email, "", role).unwrap();
@@ -3493,7 +3590,8 @@ mod tests {
                 .unwrap();
         };
         legacy("mapped@example.com", "admin", &["admins", "ops"]);
-        legacy("mapped-op@example.com", "operator", &["ops"]);
+        // default_role would raise them: kept for review.
+        legacy("contractor@example.com", "viewer", &["contractors"]);
         // Not what a login would have written: kept.
         legacy("direct@example.com", "admin", &["ops"]);
         legacy("nogroups@example.com", "admin", &[]);
@@ -3507,43 +3605,57 @@ mod tests {
             Some("viewer -> admin"),
             None,
         );
-        legacy("cli@example.com", "admin", &["admins"]);
-        log_cli_event(
-            &db,
-            "root",
-            "add_user",
-            Some("cli@example.com"),
-            Some("role=admin"),
-        )
-        .unwrap();
-        // Set directly, then overwritten by a login: forgotten.
+        // Set directly, then overwritten by a login: the direct role is
+        // restored, even when it is above default_role.
         legacy("overwritten@example.com", "admin", &["admins"]);
         log_cli_event(
             &db,
             "root",
             "set_user_role",
             Some("overwritten@example.com"),
-            Some("role=viewer"),
+            Some("role=poweruser"),
         )
         .unwrap();
+        // Set directly to a role since deleted and reassigned.
+        legacy("reassigned@example.com", "admin", &["admins"]);
+        log_cli_event(
+            &db,
+            "root",
+            "add_user",
+            Some("reassigned@example.com"),
+            Some("role=gone"),
+        )
+        .unwrap();
+        crate::roles::log_admin_event(
+            &db,
+            "boss@example.com",
+            "role.delete",
+            "gone",
+            Some("reassigned to operator"),
+            None,
+        );
 
         // An unknown default role leaves it to a later start.
-        assert!(forget_recorded_mapped_roles(&db, "nope")
-            .unwrap()
-            .is_empty());
+        let fix = forget_recorded_mapped_roles(&db, "nope").unwrap();
+        assert!(fix.changed.is_empty() && fix.review.is_empty());
         assert_eq!(
             get_user_by_email(&db, "mapped@example.com").unwrap().role,
             "admin"
         );
 
-        let changed = forget_recorded_mapped_roles(&db, "viewer").unwrap();
+        let fix = forget_recorded_mapped_roles(&db, "operator").unwrap();
+        let s = |a: &str, b: &str, c: &str| (a.to_string(), b.to_string(), c.to_string());
         assert_eq!(
-            changed,
+            fix.changed,
             [
-                "mapped@example.com",
-                "mapped-op@example.com",
-                "overwritten@example.com"
+                s("mapped@example.com", "admin", "operator"),
+                s("overwritten@example.com", "admin", "poweruser"),
+                s("reassigned@example.com", "admin", "operator"),
             ]
+        );
+        assert_eq!(
+            fix.review,
+            [("contractor@example.com".to_string(), "viewer".to_string())]
         );
         let user = |email: &str| get_user_by_email(&db, email).unwrap();
         let perms = |email: &str| {
@@ -3551,16 +3663,13 @@ mod tests {
                 .unwrap()
                 .permissions
         };
-        for email in &changed {
-            assert_eq!(user(email).role, "viewer");
-        }
+        assert_eq!(user("contractor@example.com").role, "viewer");
         // Nothing changes while the mapping applies.
         assert_eq!(perms("mapped@example.com"), PermSet::all());
         for email in [
             "direct@example.com",
             "nogroups@example.com",
             "api@example.com",
-            "cli@example.com",
         ] {
             assert_eq!(user(email).role, "admin", "{email}");
         }
@@ -3572,16 +3681,18 @@ mod tests {
             .unwrap();
         delete_group_mapping(&db, admins.id).unwrap();
         assert_eq!(perms("mapped@example.com"), role_perms("operator"));
-        assert_eq!(perms("overwritten@example.com"), role_perms("viewer"));
-        // The change is in the admin audit log, and it runs only once.
-        assert!(crate::roles::list_admin_audit(&db, 50)
-            .unwrap()
+        assert_eq!(perms("overwritten@example.com"), role_perms("poweruser"));
+        // The changes are in the admin audit log, and it runs only once.
+        let audit = crate::roles::list_admin_audit(&db, 50).unwrap();
+        assert!(audit
             .iter()
             .any(|e| e.actor == "upgrade" && e.target == "mapped@example.com"));
-        set_user_role(&db, "mapped-op@example.com", "operator").unwrap();
-        assert!(forget_recorded_mapped_roles(&db, "viewer")
-            .unwrap()
-            .is_empty());
-        assert_eq!(user("mapped-op@example.com").role, "operator");
+        assert!(audit
+            .iter()
+            .any(|e| e.action == "user.role.review" && e.target == "contractor@example.com"));
+        set_user_role(&db, "reassigned@example.com", "viewer").unwrap();
+        let fix = forget_recorded_mapped_roles(&db, "operator").unwrap();
+        assert!(fix.changed.is_empty() && fix.review.is_empty());
+        assert_eq!(user("reassigned@example.com").role, "viewer");
     }
 }

@@ -300,14 +300,21 @@ async fn main() {
     // own roles, where they outlasted the mapping.
     if let Some(ref oidc) = config.oidc {
         match db::forget_recorded_mapped_roles(&database, &oidc.default_role) {
-            Ok(changed) if !changed.is_empty() => eprintln!(
-                "[upgrade] {} user(s) had a group-mapped role recorded as their own role; \
-                 their own role is now '{}' (it applies only when no group mapping does): {}",
-                changed.len(),
-                oidc.default_role,
-                changed.join(", ")
-            ),
-            Ok(_) => {}
+            Ok(fix) => {
+                for (email, from, to) in &fix.changed {
+                    eprintln!(
+                        "[upgrade] {email}: own role '{from}' was recorded from a group mapping; \
+                         it is now '{to}' (it applies only when no group mapping does)"
+                    );
+                }
+                for (email, role) in &fix.review {
+                    eprintln!(
+                        "[upgrade] {email}: own role '{role}' looks recorded from a group mapping \
+                         but was kept, as default_role '{}' would grant more; review it",
+                        oidc.default_role
+                    );
+                }
+            }
             Err(e) => eprintln!("[upgrade] WARNING: could not check users' own roles: {e}"),
         }
     }
@@ -585,7 +592,7 @@ fn cmd_show_user(database: &Db, email: &str) {
             " (not in effect: a group mapping applies)"
         }
     );
-    if access.group_roles.is_empty() {
+    if access.group_roles.is_empty() && access.ignored_group_roles.is_empty() {
         println!("  group mappings: none match");
     } else {
         println!(
@@ -597,6 +604,9 @@ fn cmd_show_user(database: &Db, email: &str) {
         );
         for (g, r) in &access.group_roles {
             println!("    {g} -> {r}");
+        }
+        for (g, r) in &access.ignored_group_roles {
+            println!("    {g} -> {r} (not applied: its maker doesn't hold everything the direct role grants)");
         }
     }
     println!("  roles in effect: {}", access.roles.join(", "));
