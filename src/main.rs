@@ -1511,7 +1511,8 @@ async fn run_server(config: Config, database: Db) {
     ));
 
     // Web sessions: clear containers a crash left behind, say which modes
-    // can run here, and fetch the default browser's image if it's missing.
+    // can run here, fetch the default browser's image if it's missing, then
+    // keep the images here current.
     {
         let web = manager.web();
         web.spawn_keep_reaper();
@@ -1519,6 +1520,7 @@ async fn run_server(config: Config, database: Db) {
             web.container_driver().sweep().await;
             web.log_status().await;
             web.prepull().await;
+            web.spawn_image_refresh();
         });
     }
 

@@ -488,6 +488,26 @@ impl WebManager {
         }
     }
 
+    /// Check for newer copies of the browser images on this host now and
+    /// every `[web] image_refresh_hours` after, for as long as rustguac runs.
+    pub fn spawn_image_refresh(self: &Arc<Self>) {
+        let hours = self.cfg.image_refresh_hours;
+        if hours == 0 || !self.cfg.pull_images {
+            return;
+        }
+        let me = Arc::clone(self);
+        tokio::spawn(async move {
+            // Capped at a year, which also keeps the interval from overflowing.
+            let secs = hours.min(24 * 365) * 3600;
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(secs));
+            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            loop {
+                tick.tick().await;
+                me.container.refresh_images().await;
+            }
+        });
+    }
+
     /// Log which modes can run, with a warning for the default mode when it
     /// can't.
     pub async fn log_status(&self) {
