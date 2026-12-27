@@ -367,6 +367,14 @@
     }
     window.rgLaunchUrl = rgLaunchUrl;
 
+    // This browser's time zone (e.g. "Europe/Berlin"), sent with each
+    // connect: guacd gives it to RDP and SSH. The server checks it and falls
+    // back to its own zone without it.
+    function rgTimeZone() {
+        try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch (e) { return undefined; }
+    }
+    window.rgTimeZone = rgTimeZone;
+
     function rgOpenSessionWindow(name, type) {
         var win = window.open(rgLaunchUrl(name, type), '_blank',
             'width=1280,height=800,menubar=no,toolbar=no,location=no,status=no');
@@ -405,7 +413,7 @@
         var win = pop ? pop.win : window.open(rgLaunchUrl(name, _type), '_blank');
         if (btn) { btn.classList.add('loading'); btn.disabled = true; }
         var reset = function () { if (btn) { btn.classList.remove('loading'); btn.disabled = false; } };
-        var body = { width: window.innerWidth, height: window.innerHeight, dpi: Math.round((window.devicePixelRatio || 1) * 96) };
+        var body = { width: window.innerWidth, height: window.innerHeight, dpi: Math.round((window.devicePixelRatio || 1) * 96), timezone: rgTimeZone() };
         if (btnProtocol(btn)) body.protocol = btnProtocol(btn);
         // screen_* only for the tab path (the server prefers it for a
         // fullscreen bitmap entry); a popup is sized by its measurement alone.
@@ -547,7 +555,7 @@
             // No screen_width/height — the server prefers those for a
             // fullscreen bitmap session, and the physical screen overshoots
             // the viewport on a notched Mac (that was the RDP resize).
-            var body = { dpi: Math.round((window.devicePixelRatio || 1) * 96), width: window.innerWidth, height: window.innerHeight };
+            var body = { dpi: Math.round((window.devicePixelRatio || 1) * 96), width: window.innerWidth, height: window.innerHeight, timezone: rgTimeZone() };
             if (btnProtocol(btn)) body.protocol = btnProtocol(btn);
             fetch('/api/addressbook/folders/' + encodeURIComponent(scope) + '/' + encodeURIComponent(folder) + '/entries/' + encodeURIComponent(name) + '/connect',
                 { method: 'POST', headers: headers({ 'Content-Type': 'application/json' }), credentials: 'same-origin', body: JSON.stringify(body) })

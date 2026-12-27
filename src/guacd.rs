@@ -460,10 +460,12 @@ pub enum ConnectionParams {
 /// Connect to guacd and perform the Guacamole protocol handshake.
 ///
 /// Returns the connected stream (ready for bidirectional instruction streaming)
-/// and the connection ID assigned by guacd.
+/// and the connection ID assigned by guacd. `timezone` is the session's IANA
+/// zone (see [`crate::timezone::for_session`]); guacd uses it for RDP and SSH.
 pub async fn connect_and_handshake(
     guacd_addr: &str,
     params: &ConnectionParams,
+    timezone: Option<&str>,
     tls: Option<&tokio_rustls::TlsConnector>,
 ) -> Result<(GuacdStream, String), GuacdError> {
     let tcp = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(guacd_addr))
@@ -601,7 +603,7 @@ pub async fn connect_and_handshake(
         ConnectionParams::Rdp(p) => (p.width, p.height, p.dpi, p.enable_h264),
         ConnectionParams::Spice(p) => (p.width, p.height, p.dpi, false),
     };
-    send_handshake(&mut stream, width, height, dpi, h264).await?;
+    send_handshake(&mut stream, width, height, dpi, h264, timezone).await?;
 
     let connect = Instruction::new("connect", arg_values);
     stream
@@ -689,8 +691,9 @@ pub async fn join_connection(
 
     let arg_values = join_arg_values(&args_instruction.args, read_only);
 
-    // Send handshake instructions (joining user — h264 inherited from session)
-    send_handshake(&mut stream, width, height, dpi, false).await?;
+    // Send handshake instructions (joining user — h264 inherited from session).
+    // No time zone: a joining user's settings never reach the remote side.
+    send_handshake(&mut stream, width, height, dpi, false, None).await?;
 
     let connect = Instruction::new("connect", arg_values);
     stream
@@ -761,21 +764,43 @@ async fn wrap_tls(
     }
 }
 
-/// Send the common handshake instructions (size, audio, video, image, timezone).
+/// Send the common handshake instructions (size, audio, video, image, and
+/// timezone when there is one).
 async fn send_handshake(
     stream: &mut (impl AsyncWrite + Unpin),
     width: u32,
     height: u32,
     dpi: u32,
     enable_h264: bool,
+    timezone: Option<&str>,
 ) -> Result<(), GuacdError> {
+    for inst in &handshake_instructions(width, height, dpi, enable_h264, timezone) {
+        stream
+            .write_all(inst.encode().as_bytes())
+            .await
+            .map_err(|e| GuacdError::Io(e.to_string()))?;
+    }
+
+    Ok(())
+}
+
+/// The handshake instructions [`send_handshake`] writes. The `timezone`
+/// instruction is optional in the protocol: without it guacd falls back to
+/// its own process time zone.
+fn handshake_instructions(
+    width: u32,
+    height: u32,
+    dpi: u32,
+    enable_h264: bool,
+    timezone: Option<&str>,
+) -> Vec<Instruction> {
     let video_args = if enable_h264 {
         vec!["video/h264".into()]
     } else {
         vec![]
     };
 
-    let instructions = [
+    let mut instructions = vec![
         Instruction::new(
             "size",
             vec![width.to_string(), height.to_string(), dpi.to_string()],
@@ -786,17 +811,11 @@ async fn send_handshake(
             "image",
             vec!["image/png".into(), "image/jpeg".into(), "image/webp".into()],
         ),
-        Instruction::new("timezone", vec!["Australia/Brisbane".into()]),
     ];
-
-    for inst in &instructions {
-        stream
-            .write_all(inst.encode().as_bytes())
-            .await
-            .map_err(|e| GuacdError::Io(e.to_string()))?;
+    if let Some(tz) = timezone {
+        instructions.push(Instruction::new("timezone", vec![tz.into()]));
     }
-
-    Ok(())
+    instructions
 }
 
 /// How long the handshake waits for guacd's next instruction. guacd answers
@@ -949,6 +968,27 @@ mod tests {
             "psql -h db.internal -U alice appdb"
         );
         assert_eq!(ssh_arg_value("hostname", &p), "bastion");
+    }
+
+    /// The session's time zone goes to guacd when there is one (guacd uses
+    /// it for RDP and SSH); with none, the instruction is left out so guacd
+    /// keeps its own, never a made-up zone.
+    #[test]
+    fn handshake_sends_the_session_time_zone() {
+        let opcodes = |tz| {
+            handshake_instructions(1280, 720, 96, false, tz)
+                .into_iter()
+                .map(|i| (i.opcode, i.args))
+                .collect::<Vec<_>>()
+        };
+        let with = opcodes(Some("Europe/Berlin"));
+        assert_eq!(
+            with.last(),
+            Some(&("timezone".to_string(), vec!["Europe/Berlin".to_string()]))
+        );
+        let without = opcodes(None);
+        assert!(without.iter().all(|(op, _)| op != "timezone"));
+        assert_eq!(without[0].0, "size");
     }
 
     #[test]

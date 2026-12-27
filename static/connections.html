@@ -1797,6 +1797,11 @@
         function rgKeyboardLayout() {
             try { return localStorage.getItem('rustguac_keyboard_layout') || undefined; } catch (e) { return undefined; }
         }
+        // This browser's time zone, sent with each connect: guacd gives it
+        // to RDP and SSH. The server falls back to its own zone without it.
+        function rgBrowserTimeZone() {
+            try { return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined; } catch (e) { return undefined; }
+        }
         (function() {
             var sel = document.getElementById('um-kb-layout');
             var src = document.getElementById('em-rdp-layout');
@@ -2140,7 +2145,7 @@
                 method: 'POST',
                 headers: Object.assign({'Content-Type': 'application/json'}, apiHeaders()),
                 credentials: 'same-origin',
-                body: JSON.stringify({ width: window.innerWidth, height: window.innerHeight, screen_width: screen.width, screen_height: screen.height, keyboard_layout: rgKeyboardLayout() })
+                body: JSON.stringify({ width: window.innerWidth, height: window.innerHeight, screen_width: screen.width, screen_height: screen.height, timezone: rgBrowserTimeZone(), keyboard_layout: rgKeyboardLayout() })
             })
             .then(function(res) { return res.json(); })
             .then(function(data) {
@@ -2653,7 +2658,7 @@
                         card.addEventListener('click', function() {
                             var scope = parts[0], entry = parts[parts.length - 1];
                             var folder = parts.slice(1, -1).join('/');
-                            var body = { width: window.innerWidth, height: window.innerHeight, screen_width: screen.width, screen_height: screen.height, keyboard_layout: rgKeyboardLayout() };
+                            var body = { width: window.innerWidth, height: window.innerHeight, screen_width: screen.width, screen_height: screen.height, timezone: rgBrowserTimeZone(), keyboard_layout: rgKeyboardLayout() };
                             if (s.address_book_protocol) body.protocol = s.address_book_protocol;
                             // Open the tab now: browsers block window.open after a fetch.
                             var win = window.open(launchUrl(entry, s.session_type), '_blank');
@@ -2697,7 +2702,7 @@
                                     method: 'POST',
                                     headers: Object.assign({'Content-Type': 'application/json'}, apiHeaders()),
                                     credentials: 'same-origin',
-                                    body: JSON.stringify({ width: window.innerWidth, height: window.innerHeight, screen_width: screen.width, screen_height: screen.height, keyboard_layout: rgKeyboardLayout() })
+                                    body: JSON.stringify({ width: window.innerWidth, height: window.innerHeight, screen_width: screen.width, screen_height: screen.height, timezone: rgBrowserTimeZone(), keyboard_layout: rgKeyboardLayout() })
                                 }).then(function(res) { return res.json(); }).then(function(data) {
                                     if (data.session_id) window.open('/client/' + data.session_id, '_blank');
                                     else showError(data.error || 'Failed to reconnect');
@@ -4253,6 +4258,7 @@
                 body.height = bh;
             }
             if (!body.dpi) body.dpi = Math.round((window.devicePixelRatio || 1) * 96);
+            if (!body.timezone) body.timezone = rgBrowserTimeZone();
             if (!body.keyboard_layout) body.keyboard_layout = rgKeyboardLayout();
             (popup ? popup.size : Promise.resolve(null)).then(function(sz) {
                 if (sz) { body.width = sz.width; body.height = sz.height; }
@@ -6970,6 +6976,7 @@
                 body.screen_height = screen.height;
             }
             body.dpi = Math.round((window.devicePixelRatio || 1) * 96);
+            body.timezone = rgBrowserTimeZone();
             body.keyboard_layout = rgKeyboardLayout();
             // Opened inside the click so it is not popup-blocked (see doConnect).
             var targetWin = window.open(launchUrl(entry.name || entry.hostname || entry.url, entry.type), '_blank');

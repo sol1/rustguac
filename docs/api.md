@@ -35,6 +35,7 @@ Quick-connect endpoint for external integrations (e.g., NetBox Custom Links). Cr
 | `width` | integer | Display width in pixels |
 | `height` | integer | Display height in pixels |
 | `dpi` | integer | Display DPI |
+| `timezone` | string | The browser's IANA time zone, e.g. `Europe/Berlin` (optional, see [time zone](#time-zone)) |
 
 When `scope`, `folder`, and `entry` are all provided, the endpoint connects via the connections (credentials from Vault). Otherwise it creates an ad-hoc session. No credentials are passed in the URL for ad-hoc mode — if the target requires authentication, the user will see guacd's login prompt.
 
@@ -261,6 +262,7 @@ The `jump_hosts` array defines an ordered chain of SSH bastion hops. Each hop co
 | `width` | integer | All | Display width in pixels |
 | `height` | integer | All | Display height in pixels |
 | `dpi` | integer | All | Display DPI |
+| `timezone` | string | RDP, SSH | The browser's IANA time zone, e.g. `Europe/Berlin` (see [time zone](#time-zone)) |
 | `banner` | string | All | Banner message shown before session starts |
 | `ssh_font_size` | integer | SSH | Terminal font size in points (default 12, 6 to 72) |
 | `ssh_color_scheme` | string | SSH | Terminal colours: `gray-black` (default), `white-black`, `green-black` or `black-white` (text on background) |
@@ -595,11 +597,14 @@ Optional body to override or supply credentials at connect time:
   "width": 1920,
   "height": 1080,
   "dpi": 96,
+  "timezone": "Europe/Berlin",
   "keyboard_layout": "de-ch-qwertz"
 }
 ```
 
 `keyboard_layout` is the connecting user's own keyboard (**Settings > My keyboard layout** in the UI). It applies to RDP entries with no `server_layout` of their own, and to VDI desktops. A name guacd doesn't know is ignored.
+
+<a id="time-zone"></a>`timezone` is the browser's IANA time zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`), which the web UI sends with every connect. guacd passes it to RDP, where Windows uses it when time zone redirection is allowed on the server, and to SSH, where it asks the server to set `TZ` (only servers with `AcceptEnv TZ` do). Without it, or with a value that isn't a zone name, the session gets the rustguac machine's time zone.
 
 `protocol` picks one of the entry's protocols by name (or by type, when no protocol has that name); without it the primary is used, or the first protocol the caller may use. A protocol the caller may not use answers `404` like a missing one. The session records the protocol's name as `address_book_protocol`, and so does its recording (`protocol`).
 
@@ -630,7 +635,7 @@ Connect to a host that is not a saved entry (an ad-hoc connection), described wi
 
 - `entry` takes the same fields as [creating an entry](#post-apiaddressbookfoldersscopefolderentries-admin), in the same form, with a single `type`: a `protocols` list is refused with `400`. Its name, display name and folder are not used. Legacy single jump host fields are accepted, as on entries.
 - `generate_keypair` (SSH): generate an ephemeral Ed25519 keypair, as with `POST /api/sessions`.
-- `width`, `height`, `screen_width`, `screen_height`, `dpi`, `keyboard_layout`: as for the entry connect endpoint above.
+- `width`, `height`, `screen_width`, `screen_height`, `dpi`, `timezone`, `keyboard_layout`: as for the entry connect endpoint above.
 - [Credential variables](credential-variables.md) (`$name` in `username`, `password`, `domain`, `private_key`) are resolved from the **caller's own** My Credentials, server side; values are never returned. A variable the caller has not set returns `412` with `{"error": "missing credential variables", "missing_variables": ["name"]}`. An API key has no credential variables, so a request from one that uses them returns `400`. Without Vault, references are not resolved.
 - [Folder default credentials](credential-variables.md#folder-default-credentials) never apply: an ad-hoc connection belongs to no folder.
 - Requests from non-admins get the [ad-hoc policy](#post-apisessions) (network allowlists on every target, including SPICE, Proxmox and jump hosts; entry-only options ignored; site recording, drive and VDI limits).
