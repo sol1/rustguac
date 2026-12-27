@@ -475,7 +475,7 @@ rustguac disable-user --email user@example.com
 rustguac delete-user --email user@example.com
 ```
 
-`delete-user` does not connect to Vault, so a user's saved [credential variables](credential-variables.md#deleting-a-user) stay there; delete the user from the Admin page or the API to remove them as well.
+Deleting a user, here or from the Admin page, leaves their saved [credential variables](credential-variables.md#deleting-a-user) in Vault; `delete-user` prints the key to remove by hand.
 
 Re-enabling a disabled user is done from the Admin page or the API (`POST /api/users/{email}/enable`); there is no `enable-user` subcommand. Bear that in mind before disabling your own account from the shell.
 

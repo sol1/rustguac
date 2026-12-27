@@ -2407,12 +2407,14 @@ pub(crate) fn validate_path(path: &str) -> Result<(), VaultError> {
 }
 
 /// The key, under `<base_path>/users/`, of the secret holding a user's
-/// credential variables. `email` is the email rustguac stores for the user
-/// (`users.email`), which is what every signed-in identity carries, so a
-/// user always maps to the same key. Case is kept, as Vault paths are case
-/// sensitive and the stored email never changes.
+/// credential variables, before the users table has its say
+/// (`api::user_credential_key` gives some plain emails the escaped form).
+/// `email` is the email rustguac stores for the user (`users.email`), which
+/// is what every signed-in identity carries, so a user always maps to the
+/// same key. Case is kept, as Vault paths are case sensitive and the stored
+/// email never changes.
 ///
-/// There are two forms, and the function is injective over all emails:
+/// There are two forms, each injective over all emails:
 ///
 /// * Plain. An email `local@domain` with exactly one `@`, where `local` and
 ///   `domain` are non-empty and use only `[A-Za-z0-9.-]`, keeps the key it
@@ -2421,20 +2423,32 @@ pub(crate) fn validate_path(path: &str) -> Result<(), VaultError> {
 ///   part contains `_`, so the only `_` in the key are the two around the
 ///   `at` that replaced the `@`, and splitting at the first `_` gives back
 ///   `local` and `domain`.
-/// * Escaped. Every other email becomes `~` followed by the email with each
-///   byte outside `[A-Za-z0-9.-]` written as `_` and two lowercase hex
-///   digits. `_` only ever starts an escape (a literal `_` is `_5f`), so the
-///   key decodes back to exactly one email.
+/// * Escaped ([`escaped_user_key`]). Every other email becomes `~` followed
+///   by the email with each byte outside `[A-Za-z0-9.-]` written as `_` and
+///   two lowercase hex digits. `_` only ever starts an escape (a literal `_`
+///   is `_5f`), so the key decodes back to exactly one email.
 ///
 /// An escaped key never equals a plain key, nor any key the old scheme could
 /// produce for any email: [`legacy_user_key`] only emits `[A-Za-z0-9._-]`,
-/// and every escaped key starts with `~`. So data left at a legacy path by a
-/// user who has since moved to an escaped key, or been deleted, is never
-/// what someone else's key points at.
+/// and every escaped key starts with `~`. So a key in either form belongs to
+/// one email, whichever form each email gets.
+///
+/// What this does not settle by itself: a plain key is also some other
+/// emails' old key. Data a user whose key changed left under that old key
+/// is reached by a plain email that gets it as its own key. The users table
+/// covers users there at the move (their old keys are reserved and their
+/// data is moved off them, see `api::user_credential_key` and
+/// `VaultBackends::read_user_credentials`); data left by users deleted
+/// before the move is not covered.
 pub fn user_key(email: &str) -> String {
     if is_plain_email(email) {
         return legacy_user_key(email);
     }
+    escaped_user_key(email)
+}
+
+/// The escaped form of [`user_key`], for any email.
+pub fn escaped_user_key(email: &str) -> String {
     let mut key = String::with_capacity(email.len() * 3 + 1);
     key.push('~');
     for b in email.bytes() {

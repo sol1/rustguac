@@ -2188,8 +2188,6 @@ pub async fn set_user_role(
 pub async fn delete_user(
     identity: Option<Extension<AuthIdentity>>,
     Extension(database): Extension<Db>,
-    Extension(vault): Extension<VaultState>,
-    Extension(vault_configured): Extension<VaultConfigured>,
     Path(email): Path<String>,
 ) -> impl IntoResponse {
     if let Some(Extension(ref id)) = identity {
@@ -2214,9 +2212,6 @@ pub async fn delete_user(
     match tokio::task::spawn_blocking(move || db::delete_user(&db_clone, &email)).await {
         Ok(Ok(true)) => {
             audit_admin(&database, caller, "user.delete", &target, None);
-            if vault_configured.0 {
-                delete_deleted_users_credentials(&database, &vault, &target).await;
-            }
             StatusCode::NO_CONTENT.into_response()
         }
         Ok(Ok(false)) => (
@@ -2229,31 +2224,6 @@ pub async fn delete_user(
             Json(json!({"error": "failed to delete user"})),
         )
             .into_response(),
-    }
-}
-
-/// Remove a just-deleted user's credential variables from Vault. Best
-/// effort: the user is already gone, so a Vault that is down or refuses only
-/// earns a warning, and an admin removes what is left by hand.
-async fn delete_deleted_users_credentials(database: &Db, vault: &VaultBackends, email: &str) {
-    let db_clone = database.clone();
-    let remaining = match tokio::task::spawn_blocking(move || db::user_ids_and_emails(&db_clone))
-        .await
-    {
-        Ok(Ok(users)) => users,
-        _ => {
-            tracing::warn!(user = %email, "Credential variables of the deleted user were left in Vault: the users table could not be read");
-            return;
-        }
-    };
-    let failures = vault.delete_user_credentials(email, &remaining).await;
-    if !failures.is_empty() {
-        tracing::warn!(
-            user = %email,
-            keys = ?credential_keys_to_delete(email, &remaining),
-            failures = ?failures,
-            "Credential variables of the deleted user were left in Vault; delete them by hand"
-        );
     }
 }
 
@@ -2780,10 +2750,17 @@ pub struct VaultBackends {
     /// Serves the `instance` (local) scope. Aliases `default` unless
     /// `[vault_local]` is configured.
     pub local: VaultCell,
-    /// The users table, consulted before a user takes over credential
-    /// variables stored under their old Vault key (`read_user_credentials`).
-    /// `None` means that never happens.
+    /// The users table, which picks each user's credential key
+    /// (`user_credential_key`) and decides whether they take over what is
+    /// stored under their old key (`read_user_credentials`). `None` (tests)
+    /// means plain `vault::user_key` and no takeover.
     pub user_db: Option<Db>,
+    /// Whether this instance knows every user of the Vault holding the
+    /// credentials, so may copy data from old keys: true only with a single
+    /// `[vault]` and no `instance_name` (`legacy_takeover_allowed`). Other
+    /// instances sharing the Vault have their own users tables, which this
+    /// one cannot check for a colliding old key.
+    pub legacy_takeover: bool,
 }
 
 impl VaultBackends {
@@ -3010,24 +2987,35 @@ impl VaultBackends {
         shared: bool,
         creds: &std::collections::HashMap<String, String>,
     ) -> Result<(), VaultError> {
+        let key = self.credential_key(email)?;
         self.cred_client(shared)
             .await?
-            .put_user_credentials_by_key(&crate::vault::user_key(email), creds)
+            .put_user_credentials_by_key(&key, creds)
             .await
     }
 
-    /// A user's credential variables on one backend, from their key
-    /// (`vault::user_key`). A user whose key changed (any email that is not
-    /// plain `local@domain`) and has nothing there yet takes over what is
-    /// stored under their old key, copied and left in place, but only when
-    /// `legacy_key_takeover` says the old key was theirs alone. Otherwise
-    /// they start empty and a warning names both keys for an admin.
+    /// The user's credential key: `user_credential_key` on the users table.
+    fn credential_key(&self, email: &str) -> Result<String, VaultError> {
+        match &self.user_db {
+            Some(db) => user_credential_key(db, email)
+                .map_err(|e| VaultError::Parse(format!("reading the users table: {e}"))),
+            None => Ok(crate::vault::user_key(email)),
+        }
+    }
+
+    /// A user's credential variables on one backend, under their key
+    /// (`credential_key`). A user whose key changed with the move off the
+    /// old, colliding keys and has nothing under the new key yet takes over
+    /// what is stored under their old key: copied, then removed from the old
+    /// key. Only when `legacy_key_takeover` says the old key was theirs alone
+    /// and this instance knows every user of the Vault (`legacy_takeover`);
+    /// otherwise they start empty and a warning names both keys for an admin.
     async fn read_user_credentials(
         &self,
         client: &VaultClient,
         email: &str,
     ) -> Result<std::collections::HashMap<String, String>, VaultError> {
-        let key = crate::vault::user_key(email);
+        let key = self.credential_key(email)?;
         if let Some(found) = client.get_user_credentials_opt(&key).await? {
             return Ok(found);
         }
@@ -3035,15 +3023,27 @@ impl VaultBackends {
         if legacy == key {
             return Ok(Default::default());
         }
-        let Some(old) = client.get_user_credentials_opt(&legacy).await? else {
-            return Ok(Default::default());
-        };
+        // Users created after the move never had anything under an old key,
+        // so theirs is never even read.
         let verdict = match &self.user_db {
             Some(db) => match (db::user_ids_and_emails(db), db::legacy_cred_keys(db)) {
                 (Ok(users), Ok(recorded)) => legacy_key_takeover(email, &users, &recorded),
-                _ => Err("the user database could not be read"),
+                _ => Err("the users table could not be read"),
             },
-            None => Err("no user database"),
+            None => return Ok(Default::default()),
+        };
+        if verdict == Err(NOT_RECORDED) {
+            return Ok(Default::default());
+        }
+        let Some(old) = client.get_user_credentials_opt(&legacy).await? else {
+            return Ok(Default::default());
+        };
+        let verdict = if self.legacy_takeover {
+            verdict
+        } else {
+            verdict.and(Err(
+                "other instances may share this Vault, with users this one cannot see",
+            ))
         };
         if let Err(reason) = verdict {
             tracing::warn!(
@@ -3064,6 +3064,8 @@ impl VaultBackends {
                     new_key = %key,
                     "Copied credential variables to the user's new Vault key"
                 );
+                self.remove_taken_over(client, email, &legacy, &key, &old)
+                    .await;
                 Ok(old)
             }
             // Written meanwhile (another request copied, or the user saved):
@@ -3079,36 +3081,36 @@ impl VaultBackends {
         }
     }
 
-    /// Delete the credential variables of a user just removed from the
-    /// users table, on every backend that holds credentials. `remaining` is
-    /// every user left. Returns what could not be deleted, for the caller to
-    /// log; a backend that is down is one of those.
-    pub async fn delete_user_credentials(
+    /// Delete the old key once its data is safely under the new one, so
+    /// nobody who later gets that old key as their own (a plain email the
+    /// move did not reserve) finds it. Only when the new key reads back as
+    /// written and the old key still holds what was copied.
+    async fn remove_taken_over(
         &self,
+        client: &VaultClient,
         email: &str,
-        remaining: &[(i64, String)],
-    ) -> Vec<String> {
-        let keys = credential_keys_to_delete(email, remaining);
-        let mut failures = Vec::new();
-        let mut backends = vec![("local", false)];
-        if self.creds_split() {
-            backends.push(("shared", true));
+        legacy: &str,
+        key: &str,
+        copied: &std::collections::HashMap<String, String>,
+    ) {
+        let new_ok =
+            matches!(client.get_user_credentials_opt(key).await, Ok(Some(ref m)) if m == copied);
+        let old_same =
+            matches!(client.get_user_credentials_opt(legacy).await, Ok(Some(ref m)) if m == copied);
+        let removed = if new_ok && old_same {
+            client.delete_user_credentials_by_key(legacy).await.is_ok()
+        } else {
+            false
+        };
+        if !removed {
+            tracing::warn!(
+                user = %email,
+                old_key = %legacy,
+                new_key = %key,
+                "Copied credential variables but left the old Vault key in place; \
+                 an admin should delete it"
+            );
         }
-        for (name, shared) in backends {
-            let client = match self.cred_client(shared).await {
-                Ok(c) => c,
-                Err(e) => {
-                    failures.push(format!("{name} Vault: {e}"));
-                    continue;
-                }
-            };
-            for key in &keys {
-                if let Err(e) = client.delete_user_credentials_by_key(key).await {
-                    failures.push(format!("{name} Vault, users/{key}: {e}"));
-                }
-            }
-        }
-        failures
     }
 
     /// Merged view (local wins on a name collision) for connect-time
@@ -5026,18 +5028,56 @@ pub async fn ab_connect_entry(
     }
 }
 
+/// A user's credential key under `<base_path>/users/`: `vault::user_key`,
+/// except that a plain email whose user was not there at the move off the
+/// old keys, and whose plain key is the old key of someone who was, gets
+/// the escaped form (`vault::escaped_user_key`). Those old keys stay
+/// reserved, so a newer account can neither read data a user whose key
+/// changed has not taken over yet, nor take that user's place there.
+///
+/// Every user's key stays the same over time: it depends only on their
+/// email and on `legacy_cred_keys`, which is written once and never
+/// changed. Keys stay distinct: plain keys differ between emails, escaped
+/// keys differ between emails, and only escaped keys start with `~`.
+pub fn user_credential_key(db: &Db, email: &str) -> rusqlite::Result<String> {
+    let key = crate::vault::user_key(email);
+    if key != crate::vault::legacy_user_key(email) {
+        return Ok(key);
+    }
+    let users = db::user_ids_and_emails(db)?;
+    let recorded = db::legacy_cred_keys(db)?;
+    Ok(credential_key_from(email, &users, &recorded))
+}
+
+/// `user_credential_key` over the users and `legacy_cred_keys` rows.
+fn credential_key_from(email: &str, users: &[(i64, String)], recorded: &[(i64, String)]) -> String {
+    let key = crate::vault::user_key(email);
+    if key != crate::vault::legacy_user_key(email) {
+        return key;
+    }
+    let id = users.iter().find(|(_, e)| e == email).map(|(id, _)| *id);
+    let was_there = id.is_some_and(|id| recorded.iter().any(|(r, _)| *r == id));
+    if !was_there && recorded.iter().any(|(_, k)| *k == key) {
+        return crate::vault::escaped_user_key(email);
+    }
+    key
+}
+
+/// Why `legacy_key_takeover` refused a user created after the move.
+const NOT_RECORDED: &str = "the user was created after the key change";
+
 /// Whether `email` may take over the credential variables stored under its
 /// old Vault key (`vault::legacy_user_key`). `users` is every user as (id,
-/// stored email); `recorded` is every user there was when the key changed,
-/// as (id, old key) (`db::legacy_cred_keys`).
+/// stored email); `recorded` is every user there was at the move off the
+/// old keys, as (id, old key) (`db::legacy_cred_keys`).
 ///
-/// Yes only when this user was recorded then, and nobody else, recorded or
-/// current, has the same old key. So data two users already shared is
-/// copied to neither, and an account created after the change can never be
-/// handed data someone else stored, whatever order things happen in: it
-/// was not recorded, and a recorded user it collides with is a second
-/// holder. A deleted user's id is never reused, so a new account with a
-/// deleted user's email is not recorded either.
+/// Yes only when this user was recorded then and no other recorded user
+/// had the same old key. Users created later are never recorded (ids are
+/// not reused, so not even with a deleted user's email) and never reach an
+/// old key: a plain email that is someone's recorded old key is given the
+/// escaped key instead (`user_credential_key`), so they cannot block the
+/// takeover either. Recorded rows outlive deleted users, so two users who
+/// already shared an old key stay ambiguous.
 fn legacy_key_takeover(
     email: &str,
     users: &[(i64, String)],
@@ -5047,14 +5087,8 @@ fn legacy_key_takeover(
     let Some(&(id, _)) = users.iter().find(|(_, e)| e == email) else {
         return Err("no such user");
     };
-    if users
-        .iter()
-        .any(|(other, e)| *other != id && crate::vault::legacy_user_key(e) == legacy)
-    {
-        return Err("another user's email has the same old key");
-    }
     if !recorded.iter().any(|(r, _)| *r == id) {
-        return Err("the user was created after the key change");
+        return Err(NOT_RECORDED);
     }
     if recorded.iter().any(|(r, k)| *r != id && *k == legacy) {
         return Err("another user had the same old key at the key change");
@@ -5062,24 +5096,15 @@ fn legacy_key_takeover(
     Ok(())
 }
 
-/// The users keys to delete with a user: theirs, and their old key when it
-/// differs and no remaining user's email has the same old key. A remaining
-/// user's key never equals the deleted user's key (`vault::user_key` is
-/// injective and stored emails are unique), and equals the deleted user's
-/// old key only when that user's own old key is it (a plain email), which
-/// the check covers. So nobody else's data is deleted.
-fn credential_keys_to_delete(email: &str, remaining: &[(i64, String)]) -> Vec<String> {
-    let key = crate::vault::user_key(email);
-    let legacy = crate::vault::legacy_user_key(email);
-    let mut keys = vec![key.clone()];
-    if legacy != key
-        && !remaining
-            .iter()
-            .any(|(_, e)| crate::vault::legacy_user_key(e) == legacy)
-    {
-        keys.push(legacy);
-    }
-    keys
+/// Copying from old credential keys is only safe when this instance knows
+/// every user of the Vault holding them: one `[vault]`, no `instance_name`.
+pub fn legacy_takeover_allowed(config: &crate::config::Config) -> bool {
+    config.vault_shared.is_none()
+        && config.vault_local.is_none()
+        && config
+            .vault
+            .as_ref()
+            .is_some_and(|v| v.instance_name.is_none())
 }
 
 /// Where an ad-hoc connection's credential variables are read from: the
@@ -10643,6 +10668,7 @@ mod tests {
             shared: cell.clone(),
             local: cell,
             user_db: Some(db.clone()),
+            legacy_takeover: true,
         }
     }
 
@@ -10719,8 +10745,8 @@ mod tests {
             .unwrap();
         assert_eq!(got.get("pw").map(String::as_str), Some("bob"));
         assert_eq!(raw(&store, "~bob_2bx_40d.com"), Some(json!({"pw": "bob"})));
-        // The old key is left alone.
-        assert_eq!(raw(&store, "bobx_at_d.com"), Some(json!({"pw": "bob"})));
+        // Moved, not copied: nobody can find it under the old key later.
+        assert_eq!(raw(&store, "bobx_at_d.com"), None);
 
         // Clearing everything is not undone by another copy.
         vault
@@ -10735,47 +10761,156 @@ mod tests {
         server.abort();
     }
 
+    async fn creds_of(vault: &VaultBackends, email: &str) -> Option<String> {
+        vault
+            .get_user_credentials_scoped(email, false)
+            .await
+            .unwrap()
+            .get("pw")
+            .cloned()
+    }
+
     #[tokio::test]
     async fn account_created_after_the_change_gets_nobody_elses_data() {
         let (client, store, server) = fake_kv_vault().await;
         let db = mem_db();
-        // The victim, a plain email, keeps its old key as its own.
+        // A plain email, which keeps its old key as its own.
         db::create_user(&db, "bobx@d.com", "", "operator").unwrap();
-        // A victim whose key changed and who has not signed in since.
+        // A user whose key changed and who has not signed in since.
         db::create_user(&db, "carol+y@d.com", "", "operator").unwrap();
         record_key_change(&db);
         put_raw(&store, "bobx_at_d.com", &[("pw", "bob")]);
         put_raw(&store, "caroly_at_d.com", &[("pw", "carol")]);
-        // Data left by a user deleted before the change.
-        put_raw(&store, "dave_at_d.com", &[("pw", "dave")]);
-        for email in ["bob+x@d.com", "carol=y@d.com", "dave+@d.com"] {
+        for email in ["bob+x@d.com", "carol=y@d.com"] {
             db::create_user(&db, email, "", "operator").unwrap();
         }
         let vault = backends(Some(client), &db);
 
-        for email in ["bob+x@d.com", "carol=y@d.com", "dave+@d.com"] {
-            let got = vault
-                .get_user_credentials_scoped(email, false)
-                .await
-                .unwrap();
-            assert!(got.is_empty(), "{email} got {got:?}");
+        for email in ["bob+x@d.com", "carol=y@d.com"] {
+            assert_eq!(creds_of(&vault, email).await, None, "{email}");
             assert_eq!(raw(&store, &crate::vault::user_key(email)), None, "{email}");
         }
-        // The plain victim still has its data; the other, sharing an old
-        // key with a newer account, is not handed it either until an admin
-        // sorts it out.
-        let bob = vault
-            .get_user_credentials_scoped("bobx@d.com", false)
-            .await
-            .unwrap();
-        assert_eq!(bob.get("pw").map(String::as_str), Some("bob"));
-        let carol = vault
-            .get_user_credentials_scoped("carol+y@d.com", false)
-            .await
-            .unwrap();
-        assert!(carol.is_empty());
-        assert_eq!(raw(&store, "caroly_at_d.com"), Some(json!({"pw": "carol"})));
+        assert_eq!(creds_of(&vault, "bobx@d.com").await.as_deref(), Some("bob"));
+        // The newer colliding account does not block Carol's takeover.
+        assert_eq!(
+            creds_of(&vault, "carol+y@d.com").await.as_deref(),
+            Some("carol")
+        );
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn plain_newcomer_after_victim_signed_in() {
+        let (client, store, server) = fake_kv_vault().await;
+        let db = mem_db();
+        db::create_user(&db, "carol+y@d.com", "", "operator").unwrap();
+        record_key_change(&db);
+        put_raw(&store, "caroly_at_d.com", &[("pw", "carol")]);
+        let vault = backends(Some(client), &db);
+        assert_eq!(
+            creds_of(&vault, "carol+y@d.com").await.as_deref(),
+            Some("carol")
+        );
+
+        // A newer account whose plain key is Carol's old key.
+        db::create_user(&db, "caroly@d.com", "", "operator").unwrap();
+        assert_eq!(
+            user_credential_key(&db, "caroly@d.com").unwrap(),
+            "~caroly_40d.com"
+        );
+        assert_eq!(creds_of(&vault, "caroly@d.com").await, None);
+        vault
+            .put_user_credentials_scoped(
+                "caroly@d.com",
+                false,
+                &[("pw".to_string(), "mallory".to_string())].into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw(&store, "caroly_at_d.com"), None);
+        assert_eq!(
+            creds_of(&vault, "carol+y@d.com").await.as_deref(),
+            Some("carol")
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn plain_newcomer_before_victim_signs_in() {
+        let (client, store, server) = fake_kv_vault().await;
+        let db = mem_db();
+        db::create_user(&db, "carol+y@d.com", "", "operator").unwrap();
+        record_key_change(&db);
+        put_raw(&store, "caroly_at_d.com", &[("pw", "carol")]);
+        db::create_user(&db, "caroly@d.com", "", "operator").unwrap();
+        let vault = backends(Some(client), &db);
+
+        // The newcomer neither reads nor overwrites Carol's data...
+        assert_eq!(creds_of(&vault, "caroly@d.com").await, None);
+        vault
+            .put_user_credentials_scoped(
+                "caroly@d.com",
+                false,
+                &[("pw".to_string(), "mallory".to_string())].into(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(raw(&store, "caroly_at_d.com"), Some(json!({"pw": "carol"})));
+        // ...nor locks Carol out of it.
+        assert_eq!(
+            creds_of(&vault, "carol+y@d.com").await.as_deref(),
+            Some("carol")
+        );
+        assert_eq!(
+            creds_of(&vault, "caroly@d.com").await.as_deref(),
+            Some("mallory")
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn no_copy_when_other_instances_may_share_the_vault() {
+        let (client, store, server) = fake_kv_vault().await;
+        let db = mem_db();
+        db::create_user(&db, "bob+x@d.com", "", "operator").unwrap();
+        record_key_change(&db);
+        put_raw(&store, "bobx_at_d.com", &[("pw", "bob")]);
+        let mut vault = backends(Some(client), &db);
+        vault.legacy_takeover = false;
+        assert_eq!(creds_of(&vault, "bob+x@d.com").await, None);
+        assert_eq!(raw(&store, "~bob_2bx_40d.com"), None);
+        assert_eq!(raw(&store, "bobx_at_d.com"), Some(json!({"pw": "bob"})));
+        server.abort();
+    }
+
+    #[test]
+    fn takeover_allowed_only_with_one_vault_and_no_instance_name() {
+        let vault = |instance: Option<&str>| crate::config::VaultConfig {
+            addr: "http://v".into(),
+            mount: "secret".into(),
+            base_path: "rustguac".into(),
+            role_id: "r".into(),
+            jwt_auth: None,
+            token_file: None,
+            namespace: None,
+            instance_name: instance.map(str::to_string),
+            tls_skip_verify: false,
+            ca_cert: None,
+            client_cert: None,
+            client_key: None,
+        };
+        let mut config = crate::config::Config::default();
+        assert!(!legacy_takeover_allowed(&config));
+        config.vault = Some(vault(None));
+        assert!(legacy_takeover_allowed(&config));
+        config.vault = Some(vault(Some("prod-1")));
+        assert!(!legacy_takeover_allowed(&config));
+        config.vault = Some(vault(None));
+        config.vault_shared = Some(vault(None));
+        assert!(!legacy_takeover_allowed(&config));
+        config.vault_shared = None;
+        config.vault_local = Some(vault(None));
+        assert!(!legacy_takeover_allowed(&config));
     }
 
     #[tokio::test]
@@ -10788,19 +10923,11 @@ mod tests {
         put_raw(&store, "bobx_at_d.com", &[("pw", "shared")]);
         let vault = backends(Some(client), &db);
         for email in ["bob+x@d.com", "bob=x@d.com"] {
-            assert!(vault
-                .get_user_credentials_scoped(email, false)
-                .await
-                .unwrap()
-                .is_empty());
+            assert_eq!(creds_of(&vault, email).await, None);
         }
         // Still ambiguous after one of them is deleted: both were there.
         db::delete_user(&db, "bob=x@d.com").unwrap();
-        assert!(vault
-            .get_user_credentials_scoped("bob+x@d.com", false)
-            .await
-            .unwrap()
-            .is_empty());
+        assert_eq!(creds_of(&vault, "bob+x@d.com").await, None);
         assert_eq!(store.lock().unwrap().len(), 1);
         server.abort();
     }
@@ -10815,15 +10942,19 @@ mod tests {
             Ok(())
         );
         // Not recorded (created after, or a deleted user's email reused).
-        assert!(
-            legacy_key_takeover("bob+x@d.com", &[(2, "bob+x@d.com".into())], &at_change).is_err()
+        assert_eq!(
+            legacy_key_takeover("bob+x@d.com", &[(2, "bob+x@d.com".into())], &at_change),
+            Err(NOT_RECORDED)
         );
-        // Another current user shares the old key.
+        // A newer user with the same old key does not get in the way.
         let both = vec![
             (1, "bob+x@d.com".to_string()),
             (3, "bob=x@d.com".to_string()),
         ];
-        assert!(legacy_key_takeover("bob+x@d.com", &both, &at_change).is_err());
+        assert_eq!(
+            legacy_key_takeover("bob+x@d.com", &both, &at_change),
+            Ok(())
+        );
         // Another user had it at the change, though since deleted.
         let then = vec![(1, legacy("bob+x@d.com")), (4, legacy("bobx@d.com"))];
         assert!(legacy_key_takeover("bob+x@d.com", &users, &then).is_err());
@@ -10831,84 +10962,26 @@ mod tests {
     }
 
     #[test]
-    fn deleting_a_user_spares_old_keys_others_still_map_to() {
-        // A plain email: one key.
-        assert_eq!(
-            credential_keys_to_delete("bobx@d.com", &[]),
-            ["bobx_at_d.com"]
-        );
-        // A changed key, old key unshared: both go.
-        assert_eq!(
-            credential_keys_to_delete("bob+x@d.com", &[(2, "alice@d.com".into())]),
-            ["~bob_2bx_40d.com", "bobx_at_d.com"]
-        );
-        // The old key is a remaining user's (plain) key, or another
-        // remaining user's old key: it stays.
-        for other in ["bobx@d.com", "bob=x@d.com"] {
-            assert_eq!(
-                credential_keys_to_delete("bob+x@d.com", &[(2, other.into())]),
-                ["~bob_2bx_40d.com"],
-                "{other}"
-            );
-        }
-    }
-
-    /// `delete_user` refuses to leave no admin, so tests keep one.
-    async fn call_delete_user(db: &Db, vault: VaultBackends, email: &str) -> StatusCode {
-        if db::get_user_by_email(db, "boss@example.com").is_err() {
-            db::create_user(db, "boss@example.com", "", "admin").unwrap();
-        }
-        delete_user(
-            Some(Extension(AuthIdentity::ApiKey("ops".into()))),
-            Extension(db.clone()),
-            Extension(Arc::new(vault)),
-            Extension(VaultConfigured(true)),
-            Path(email.to_string()),
-        )
-        .await
-        .into_response()
-        .status()
-    }
-
-    #[tokio::test]
-    async fn deleting_a_user_deletes_their_credential_variables() {
-        let (client, store, server) = fake_kv_vault().await;
-        let db = mem_db();
-        db::create_user(&db, "bob+x@d.com", "", "operator").unwrap();
-        db::create_user(&db, "bobx@d.com", "", "operator").unwrap();
-        db::create_user(&db, "eve+z@d.com", "", "operator").unwrap();
-        put_raw(&store, "~bob_2bx_40d.com", &[("pw", "bob+x")]);
-        put_raw(&store, "bobx_at_d.com", &[("pw", "bobx")]);
-        put_raw(&store, "~eve_2bz_40d.com", &[("pw", "eve")]);
-        put_raw(&store, "evez_at_d.com", &[("pw", "eve-old")]);
-        put_raw(&store, "keep_at_d.com", &[("pw", "keep")]);
-
-        let status =
-            call_delete_user(&db, backends(Some(client.clone()), &db), "bob+x@d.com").await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        assert_eq!(raw(&store, "~bob_2bx_40d.com"), None);
-        // bobx@d.com still uses that key.
-        assert!(raw(&store, "bobx_at_d.com").is_some());
-
-        let status = call_delete_user(&db, backends(Some(client.clone()), &db), "bobx@d.com").await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        assert_eq!(raw(&store, "bobx_at_d.com"), None);
-
-        let status = call_delete_user(&db, backends(Some(client), &db), "eve+z@d.com").await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        assert_eq!(raw(&store, "~eve_2bz_40d.com"), None);
-        assert_eq!(raw(&store, "evez_at_d.com"), None);
-        assert_eq!(store.lock().unwrap().len(), 1);
-        server.abort();
-    }
-
-    #[tokio::test]
-    async fn deleting_a_user_while_vault_is_down_still_deletes_them() {
-        let db = mem_db();
-        db::create_user(&db, "bob+x@d.com", "", "operator").unwrap();
-        let status = call_delete_user(&db, backends(None, &db), "bob+x@d.com").await;
-        assert_eq!(status, StatusCode::NO_CONTENT);
-        assert!(db::get_user_by_email(&db, "bob+x@d.com").is_err());
+    fn newer_plain_emails_do_not_get_a_recorded_old_key() {
+        let legacy = crate::vault::legacy_user_key;
+        let recorded = vec![(1, legacy("carol+y@d.com")), (2, legacy("bobx@d.com"))];
+        let users = vec![
+            (1, "carol+y@d.com".to_string()),
+            (2, "bobx@d.com".to_string()),
+            (3, "caroly@d.com".to_string()),
+            (4, "dan@d.com".to_string()),
+        ];
+        let key = |e: &str| credential_key_from(e, &users, &recorded);
+        // Recorded plain users keep their key, even one that is also
+        // someone's old key; escaped users are unaffected.
+        assert_eq!(key("bobx@d.com"), "bobx_at_d.com");
+        assert_eq!(key("carol+y@d.com"), "~carol_2by_40d.com");
+        // A newer plain email on a recorded old key is escaped; one on no
+        // recorded key stays plain.
+        assert_eq!(key("caroly@d.com"), "~caroly_40d.com");
+        assert_eq!(key("dan@d.com"), "dan_at_d.com");
+        let all: std::collections::HashSet<String> = users.iter().map(|(_, e)| key(e)).collect();
+        assert_eq!(all.len(), users.len());
     }
 
     #[tokio::test]
@@ -14052,6 +14125,7 @@ mod token_maker_tests {
             shared: Arc::new(tokio::sync::RwLock::new(None)),
             local: Arc::new(tokio::sync::RwLock::new(None)),
             user_db: None,
+            legacy_takeover: false,
         });
         let app = axum::Router::new()
             .route("/api/me", axum::routing::get(me))

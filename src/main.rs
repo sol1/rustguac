@@ -951,21 +951,16 @@ fn cmd_disable_user(database: &Db, email: &str) {
 }
 
 fn cmd_delete_user(database: &Db, email: &str) {
+    // Worked out before the user is gone, as the users table decides it.
+    let key = api::user_credential_key(database, email).unwrap_or_else(|_| vault::user_key(email));
     match db::delete_user(database, email) {
         Ok(true) => {
             println!("User '{}' deleted.", email);
-            // The CLI has no Vault connection, so it cannot remove them.
-            let key = vault::user_key(email);
-            let legacy = vault::legacy_user_key(email);
-            let keys = if legacy == key {
-                format!("users/{key}")
-            } else {
-                format!("users/{key} (and maybe users/{legacy}, if no other user shares it)")
-            };
+            // Credential variables live in Vault, which the CLI does not
+            // reach, and which other instances may share.
             println!(
-                "Any credential variables they saved are still in Vault under {keys}. \
-                 The CLI does not connect to Vault; deleting a user from the Admin page \
-                 or the API removes them too."
+                "Any credential variables they saved are still in Vault under users/{key}; \
+                 delete them there by hand if no other instance's user has this email."
             );
             audit_cli(database, "delete_user", email, None);
         }
@@ -1370,6 +1365,7 @@ async fn run_server(config: Config, database: Db) {
         shared: shared_cell,
         local: local_cell,
         user_db: Some(database.clone()),
+        legacy_takeover: api::legacy_takeover_allowed(&config),
     });
 
     let oidc_enabled = OidcEnabled(oidc_state.is_some());
