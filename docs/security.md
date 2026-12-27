@@ -94,10 +94,10 @@ rustguac supports two parallel authentication paths. See [Roles and Access Contr
 
 - Keys are 256-bit random values (64 hex characters)
 - Stored as SHA-256 hashes in SQLite — the plaintext key is only shown once at creation
-- Supported in `Authorization: Bearer <key>`, `X-API-Key: <key>` headers, and `?key=<key>` query parameter (WebSocket fallback)
+- Supported in `Authorization: Bearer <key>`, `X-API-Key: <key>` headers, and a `?key=<key>` query parameter on pages and the WebSocket. Prefer the headers: a key in a URL can end up in browser history and proxy logs. The web UI never puts one there
 - Optional IP allowlist (comma-separated CIDR ranges)
 - Optional expiry timestamp (ISO 8601)
-- API key admins always have full admin-level access
+- A key without a role holds every permission; a key given a role (`add-admin --role`) holds only that role's
 
 ### OIDC session authentication
 
@@ -144,7 +144,7 @@ When a user API token authenticates, the effective role is computed as `min(user
 | Token theft / leakage | `rgu_` prefix enables automated secret scanning; short token lifetime recommended; tokens can be revoked immediately |
 | Privilege escalation via token | effective role is always `min(user_role, max_role)`; demoting the user restricts all their tokens. A token can't create another token, and a token made for someone else works only while its maker holds everything its owner holds |
 | Brute-force token guessing | 240 bits of entropy (60 hex chars), which makes guessing infeasible regardless of rate limiting |
-| Token abuse after user offboarding | user deletion cascade-deletes all tokens; disabling a user blocks all their tokens |
+| Token abuse after user offboarding | user deletion cascade-deletes all tokens; disabling a user blocks all their tokens. Removing a user at the identity provider doesn't: tokens keep the groups from their last sign-in, so disable or delete leavers in rustguac too |
 | Lateral movement from stolen token | tokens inherit the user's identity — all actions are logged with the user's email and client IP |
 | Audit evasion | token creation and revocation are logged in `token_audit_log` with IP addresses; each token records when it was last used |
 

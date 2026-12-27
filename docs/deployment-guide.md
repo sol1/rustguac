@@ -82,23 +82,24 @@ sudo nano /opt/rustguac/config.toml
 Key settings for a production deployment:
 
 ```toml
-listen_addr = "127.0.0.1:8089"      # Loopback only — HAProxy handles public TLS
+listen_addr = "127.0.0.1:8089"      # Loopback only: HAProxy handles public TLS
 guacd_addr = "localhost:4822"
-
-[tls]
-cert_path = "/opt/rustguac/tls/cert.pem"
-key_path = "/opt/rustguac/tls/key.pem"
-guacd_cert_path = "/opt/rustguac/tls/cert.pem"
 
 # Trust HAProxy's X-Forwarded-For header
 trusted_proxies = ["127.0.0.1/32"]
 
-# Network allowlists — restrict what targets guacd can connect to.
-# Prevents SSRF via crafted session requests.
-[network]
-allowed_ssh_cidrs = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
-allowed_rdp_cidrs = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
-allowed_vnc_cidrs = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+# Network allowlists: which targets guacd may connect to.
+# Limits where a crafted session request can reach.
+ssh_allowed_networks = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+rdp_allowed_networks = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+vnc_allowed_networks = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"]
+
+# Top-level keys go above the first [section]: anything after a header
+# belongs to that section.
+[tls]
+cert_path = "/opt/rustguac/tls/cert.pem"
+key_path = "/opt/rustguac/tls/key.pem"
+guacd_cert_path = "/opt/rustguac/tls/cert.pem"
 ```
 
 See [configuration.md](configuration.md) for the full reference.
@@ -351,12 +352,11 @@ This creates a LUKS-encrypted volume with the encryption key stored in Vault. Se
 Session recordings are enabled by default and stored in `/opt/rustguac/recordings`.
 
 ```toml
-recording_path = "/opt/rustguac/recordings"
-
-[recording_rotation]
+[recording]
+path = "/opt/rustguac/recordings"
 enabled = true
-max_disk_percent = 80    # Auto-delete oldest when disk usage exceeds 80%
-interval_secs = 300      # Check every 5 minutes
+max_disk_percent = 80          # Delete the oldest when disk usage exceeds 80%
+rotation_interval_secs = 300   # Check every 5 minutes
 ```
 
 Recordings can be played back in the browser via the Sessions page, or exported for compliance.

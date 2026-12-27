@@ -27,7 +27,7 @@ The permissions and what they allow:
 | `sessions.view_all` | See, thumbnail and end anyone's session |
 | `sessions.shadow` | Shadow someone else's session |
 | `recordings.delete` | Delete recordings |
-| `admin.users` | Manage users and the API tokens issued to them |
+| `admin.users` | Manage users and the API tokens issued to them. Making a token for someone lets you act as them (see below), so give it only to people you'd trust to sign in as any user who holds no more than they do |
 | `admin.roles` | Set users' roles, and manage group-to-role mappings |
 | `admin.audit` | Audit logs |
 | `admin.system` | Detailed system status |
@@ -50,6 +50,9 @@ Rules that keep this safe:
 - **Nobody changes their own role**, or edits or deletes a role they're using.
 - **Nobody disables, enables, deletes, force-logs-out or changes the role of a user who holds more than they do**, or creates, lists or revokes that user's API tokens.
 - **A token made for someone else works only while its maker holds every permission that user holds.** A token acts as its owner: their credentials, sessions and folder access go with it, which a cap on its permissions doesn't limit. So whoever makes it must hold everything the owner holds, checked when the token is made and again each time it is used. If the owner later gains a permission the maker doesn't hold (a new role, or an OIDC group mapped to one), or the maker is disabled or deleted (for an admin API key: disabled, expired or deleted), the token stops working. A maker deleted and created again with the same email is a new account and doesn't count. `GET /api/admin/user-tokens` shows who made each token as `minted_by`.
+- **`admin.users` can act as anyone who holds no more than its holder.** A token made for a user carries their identity: their stored credentials, their sessions and the folders open to their email or groups, even ones the maker can't see. That is what tokens for other users are for (automation and service accounts acting as a given user), so treat `admin.users` as the power to sign in as any of those users. The token audit log records who made each token and for whom.
+- **A token's cap follows its role.** Editing a custom role used as a token's `max_role`, or deleting it and moving its tokens to another role, changes what those tokens can do straight away.
+- **Removing someone at the identity provider doesn't reach rustguac by itself.** Their group memberships are read when they sign in, so their API tokens keep the groups from their last sign-in. When someone leaves, disable or delete them in rustguac, which stops their sign-ins and tokens at once.
 - **A token can't create another token**, for its owner or for anyone else. Tokens are created from a sign-in (or, for other users, with an admin API key); a request made with a user API token to `POST /api/me/tokens` or `POST /api/admin/user-tokens` is refused, so a leaked token can't leave tokens behind when it is revoked.
 - **The last way to manage roles is kept.** A change that would leave no enabled admin API key with `admin.roles` (a key without a role has it) and no enabled user holding `admin.roles` is refused.
 - **Built-in roles can't be changed**, and their names (in any case) can't be used for custom roles.
