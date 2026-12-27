@@ -10583,15 +10583,20 @@ mod tests {
         )
         .await;
         assert_eq!(r.status(), StatusCode::OK);
-        let r = delete_role(
-            state(),
-            manager.clone(),
-            Extension(db.clone()),
-            Path("support".into()),
-            reassign("viewer"),
-        )
-        .await;
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        // Reassigning would rewrite the support-team mapping: full admin
+        // only. Without the mapping, within reach.
+        let del = || {
+            delete_role(
+                state(),
+                manager.clone(),
+                Extension(db.clone()),
+                Path("support".into()),
+                reassign("viewer"),
+            )
+        };
+        assert_eq!(del().await.status(), StatusCode::FORBIDDEN);
+        db::delete_group_mapping(&db, mapping_id(&db, "support-team")).unwrap();
+        assert_eq!(del().await.status(), StatusCode::NO_CONTENT);
 
         // A full admin is not limited by any of this.
         let admin = Some(Extension(AuthIdentity::ApiKey("ops".into())));
