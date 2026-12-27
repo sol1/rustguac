@@ -685,6 +685,13 @@ fn reconcile_claim_role(
     }
 }
 
+/// Work out a login's role from its groups. Matching group mappings grant
+/// their roles for as long as they match (`roles::user_access` reads them on
+/// each request), and are never written into the user's own role
+/// (`users.role`): a role recorded there would outlast the mapping or the
+/// group membership. With no match and `sync_role_on_login`, the own role is
+/// reset to `default_role`; otherwise it is kept. Returns the role shown for
+/// the user.
 fn reconcile_login_role(
     database: &Db,
     user: &db::User,
@@ -693,7 +700,12 @@ fn reconcile_login_role(
 ) -> Result<String, String> {
     let mapped_role = db::resolve_role_from_groups(database, groups).map_err(|e| e.to_string())?;
     let role = match mapped_role {
-        Some(role) => role,
+        Some(role) => {
+            if !crate::roles::role_exists(database, &role).map_err(|e| e.to_string())? {
+                return Err("invalid OIDC role".into());
+            }
+            return Ok(role);
+        }
         None if config.sync_role_on_login => config.default_role.clone(),
         None => return Ok(user.role.clone()),
     };
@@ -1084,8 +1096,13 @@ mod tests {
         );
     }
 
+    fn perms_of(db: &crate::db::Db, user: &crate::db::User) -> crate::perms::PermSet {
+        crate::roles::user_access(db, user).unwrap().permissions
+    }
+
     #[test]
     fn role_sync_promotes_and_demotes_from_current_groups() {
+        use crate::perms::{role_perms, PermSet};
         let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
         crate::db::add_admin(&db, "recovery", None, None).unwrap();
         crate::db::create_group_mapping(&db, "operators", "operator").unwrap();
@@ -1097,19 +1114,113 @@ mod tests {
             super::reconcile_login_role(&db, &user, &groups, &config).unwrap(),
             "admin"
         );
+        let user = login_user(&db, &groups);
+        assert_eq!(perms_of(&db, &user), PermSet::all());
+        // The mapped role is not written into the user's own role.
+        assert_eq!(user.role, "viewer");
         let groups = vec!["operators".into()];
         let user = login_user(&db, &groups);
-        assert_eq!(user.role, "admin");
         assert_eq!(
             super::reconcile_login_role(&db, &user, &groups, &config).unwrap(),
             "operator"
         );
+        assert_eq!(perms_of(&db, &user), role_perms("operator"));
         let user = login_user(&db, &[]);
         assert_eq!(
             super::reconcile_login_role(&db, &user, &[], &config).unwrap(),
             "viewer"
         );
-        assert_eq!(login_user(&db, &[]).role, "viewer");
+        let user = login_user(&db, &[]);
+        assert_eq!(user.role, "viewer");
+        assert_eq!(perms_of(&db, &user), role_perms("viewer"));
+    }
+
+    #[test]
+    fn a_mapped_role_ends_with_the_group_membership_without_sync() {
+        use crate::perms::{role_perms, PermSet};
+        let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
+        crate::db::create_group_mapping(&db, "admins", "admin").unwrap();
+        let config = role_config(false, "viewer");
+        let groups = vec!["admins".into()];
+        let user = login_user(&db, &groups);
+        assert_eq!(
+            super::reconcile_login_role(&db, &user, &groups, &config).unwrap(),
+            "admin"
+        );
+        let user = login_user(&db, &groups);
+        assert_eq!(perms_of(&db, &user), PermSet::all());
+        assert_eq!(
+            crate::auth::user_identity(&db, user.clone(), None).role(),
+            "admin"
+        );
+
+        // Removed from the group at the identity provider: their next login
+        // leaves them with their own role.
+        let user = login_user(&db, &["staff".into()]);
+        assert_eq!(
+            super::reconcile_login_role(&db, &user, &["staff".into()], &config).unwrap(),
+            "viewer"
+        );
+        let user = login_user(&db, &["staff".into()]);
+        assert_eq!(user.role, "viewer");
+        assert_eq!(perms_of(&db, &user), role_perms("viewer"));
+    }
+
+    #[test]
+    fn deleting_a_mapping_takes_its_role_away_at_once() {
+        use crate::perms::{role_perms, Perm, PermSet};
+        let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
+        let mapping = crate::db::create_group_mapping(&db, "admins", "admin").unwrap();
+        let groups = vec!["admins".into()];
+        let user = login_user(&db, &groups);
+        super::reconcile_login_role(&db, &user, &groups, &role_config(false, "viewer")).unwrap();
+        let token = crate::db::create_user_token(&db, user.id, "t", None, None, None)
+            .unwrap()
+            .1;
+        let token_perms = || {
+            crate::auth::authenticate_user_token(&db, &token)
+                .unwrap()
+                .0
+                .permissions()
+        };
+        assert_eq!(token_perms(), PermSet::all());
+
+        // No new login: the session and the token lose admin straight away.
+        crate::db::delete_group_mapping(&db, mapping.id).unwrap();
+        let user = crate::db::get_user_by_email(&db, "alice@example.com").unwrap();
+        assert_eq!(perms_of(&db, &user), role_perms("viewer"));
+        assert!(!token_perms().contains(Perm::AdminRoles));
+        assert_eq!(crate::auth::user_identity(&db, user, None).role(), "viewer");
+    }
+
+    #[test]
+    fn a_direct_role_set_by_an_admin_outlasts_group_mappings() {
+        use crate::perms::{role_perms, PermSet};
+        for sync in [false, true] {
+            let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
+            crate::db::create_group_mapping(&db, "admins", "admin").unwrap();
+            crate::db::create_group_mapping(&db, "readers", "viewer").unwrap();
+            // As `rustguac add-user` and `POST /api/users` do.
+            crate::db::create_user(&db, "alice@example.com", "Alice", "poweruser").unwrap();
+            let config = role_config(sync, "operator");
+            for groups in [vec!["admins".to_string()], vec!["readers".to_string()]] {
+                let user = login_user(&db, &groups);
+                super::reconcile_login_role(&db, &user, &groups, &config).unwrap();
+                let user = login_user(&db, &groups);
+                assert_eq!(user.role, "poweruser", "sync: {sync}");
+                let want = if groups[0] == "admins" {
+                    PermSet::all()
+                } else {
+                    role_perms("viewer")
+                };
+                assert_eq!(perms_of(&db, &user), want);
+            }
+            // As `rustguac set-role` and `PUT /api/users/{email}/role` do.
+            crate::db::set_user_role(&db, "alice@example.com", "operator").unwrap();
+            let user = login_user(&db, &["admins".into()]);
+            super::reconcile_login_role(&db, &user, &["admins".into()], &config).unwrap();
+            assert_eq!(login_user(&db, &[]).role, "operator");
+        }
     }
 
     #[test]
@@ -1159,11 +1270,18 @@ mod tests {
         );
         crate::db::create_group_mapping(&db, "readers", "viewer").unwrap();
         let groups = vec!["readers".into()];
+        let user = login_user(&db, &groups);
         assert_eq!(
             super::reconcile_login_role(&db, &user, &groups, &config).unwrap(),
             "viewer"
         );
-        assert_eq!(login_user(&db, &groups).role, "viewer");
+        // The mapping replaces the own role while it applies, and the own
+        // role is kept for when it no longer does.
+        let user = login_user(&db, &groups);
+        assert_eq!(user.role, "admin");
+        assert_eq!(perms_of(&db, &user), crate::perms::role_perms("viewer"));
+        let user = login_user(&db, &[]);
+        assert_eq!(perms_of(&db, &user), crate::perms::PermSet::all());
     }
 
     #[test]

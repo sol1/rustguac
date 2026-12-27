@@ -296,6 +296,22 @@ async fn main() {
     // Open database
     let database = db::init_db(&config.db_path).expect("Failed to open database");
 
+    // Once: drop group-mapped roles that older releases wrote into users'
+    // own roles, where they outlasted the mapping.
+    if let Some(ref oidc) = config.oidc {
+        match db::forget_recorded_mapped_roles(&database, &oidc.default_role) {
+            Ok(changed) if !changed.is_empty() => eprintln!(
+                "[upgrade] {} user(s) had a group-mapped role recorded as their own role; \
+                 their own role is now '{}' (it applies only when no group mapping does): {}",
+                changed.len(),
+                oidc.default_role,
+                changed.join(", ")
+            ),
+            Ok(_) => {}
+            Err(e) => eprintln!("[upgrade] WARNING: could not check users' own roles: {e}"),
+        }
+    }
+
     match cli.command {
         None | Some(Command::Serve) => {
             // Only the server talks to the IdP, so only the server insists on

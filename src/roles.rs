@@ -397,6 +397,19 @@ pub struct UserAccess {
     pub permissions: PermSet,
 }
 
+impl UserAccess {
+    /// The one role to show for the user: their direct role when it is in
+    /// effect, otherwise the highest mapped built-in or the first mapped
+    /// custom role by name (`login_role_for`).
+    pub fn shown_role(&self) -> String {
+        if self.direct_role_in_effect {
+            return self.direct_role.clone();
+        }
+        let mapped: Vec<String> = self.group_roles.iter().map(|(_, r)| r.clone()).collect();
+        login_role_for(&mapped).unwrap_or_else(|| self.direct_role.clone())
+    }
+}
+
 /// Work out a user's roles and permissions from their recorded groups (as of
 /// their last login), the current group mappings and their direct role.
 pub fn user_access(db: &Db, user: &User) -> rusqlite::Result<UserAccess> {
@@ -434,11 +447,11 @@ pub fn user_access(db: &Db, user: &User) -> rusqlite::Result<UserAccess> {
     })
 }
 
-/// The role to record in `users.role` at login when the user's groups match
-/// mappings: the highest matching built-in, or failing that the first
-/// matching custom role by name. Only an older release reads this after a
-/// downgrade, and either choice grants no more there than the union does
-/// here (a custom role is no access at all to an older release).
+/// The single role to show for a user whose groups match mappings: the
+/// highest matching built-in, or failing that the first matching custom
+/// role by name. Display only: permissions are the union of every matching
+/// role, and this is never written to `users.role` (a role recorded there
+/// would outlast the mapping).
 pub fn login_role_for(group_roles: &[String]) -> Option<String> {
     let best_builtin = perms::BUILTIN_ROLES
         .iter()
@@ -452,47 +465,89 @@ pub fn login_role_for(group_roles: &[String]) -> Option<String> {
     custom.first().map(|s| s.to_string())
 }
 
-/// Whether, after `change`, anything could still manage roles: an enabled,
-/// unexpired admin API key without a role or whose role includes
-/// `admin.roles`, or an enabled user whose permissions include it. Guards
-/// against locking everyone out of the Admin page.
-pub fn admin_roles_survives(db: &Db, change: &Change) -> rusqlite::Result<bool> {
-    let mut mappings: Vec<(String, String)> = db::list_group_mappings(db)?
-        .into_iter()
-        .map(|m| (m.oidc_group, m.role))
-        .collect();
-    if let Change::Mappings(changes) = change {
-        for (group, role) in changes {
-            mappings.retain(|(g, _)| g != group);
-            if let Some(r) = role {
-                mappings.push((group.clone(), r.clone()));
+/// Group mappings and custom roles' permissions, as stored or as they would
+/// be after a change: enough to work out anyone's permissions.
+struct World {
+    mappings: Vec<(String, String)>,
+    custom: Vec<(String, PermSet)>,
+}
+
+impl World {
+    fn load(db: &Db, change: Option<&Change>) -> rusqlite::Result<World> {
+        let mut mappings: Vec<(String, String)> = db::list_group_mappings(db)?
+            .into_iter()
+            .map(|m| (m.oidc_group, m.role))
+            .collect();
+        if let Some(Change::Mappings(changes)) = change {
+            for (group, role) in changes {
+                mappings.retain(|(g, _)| g != group);
+                if let Some(r) = role {
+                    mappings.push((group.clone(), r.clone()));
+                }
             }
         }
-    }
-    let custom: Vec<(String, PermSet)> = {
         let conn = db.lock().unwrap();
-        let mut out = Vec::new();
         let names: Vec<String> = {
             let mut stmt = conn.prepare("SELECT name FROM roles")?;
             let rows = stmt.query_map([], |r| r.get(0))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        let mut custom = Vec::new();
         for n in names {
             let mut p = custom_perms(&conn, &n)?;
-            if let Change::RolePerms(name, perms) = change {
+            if let Some(Change::RolePerms(name, perms)) = change {
                 if *name == n {
                     p = *perms;
                 }
             }
-            out.push((n, p));
+            custom.push((n, p));
         }
-        out
-    };
-    let perms_for = |role: &str| -> PermSet {
+        Ok(World { mappings, custom })
+    }
+
+    fn perms_for(&self, role: &str) -> PermSet {
         perms::builtin_role_perms(role)
-            .or_else(|| custom.iter().find(|(n, _)| n == role).map(|(_, p)| *p))
+            .or_else(|| self.custom.iter().find(|(n, _)| n == role).map(|(_, p)| *p))
             .unwrap_or(PermSet::EMPTY)
-    };
+    }
+
+    /// What `user_access` gives: every role the groups map to, or the direct
+    /// role when none does.
+    fn user_perms(&self, groups: &[String], direct_role: &str) -> PermSet {
+        let mapped: Vec<&str> = self
+            .mappings
+            .iter()
+            .filter(|(g, _)| groups.iter().any(|ug| ug == g))
+            .map(|(_, r)| r.as_str())
+            .collect();
+        if mapped.is_empty() {
+            self.perms_for(direct_role)
+        } else {
+            mapped
+                .iter()
+                .fold(PermSet::EMPTY, |acc, r| acc.union(self.perms_for(r)))
+        }
+    }
+}
+
+/// A user as `change` would leave them: whether they are disabled or gone,
+/// and their direct role.
+fn user_after<'a>(change: &'a Change, user: &'a User) -> (bool, &'a str) {
+    match change {
+        Change::UserRole(email, r) if *email == user.email => (user.disabled, r.as_str()),
+        Change::UserDisabled(email) | Change::UserDeleted(email) if *email == user.email => {
+            (true, user.role.as_str())
+        }
+        _ => (user.disabled, user.role.as_str()),
+    }
+}
+
+/// Whether, after `change`, anything could still manage roles: an enabled,
+/// unexpired admin API key without a role or whose role includes
+/// `admin.roles`, or an enabled user whose permissions include it. Guards
+/// against locking everyone out of the Admin page.
+pub fn admin_roles_survives(db: &Db, change: &Change) -> rusqlite::Result<bool> {
+    let world = World::load(db, Some(change))?;
     let now = chrono::Utc::now();
     let usable_key = db::list_admins(db)?.into_iter().any(|a| {
         !a.disabled
@@ -501,43 +556,78 @@ pub fn admin_roles_survives(db: &Db, change: &Change) -> rusqlite::Result<bool> 
                 .is_none_or(|e| db::parse_expires_at(e).is_some_and(|t| now <= t))
             && a.role
                 .as_deref()
-                .is_none_or(|r| perms_for(r).contains(Perm::AdminRoles))
+                .is_none_or(|r| world.perms_for(r).contains(Perm::AdminRoles))
     });
     if usable_key {
         return Ok(true);
     }
     for user in db::list_users(db)? {
-        let (disabled, role) = match change {
-            Change::UserRole(email, r) if *email == user.email => (user.disabled, r.as_str()),
-            Change::UserDisabled(email) | Change::UserDeleted(email) if *email == user.email => {
-                (true, user.role.as_str())
-            }
-            _ => (user.disabled, user.role.as_str()),
-        };
+        let (disabled, role) = user_after(change, &user);
         if disabled {
             continue;
         }
-        let groups = user.groups_vec();
-        let mapped: Vec<&str> = mappings
-            .iter()
-            .filter(|(g, _)| groups.iter().any(|ug| ug == g))
-            .map(|(_, r)| r.as_str())
-            .collect();
-        let perms = if mapped.is_empty() {
-            perms_for(role)
-        } else {
-            mapped
-                .iter()
-                .fold(PermSet::EMPTY, |acc, r| acc.union(perms_for(r)))
-        };
-        if perms.contains(Perm::AdminRoles) {
+        if world
+            .user_perms(&user.groups_vec(), role)
+            .contains(Perm::AdminRoles)
+        {
             return Ok(true);
         }
     }
     Ok(false)
 }
 
-/// A change to check with `admin_roles_survives` before making it.
+/// The users whose permissions `change` would alter although they hold, or
+/// would then hold, a permission outside `held`: someone holding `held` may
+/// not make it, as nobody acts on a user who holds more than they do and
+/// nobody grants what they don't hold (removing a mapping can hand a user
+/// back a higher direct role). Disabling or deleting a user takes
+/// everything they hold. For a custom role's new permissions, the owners of
+/// API tokens capped at that role count too, when what such a token can do
+/// changes. Empty for someone holding every permission.
+pub fn users_out_of_reach(
+    db: &Db,
+    change: &Change,
+    held: PermSet,
+) -> rusqlite::Result<Vec<String>> {
+    if held == PermSet::all() {
+        return Ok(Vec::new());
+    }
+    let before = World::load(db, None)?;
+    let after = World::load(db, Some(change))?;
+    let capped_owners: Vec<i64> = match change {
+        Change::RolePerms(name, _) => {
+            let conn = db.lock().unwrap();
+            let mut stmt =
+                conn.prepare("SELECT DISTINCT user_id FROM user_api_tokens WHERE max_role = ?1")?;
+            let rows = stmt.query_map(params![name], |r| r.get(0))?;
+            rows.collect::<rusqlite::Result<_>>()?
+        }
+        _ => Vec::new(),
+    };
+    let mut out = Vec::new();
+    for user in db::list_users(db)? {
+        let groups = user.groups_vec();
+        let now = before.user_perms(&groups, &user.role);
+        let then = match change {
+            Change::UserDisabled(e) | Change::UserDeleted(e) if *e == user.email => PermSet::EMPTY,
+            _ => after.user_perms(&groups, user_after(change, &user).1),
+        };
+        let token_changes = match change {
+            Change::RolePerms(name, new) if capped_owners.contains(&user.id) => {
+                now.intersection(before.perms_for(name)) != now.intersection(*new)
+            }
+            _ => false,
+        };
+        let out_of_reach = !now.is_subset(held) || !then.is_subset(held);
+        if out_of_reach && (then != now || token_changes) {
+            out.push(user.email);
+        }
+    }
+    Ok(out)
+}
+
+/// A change to check with `admin_roles_survives` and `users_out_of_reach`
+/// before making it.
 pub enum Change {
     UserRole(String, String),
     UserDisabled(String),

@@ -49,6 +49,7 @@ Rules that keep this safe:
 - **Nobody can grant what they don't hold.** A role, a role assignment, a group mapping or a token cap is refused if it would grant a permission the person making the change doesn't have.
 - **Nobody changes their own role**, or edits or deletes a role they're using.
 - **Nobody disables, enables, deletes, force-logs-out or changes the role of a user who holds more than they do**, or creates, lists or revokes that user's API tokens.
+- **Nobody changes a group mapping or custom role in a way that changes the permissions of a user who holds more than they do, or would then hold more.** A mapping replaces the own role of everyone in its group, and a role edit reaches everyone holding it, so creating, changing or deleting a mapping, and changing or deleting a custom role (including moving its holders to another role), is refused when any user it affects holds, or would end up holding, a permission the person making the change lacks. Affected users are worked out from the groups recorded at their last login; the owner of an API token capped at a role counts as holding it. Changing or deleting a mapping or custom role is also refused when its current role grants a permission the person lacks. Admins, who hold every permission, are not limited by this.
 - **A token made for someone else works only while its maker holds every permission that user holds.** A token acts as its owner: their credentials, sessions and folder access go with it, which a cap on its permissions doesn't limit. So whoever makes it must hold everything the owner holds, checked when the token is made and again each time it is used. If the owner later gains a permission the maker doesn't hold (a new role, or an OIDC group mapped to one), or the maker is disabled or deleted (for an admin API key: disabled, expired or deleted), the token stops working. A maker deleted and created again with the same email is a new account and doesn't count. `GET /api/admin/user-tokens` shows who made each token as `minted_by`.
 - **`admin.users` can act as anyone who holds no more than its holder.** A token made for a user carries their identity: their stored credentials, their sessions and the folders open to their email or groups, even ones the maker can't see. That is what tokens for other users are for (automation and service accounts acting as a given user), so treat `admin.users` as the power to sign in as any of those users. The token audit log records who made each token and for whom.
 - **A token's cap follows its role.** Editing a custom role used as a token's `max_role`, or deleting it and moving its tokens to another role, changes what those tokens can do straight away.
@@ -109,9 +110,9 @@ User API tokens authenticate as the OIDC user who owns the token, with an effect
 
 OIDC users are assigned a role through three mechanisms (in order of precedence):
 
-1. **Group-to-role mappings** — matching groups grant the union of all mapped roles' permissions, replacing the user's direct role. Group membership is recorded on login; current mappings are evaluated on each request.
-2. **Manual role assignment** — admins can set a user's role via CLI, API, or the Admin page.
-3. **Default role** — new users get the `default_role` from OIDC config on first login (default: `operator`).
+1. **Group-to-role mappings**: matching groups grant the union of all mapped roles' permissions, replacing the user's direct role for as long as they match. Group membership is recorded on login; current mappings are evaluated on each request. A mapped role is never stored as the user's own role, so it ends when the mapping stops matching.
+2. **Manual role assignment**: admins can set a user's own role via CLI, API, or the Admin page. It applies whenever no mapping matches, and logins don't change it (unless `sync_role_on_login` is on, below).
+3. **Default role**: new users get the `default_role` from OIDC config on first login as their own role (default: `operator`).
 
 #### SSO-managed roles
 
@@ -145,9 +146,15 @@ mapping and group-overage settings if that warning appears.
 For example, mapping `remote-admins` to `admin` promotes members on login. Removing
 that membership returns them to `operator` at the next login if no other mapping
 matches. Changing the default also updates unmatched existing users on their next
-login. If a role change would remove the last user's `admin.roles` access and no
-usable admin API key remains, rustguac retains that user's stored role and logs a
-warning. Custom roles with `admin.roles` count as role administrators too.
+login. If resetting a user's own role would remove the last user's `admin.roles`
+access and no usable admin API key remains, rustguac retains that user's own role
+and logs a warning. Custom roles with `admin.roles` count as role administrators
+too. This safeguard covers only the reset of the own role: a role that comes from
+a group mapping ends when the user leaves the group, whatever the setting, so keep
+an admin API key or a directly assigned admin for recovery.
+
+Without synchronization, the same user returns at their next login to their own
+role: `default_role` for an account created on login, or whatever an admin set.
 
 `default_role` must name an existing built-in or custom role. An unknown name
 prevents server startup, including when `sync_role_on_login` is false.
@@ -384,7 +391,13 @@ Admins can configure automatic role assignment based on OIDC group membership. T
 3. If any groups match, the user gets **every role** their groups map to (the union of those roles' permissions), and those replace the role set on the user.
 4. If no groups match, the user's own role applies.
 
-For the built-in roles, the union is the same as the highest matching role, which is how mappings have always resolved. Permissions are worked out on each request from the groups recorded at the user's last login and the current mappings, so a mapping change applies straight away; a change to someone's groups at the identity provider applies at their next login. At login rustguac still records a single role on the user (the highest matching built-in, or the first matching custom role by name), which is what an older release would read after a downgrade.
+For the built-in roles, the union is the same as the highest matching role, which is how mappings have always resolved. Permissions are worked out on each request from the groups recorded at the user's last login and the current mappings, so a mapping change applies straight away, to sessions and API tokens already in use too; a change to someone's groups at the identity provider applies at their next login.
+
+A mapped role is never written into the user's own role. When no mapping matches any more (the user left the group, or the mapping was deleted or now points elsewhere), their own role applies again. Where one role has to be shown for a mapped user (`GET /api/me`, the page header), it is the highest matching built-in, or the first matching custom role by name.
+
+Releases before this one wrote the mapped role into the user's own role at every login, so it stayed after the mapping stopped applying. At the first start after upgrading with `[oidc]` configured, rustguac resets the own role of each user whose recorded groups still match mappings and whose own role is the one a login would have written, to `default_role`, unless the admin or CLI audit log shows that role last being set on them directly. Nothing changes for them while the mapping applies. Each reset is listed on stderr and in the admin audit log (actor `upgrade`). A role recorded from a mapping that no longer matched at upgrade can't be told apart from one set directly and is kept: check **Admin > Users** for own roles higher than intended.
+
+Changing or deleting a mapping through the Admin page or the API is refused if it would leave nobody able to manage roles, and, for someone who isn't a full admin, if it would change the permissions of a user who holds more than they do (see [Custom roles](#custom-roles)).
 
 ### Example
 
@@ -417,7 +430,7 @@ Group 'sysadmin' is already mapped to role 'poweruser'. Re-run with --force to c
 
 Add `--force` to change it. Mapping a group to the role it already has is a no-op and exits zero, so repeated runs of the same provisioning script are safe.
 
-Mapping changes affect permissions on subsequent requests using the groups recorded at the user's last login. Changes to group membership at the identity provider require another login. Existing remote sessions are not terminated by changing a mapping; end those sessions separately when revoking access.
+Mapping changes affect permissions on subsequent requests using the groups recorded at the user's last login; members of a group whose mapping is removed fall back to their own role straight away. Changes to group membership at the identity provider require another login. Existing remote sessions are not terminated by changing a mapping; end those sessions separately when revoking access.
 
 Mappings created this way are identical to those made in the Admin page or through the API, and are listed alongside them.
 

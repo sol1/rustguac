@@ -476,7 +476,7 @@ Delete a recording file. Requires **admin** role.
 
 ### `GET /api/users`
 
-List all OIDC users. Each user's `groups` is the list of OIDC groups from their last login, exactly as the provider sent them; `oidc_groups` is the same joined with commas, kept for older scripts (ambiguous when a group name contains a comma, such as an LDAP DN).
+List all OIDC users. Each user's `groups` is the list of OIDC groups from their last login, exactly as the provider sent them; `oidc_groups` is the same joined with commas, kept for older scripts (ambiguous when a group name contains a comma, such as an LDAP DN). `role` is the user's own role, which applies only while none of their groups has a mapping; a mapped role is never stored there. `GET /api/users/{email}/access` shows the roles in effect.
 
 ### `POST /api/users`
 
@@ -547,6 +547,19 @@ Create a mapping.
 ```
 
 `role` can be a built-in or custom role. Returns `201` with the mapping, `400 unknown role` if no role has that name, `403` if the role grants permissions you don't hold, and `409 Conflict` if a mapping for the group already exists. `PUT` checks the role the same way.
+
+A mapping replaces the own role of every user in the group, so creating, changing or deleting one is also `403` when it would change the permissions of a user who holds, or would then hold, a permission you don't (judged on each user's groups as of their last login). The answer names them:
+
+```json
+{
+  "error": "this would change the permissions of users who hold, or would hold, permissions you don't",
+  "users": ["admin@example.com"]
+}
+```
+
+`PUT` and `DELETE` are also `403` (`that role grants permissions you don't hold`) when the mapping's current role grants a permission you don't hold. None of this limits someone holding every permission.
+
+A mapping grants its role only while it matches: changing or deleting it takes effect on the next request, including for sessions and API tokens already in use, and members fall back to their own role. Changes to someone's groups at the identity provider apply at their next login.
 
 ### `PUT /api/admin/group-mappings/:id`
 
@@ -1068,7 +1081,7 @@ No authentication required. Serves the preloaded JSON catalog for a registered l
 
 ### `GET /api/me`
 
-Returns current user info. Requires authentication. `permissions` lists what the caller may do (see [Roles and permissions](roles-and-access-control.md#roles-and-permissions)); an admin API key holds every permission, or its role's if it was created with `--role`.
+Returns current user info. Requires authentication. `permissions` lists what the caller may do (see [Roles and permissions](roles-and-access-control.md#roles-and-permissions)); an admin API key holds every permission, or its role's if it was created with `--role`. `roles` are the roles in effect. `role` is one role to show: the user's own role, or while group mappings apply the highest mapped built-in role (or the first mapped custom role by name); for a user API token, the lower of that and the token's cap.
 
 ```json
 {
@@ -1095,6 +1108,8 @@ All need an admin API key or a user holding the permission named. Changes are re
 | `POST /api/admin/roles` | `admin.roles` | Create a custom role: `{"name", "display_name", "description", "permissions": [...]}` |
 | `PUT /api/admin/roles/{name}` | `admin.roles` | Change a custom role's display name, description and permissions |
 | `DELETE /api/admin/roles/{name}?reassign_to=ROLE` | `admin.roles` | Delete a custom role. If it's in use, `reassign_to` is required; without it the answer is `409` with `usage` listing the users, mappings and token caps |
+
+Changing or deleting a custom role is `403` (`that role grants permissions you don't hold`) when the role as it stands grants a permission you don't hold, and `403` with `users` listing them when it would change the permissions of a user who holds, or would then hold, a permission you don't. A user counts when they hold the role directly or through a group mapping, or own an API token capped at it. Someone holding every permission is not limited by this.
 | `GET /api/users/{email}/access` | `admin.users` | A user's own role, the group mappings that apply, the roles in effect, and each permission with the roles granting it |
 | `GET /api/admin/admin-audit?limit=N` | `admin.audit` | Role, user and mapping changes, newest first |
 | `GET /api/me/token-roles` | logged in | Roles the caller can cap their own tokens at |

@@ -128,8 +128,9 @@ pub enum AuthIdentity {
     /// OIDC user with email, role, and group memberships.
     User {
         email: String,
-        /// The role shown for the user: their recorded role, or for an API
-        /// token the lower of that and the token's cap.
+        /// The role shown for the user: their own role, or while group
+        /// mappings apply the highest mapped built-in (or first mapped custom
+        /// role by name); for an API token the lower of that and its cap.
         role: String,
         groups: Vec<String>,
         /// The roles in effect (#294): every role their groups map to, or
@@ -219,14 +220,15 @@ pub fn user_identity(db: &Db, user: db::User, cap: Option<&str>) -> AuthIdentity
         }
     });
     let mut perms = access.permissions;
+    let shown = access.shown_role();
     let role = match cap {
         Some(cap) => {
             perms = perms.intersection(
                 crate::roles::role_perms(db, cap).unwrap_or(crate::perms::PermSet::EMPTY),
             );
-            compute_effective_role(&user.role, &Some(cap.to_string()))
+            compute_effective_role(&shown, &Some(cap.to_string()))
         }
-        None => user.role.clone(),
+        None => shown,
     };
     AuthIdentity::User {
         groups: user.groups_vec(),
