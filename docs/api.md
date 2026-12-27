@@ -358,6 +358,7 @@ A backend that creates sessions with an API key and then opens them in a user's 
 - The session is recorded as created by `owner`, so session history and reports name the person rather than the API key.
 - Only `owner` can make the first connection to the session (see [Owner vs. join](#owner-vs-join)). The match is on the login email, ignoring case.
 - `owner` is accepted from admin callers only (API keys are always admin). Anyone else gets `403`.
+- `owner` must be an existing, enabled user (matched ignoring case; the session records their email as stored), or the answer is `400`. If they hold a permission the caller doesn't, the answer is `403` (`that user holds permissions you don't`): the session is theirs, including their VDI desktop and home directory. An admin API key without a role holds every permission.
 - Without `owner`, the session belongs to the caller, as before.
 
 ### `GET /api/sessions`

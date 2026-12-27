@@ -28,6 +28,7 @@ pub async fn create_session(
     headers: axum::http::HeaderMap,
     identity: Option<Extension<AuthIdentity>>,
     trusted: Option<Extension<TrustedProxies>>,
+    Extension(database): Extension<Db>,
     Json(mut req): Json<CreateSessionRequest>,
 ) -> impl IntoResponse {
     let identity = identity.map(|Extension(id)| id);
@@ -70,12 +71,19 @@ pub async fn create_session(
                 )
                     .into_response();
             }
-            match validate_session_owner(owner) {
+            let owner = match validate_session_owner(owner) {
                 Ok(o) => o,
                 Err(msg) => {
                     return (StatusCode::BAD_REQUEST, Json(json!({ "error": msg })))
                         .into_response();
                 }
+            };
+            let Some(caller) = identity.as_ref() else {
+                return StatusCode::FORBIDDEN.into_response();
+            };
+            match session_owner_user(&database, caller, &owner).await {
+                Ok(email) => email,
+                Err(refused) => return refused,
             }
         }
     };
@@ -187,6 +195,41 @@ fn validate_session_owner(owner: &str) -> Result<String, &'static str> {
         return Err("owner must not contain whitespace or control characters");
     }
     Ok(owner.to_string())
+}
+
+/// The user a session is created for (`owner`), by their stored email. The
+/// session is theirs: it opens their VDI desktop and home directory, and
+/// only they may make its first connection. So they must be an existing,
+/// enabled user holding no permission the caller lacks (an admin API key
+/// without a role holds every one).
+#[allow(clippy::result_large_err)]
+async fn session_owner_user(
+    database: &Db,
+    caller: &AuthIdentity,
+    owner: &str,
+) -> Result<String, Response> {
+    let (db, owner) = (database.clone(), owner.to_string());
+    let found = tokio::task::spawn_blocking(
+        move || -> rusqlite::Result<Option<(String, bool, crate::perms::PermSet)>> {
+            let Some(user) = db::find_user(&db, &owner)? else {
+                return Ok(None);
+            };
+            let perms = crate::roles::user_access(&db, &user)?.permissions;
+            Ok(Some((user.email, user.disabled, perms)))
+        },
+    )
+    .await;
+    let refuse =
+        |code: StatusCode, msg: &str| (code, Json(json!({ "error": msg }))).into_response();
+    match found {
+        Ok(Ok(None)) => Err(refuse(StatusCode::BAD_REQUEST, "owner is not a known user")),
+        Ok(Ok(Some((_, true, _)))) => Err(refuse(StatusCode::BAD_REQUEST, "owner is disabled")),
+        Ok(Ok(Some((_, false, perms)))) if !perms.is_subset(caller.permissions()) => {
+            Err(holds_more_than_you())
+        }
+        Ok(Ok(Some((email, false, _)))) => Ok(email),
+        _ => Err(refuse(StatusCode::INTERNAL_SERVER_ERROR, "database error")),
+    }
 }
 
 /// Strip share_url from session info unless the caller is the session creator or an admin.
@@ -12320,6 +12363,60 @@ mod tests {
         assert!(validate_session_owner("alice @example.com").is_err());
         assert!(validate_session_owner("alice\u{7}@example.com").is_err());
         assert!(validate_session_owner(&"a".repeat(321)).is_err());
+    }
+
+    /// A session made for someone else is theirs (their VDI desktop and
+    /// home, their first connection), so they must exist and hold nothing
+    /// the caller lacks.
+    #[tokio::test]
+    async fn session_owner_must_be_a_user_the_caller_covers() {
+        let db = db::init_db(std::path::Path::new(":memory:")).unwrap();
+        crate::roles::create_custom_role(
+            &db,
+            "usermgr",
+            "",
+            "",
+            crate::perms::PermSet::of(&[Perm::AdminUsers, Perm::ConnectionsConnect]),
+        )
+        .unwrap();
+        db::create_user(&db, "boss@example.com", "", "admin").unwrap();
+        let helpdesk = db::create_user(&db, "helpdesk@example.com", "", "usermgr").unwrap();
+        db::create_user(&db, "Op@Example.com", "", "operator").unwrap();
+        db::create_user(&db, "gone@example.com", "", "viewer").unwrap();
+        db::disable_user(&db, "gone@example.com").unwrap();
+        let helpdesk = crate::auth::user_identity(&db, helpdesk, None);
+        let key = AuthIdentity::ApiKey("ops".into());
+        let status = |r: Result<String, Response>| r.unwrap_err().status();
+
+        // Found ignoring case, and named as stored.
+        assert_eq!(
+            session_owner_user(&db, &key, "op@example.com")
+                .await
+                .unwrap(),
+            "Op@Example.com"
+        );
+        assert_eq!(
+            session_owner_user(&db, &key, "boss@example.com")
+                .await
+                .unwrap(),
+            "boss@example.com"
+        );
+        assert_eq!(
+            status(session_owner_user(&db, &key, "nobody@example.com").await),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            status(session_owner_user(&db, &key, "gone@example.com").await),
+            StatusCode::BAD_REQUEST
+        );
+        // A user manager can't act as an admin, but can as someone below.
+        assert_eq!(
+            status(session_owner_user(&db, &helpdesk, "boss@example.com").await),
+            StatusCode::FORBIDDEN
+        );
+        assert!(session_owner_user(&db, &helpdesk, "helpdesk@example.com")
+            .await
+            .is_ok());
     }
 
     /// #232: moving and copying entries carries working credentials, so it
