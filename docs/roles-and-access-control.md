@@ -395,7 +395,13 @@ For the built-in roles, the union is the same as the highest matching role, whic
 
 A mapped role is never written into the user's own role. When no mapping matches any more (the user left the group, or the mapping was deleted or now points elsewhere), their own role applies again. Where one role has to be shown for a mapped user (`GET /api/me`, the page header), it is the highest matching built-in, or the first matching custom role by name.
 
-Releases before this one wrote the mapped role into the user's own role at every login, so it stayed after the mapping stopped applying. At the first start after upgrading with `[oidc]` configured, rustguac resets the own role of each user whose recorded groups still match mappings and whose own role is the one a login would have written, to `default_role`, unless the admin or CLI audit log shows that role last being set on them directly. Nothing changes for them while the mapping applies. Each reset is listed on stderr and in the admin audit log (actor `upgrade`). A role recorded from a mapping that no longer matched at upgrade can't be told apart from one set directly and is kept: check **Admin > Users** for own roles higher than intended.
+Releases before this one wrote the mapped role into the user's own role at every login, so it stayed after the mapping stopped applying. At the first start after upgrading with `[oidc]` configured, rustguac looks for users whose recorded groups still match mappings and whose own role is the one a login would have written. It never gives one of them more than their own role would have been:
+
+- If the admin or CLI audit log shows a role last being set on them directly (followed through role deletions that reassigned it), that role becomes their own role again.
+- Otherwise, if `default_role` grants nothing the recorded role doesn't, their own role becomes `default_role`.
+- Otherwise their own role is kept and they are listed for review (for example, a `contractors` group mapped to `viewer` with `default_role = "operator"`).
+
+Nothing changes for them while the mapping applies. Each change and each user to review is listed on stderr and in the admin audit log (actor `upgrade`, actions `user.role` and `user.role.review`). A role recorded from a mapping that no longer matched at upgrade can't be told apart from one set directly and is kept: check **Admin > Users** for own roles higher than intended.
 
 Changing or deleting a mapping through the Admin page or the API is refused if it would leave nobody able to manage roles, and, for someone who isn't a full admin, if it would change the permissions of a user who holds more than they do (see [Custom roles](#custom-roles)).
 
