@@ -62,9 +62,9 @@ rustguac supports two patterns for image authentication:
 
 The image reads `VDI_USERNAME` and `VDI_PASSWORD` from its entrypoint, calls `useradd` / `chpasswd` to provision the account, and starts xrdp. This is the default flow:
 
-- rustguac derives `VDI_USERNAME` from the operator's identity (everything before `@`, lowercased, non-alphanumeric replaced with `_`).
+- `VDI_USERNAME` is the operator's VDI account name (see [Account names](#account-names)), usually everything before `@` in their email, lowercased, with anything but letters and digits replaced with `_`.
 - `VDI_PASSWORD` is freshly generated per connect (32 random hex chars).
-- Container name is deterministic per operator (`rustguac-vdi-<username>`), so reconnects reuse the same container.
+- Container name is deterministic per operator (`rustguac-vdi-<username>`, plus `-<entry>` for an entry), so reconnects reuse the same container. The container is labelled with its owner and only ever reused for that owner.
 - xrdp listens on port 3389 with TLS certificates configured.
 
 A minimal example image is at `contrib/vdi-test-image/` (Debian + xfce4).
@@ -75,7 +75,7 @@ If your image has a hardcoded user account that does not honour `VDI_USERNAME` /
 
 **`VDI_USERNAME` / `VDI_PASSWORD` are still injected** with the override values, so an image that *also* happens to read them gets consistent state. Images that ignore the env vars simply continue to use their baked-in account; rustguac just makes sure the RDP login matches.
 
-The container name is still deterministic from the resolved username, so multiple operators connecting via an entry that uses a fixed `container_username` will share the same container instance. Confirm this is what you want before using Pattern B at scale.
+The container name is still deterministic from the resolved username, so multiple operators connecting via an entry that uses a fixed `container_username` will share the same container instance, and the same home directory under `home_base`. Confirm this is what you want before using Pattern B at scale. A fixed `container_username` that is also a user's own account name gives everyone using the entry that user's home directory, so pick names no user has.
 
 Both `container_username` and `container_password` support [credential variables](credential-variables.md), so the actual credential value can be sourced from each operator's saved credentials rather than stored in plain in the entry.
 
@@ -137,7 +137,30 @@ Set `home_base` in the VDI config to enable persistent user data:
 home_base = "/vdi-homes"
 ```
 
-Each user gets `{home_base}/{username}` mounted as `/home/{username}` inside the container. Files persist across container restarts. The directory is created automatically on first use.
+Each user gets `{home_base}/{username}` mounted as `/home/{username}` inside the container, where `{username}` is their VDI account name (see [Account names](#account-names)). Files persist across container restarts. The directory is created automatically on first use.
+
+## Account names
+
+Each identity (login email, ignoring case, or admin API key name) gets its own VDI account name, recorded in the database the first time it is needed and kept from then on. The name is the account inside the container, the container name suffix and the home directory name under `home_base`.
+
+- The usual name is the part of the email before `@`, lowercased, with anything but letters and digits replaced with `_` (`j.doe@example.com` gets `j_doe`).
+- When another known user's email gives the same name (`j.doe@example.com` and `j_doe@example.com`, or `alice@corp.com` and `alice@gmail.com`), when the name is already recorded for someone else, or when a home directory of that name already exists under `home_base` without being recorded for anyone, the user gets the usual name followed by `_` and 8 hex characters from their email instead (`alice_3f2a9c1e`).
+- A recorded name is never given to anyone else, even after its user is deleted, so a user created later can't take over an existing user's home directory. A user deleted and created again with the same email gets the same name back.
+
+Earlier versions derived the name from the email alone, so two such users shared one container and one home directory.
+
+### Upgrading from an earlier version
+
+On the first start after upgrading, rustguac records the old name for every user in the database, and for anyone in the session history who started a VDI session, whose name no other of them shares. Those users keep their home directories, and their running containers are reused.
+
+When several of them share a name, none keeps it: each gets a new name with a hash, and an empty home directory. rustguac logs a warning at startup naming the shared account, and again naming the directory when one of those users first starts a VDI. The old directory may hold more than one user's files. An admin should copy what belongs to that user into their new directory (the startup warning lists the users; the `vdi_accounts` table in the database lists each user's account name, for example `sqlite3 /opt/rustguac/data/rustguac.db 'SELECT * FROM vdi_accounts'`), and fix file ownership if the image gives the new account a different user ID, for example:
+
+```bash
+sudo mkdir -p /vdi-homes/j_doe_<hash>
+sudo cp -a /vdi-homes/j_doe/. /vdi-homes/j_doe_<hash>/
+```
+
+Containers made by earlier versions carry no owner label. One is reused only by the user whose old name was recorded on upgrade and whose account it was made for, or for an entry's fixed `container_username` that no user's name matches. Anyone else gets an error saying the container exists, until the idle reaper removes it or an admin does (`docker rm -f <name>`).
 
 ### Mount `home_base` nosuid,nodev
 

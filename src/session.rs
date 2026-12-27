@@ -919,25 +919,49 @@ fn wol_params(req: &CreateSessionRequest, fence_all_targets: bool) -> guacd::Wol
     }
 }
 
-/// The account a VDI session logs in as, which also names its container
-/// (`rustguac-vdi-<name>`) and its home directory under `home_base`: the
-/// request's `container_username` when set (only a saved entry or an admin
-/// can set it, see `apply_adhoc_policy`), otherwise derived from the
-/// creator's identity.
-fn vdi_username(container_username: Option<&str>, created_by: &str) -> String {
-    container_username
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| {
-            created_by
-                .split('@')
-                .next()
-                .unwrap_or(created_by)
-                .to_lowercase()
-                .chars()
-                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-                .collect::<String>()
-        })
+/// The account a VDI session logs in as and who its container belongs to.
+struct VdiIdentity {
+    /// The account name, which also names the container
+    /// (`rustguac-vdi-<name>`) and the home directory under `home_base`.
+    username: String,
+    /// The container's owner label (`vdi::user_owner` / `vdi::account_owner`).
+    owner: String,
+    /// Whether an unlabelled container from an older version may be used.
+    adopt_unlabeled: bool,
+    /// An old-style home directory name this user was not given (see
+    /// `db::VdiAccount::legacy_home_left`).
+    legacy_home_left: Option<String>,
+}
+
+/// The VDI identity of a session: the request's `container_username` when
+/// set (only a saved entry or an admin can set it, see
+/// `apply_adhoc_policy`), shared by everyone connecting with it; otherwise
+/// the creator's own account, recorded in the database so that no two
+/// identities share one (`db::vdi_account`). `home_taken` says whether a
+/// home directory of a given name already exists.
+fn vdi_identity(
+    db: &crate::db::Db,
+    container_username: Option<&str>,
+    created_by: &str,
+    home_taken: impl Fn(&str) -> bool,
+) -> rusqlite::Result<VdiIdentity> {
+    if let Some(name) = container_username.filter(|s| !s.is_empty()) {
+        // A container an older version made under this name is the entry's
+        // only if no user's account has (or had) the name.
+        return Ok(VdiIdentity {
+            username: name.to_string(),
+            owner: crate::vdi::account_owner(name),
+            adopt_unlabeled: !crate::db::vdi_account_name_in_use(db, name)?,
+            legacy_home_left: None,
+        });
+    }
+    let account = crate::db::vdi_account(db, created_by, home_taken)?;
+    Ok(VdiIdentity {
+        username: account.name,
+        owner: crate::vdi::user_owner(created_by),
+        adopt_unlabeled: account.legacy,
+        legacy_home_left: account.legacy_home_left,
+    })
 }
 
 /// Whether a session is recorded: the request's choice, or the site-wide
@@ -1990,10 +2014,11 @@ impl SessionManager {
                 }
 
                 // Username: per-entry override if set (for images with baked-in
-                // accounts that don't honour VDI_USERNAME), otherwise derive
-                // from the operator's identity. The derived form is also used
-                // as the deterministic container-name suffix, so containers
-                // are scoped per-operator. When the override is set the same
+                // accounts that don't honour VDI_USERNAME), otherwise the
+                // operator's own account (`vdi_identity`). The account name is
+                // also the deterministic container-name suffix, and the
+                // container is labelled with its owner, so containers are
+                // scoped per-operator. When the override is set the same
                 // container is shared by everyone connecting with that entry,
                 // which is the desired behaviour for shared baked-in accounts.
                 // The username names the container and the home directory
@@ -2008,7 +2033,28 @@ impl SessionManager {
                         ));
                     }
                 }
-                let vdi_username = vdi_username(req.container_username.as_deref(), &created_by);
+                let db = self.db.as_ref().ok_or_else(|| {
+                    SessionError::VdiError("VDI needs the database for account names".into())
+                })?;
+                let home_base = vdi_cfg.home_base.as_deref().map(std::path::Path::new);
+                let identity =
+                    vdi_identity(db, req.container_username.as_deref(), &created_by, |name| {
+                        home_base.is_some_and(|b| b.join(name).exists())
+                    })
+                    .map_err(|e| {
+                        SessionError::VdiError(format!("could not find the VDI account: {e}"))
+                    })?;
+                if let (Some(left), Some(base)) = (&identity.legacy_home_left, home_base) {
+                    tracing::warn!(
+                        user = %created_by,
+                        account = %identity.username,
+                        directory = %base.join(left).display(),
+                        "This user's old-style VDI home directory may belong to someone else, so \
+                         they got a new account; if it is theirs, move its contents to their new \
+                         account's home directory (see docs/vdi.md, Account names)"
+                    );
+                }
+                let vdi_username = identity.username;
                 let vdi_password = req
                     .container_password
                     .as_ref()
@@ -2041,6 +2087,8 @@ impl SessionManager {
                     home_base: vdi_cfg.home_base.clone(),
                     entry_key: req.address_book_entry.clone(),
                     idle_timeout_mins: req.container_idle_timeout_mins,
+                    owner: identity.owner,
+                    adopt_unlabeled: identity.adopt_unlabeled,
                 };
 
                 tracing::info!(
@@ -3636,6 +3684,60 @@ mod tests {
         assert_eq!(req.container_image.as_deref(), Some("desktop:latest"));
     }
 
+    /// The VDI account name a session would get, on an empty database.
+    fn vdi_test_name(container_username: Option<&str>, created_by: &str) -> String {
+        let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
+        vdi_identity(&db, container_username, created_by, |_| false)
+            .unwrap()
+            .username
+    }
+
+    #[test]
+    fn vdi_identities_never_share_an_account_or_owner() {
+        let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
+        let id = |who: &str| vdi_identity(&db, None, who, |_| false).unwrap();
+        let corp = id("alice@corp.com");
+        let gmail = id("alice@gmail.com");
+        assert_eq!(corp.username, "alice");
+        assert_ne!(gmail.username, corp.username);
+        assert_ne!(gmail.owner, corp.owner);
+        assert_eq!(corp.owner, "user:alice@corp.com");
+        // Case does not make a new identity.
+        let again = id("Alice@Corp.com");
+        assert_eq!(again.username, "alice");
+        assert_eq!(again.owner, corp.owner);
+        // a.smith and a_smith once both became `a_smith`.
+        let dot = id("a.smith@x.com");
+        let under = id("a_smith@x.com");
+        assert_ne!(dot.username, under.username);
+        assert!(!corp.adopt_unlabeled && !dot.adopt_unlabeled);
+    }
+
+    #[test]
+    fn a_fixed_container_username_is_shared_on_purpose() {
+        let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
+        let a = vdi_identity(&db, Some("svc"), "a@example.com", |_| false).unwrap();
+        let b = vdi_identity(&db, Some("svc"), "b@example.com", |_| false).unwrap();
+        assert_eq!(
+            (a.username.as_str(), a.owner.as_str()),
+            ("svc", "account:svc")
+        );
+        assert_eq!(a.owner, b.owner);
+        // Nobody holds the name, so an older unlabelled container under it
+        // was the entry's.
+        assert!(a.adopt_unlabeled);
+        // Once a user's own account has the name, it might have been theirs.
+        vdi_identity(&db, None, "svc@example.com", |_| false).unwrap();
+        let c = vdi_identity(&db, Some("svc"), "c@example.com", |_| false).unwrap();
+        assert!(!c.adopt_unlabeled);
+        assert_ne!(
+            c.owner,
+            vdi_identity(&db, None, "svc@example.com", |_| false)
+                .unwrap()
+                .owner
+        );
+    }
+
     #[test]
     fn adhoc_vdi_session_always_gets_the_callers_own_container() {
         // The VDI username names the container and its home directory, so
@@ -3644,7 +3746,7 @@ mod tests {
         let mut req = hostile_request();
         apply_adhoc_policy(&mut req, false, &config);
         assert_eq!(
-            vdi_username(req.container_username.as_deref(), "Mallory.X@example.com"),
+            vdi_test_name(req.container_username.as_deref(), "Mallory.X@example.com"),
             "mallory_x"
         );
     }
@@ -3733,7 +3835,7 @@ mod tests {
         assert!(!req.fence_all_targets);
         assert_eq!(serde_json::to_value(&req).unwrap(), before);
         assert_eq!(
-            vdi_username(req.container_username.as_deref(), "admin@example.com"),
+            vdi_test_name(req.container_username.as_deref(), "admin@example.com"),
             "alice"
         );
         assert!(!recording_enabled_for(req.enable_recording, &config));
@@ -3748,7 +3850,7 @@ mod tests {
         let req = hostile_request();
         assert!(!req.fence_all_targets);
         assert_eq!(
-            vdi_username(req.container_username.as_deref(), "bob@example.com"),
+            vdi_test_name(req.container_username.as_deref(), "bob@example.com"),
             "alice"
         );
         assert!(!recording_enabled_for(req.enable_recording, &config));

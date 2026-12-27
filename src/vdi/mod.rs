@@ -31,6 +31,49 @@ pub struct ContainerSpec {
     pub entry_key: Option<String>,
     /// Per-entry idle timeout in minutes (overrides global config).
     pub idle_timeout_mins: Option<u64>,
+    /// Who the container belongs to (`user_owner` or `account_owner`),
+    /// stored as the `rustguac.owner` label. A container is only reused for
+    /// the owner it was made for.
+    pub owner: String,
+    /// Whether a container under this name without an owner label (made by
+    /// an older version) may be taken as this owner's, when it was made for
+    /// the same `username`. See `may_reuse`.
+    pub adopt_unlabeled: bool,
+}
+
+/// The label naming a VDI container's owner.
+pub const OWNER_LABEL: &str = "rustguac.owner";
+
+/// The owner of a container whose account is derived from the session
+/// creator: their login email (or API key name), ignoring case.
+pub fn user_owner(created_by: &str) -> String {
+    format!("user:{}", crate::db::vdi_owner_key(created_by))
+}
+
+/// The owner of a container whose account an entry or admin fixed with
+/// `container_username`: everyone connecting with that account shares it.
+pub fn account_owner(username: &str) -> String {
+    format!("account:{}", username)
+}
+
+/// Whether an existing container may be used for `owner` running as
+/// `username`. One with an owner label only by that owner. One without
+/// (made before containers were labelled) only when `adopt_unlabeled` says
+/// this owner held this account name then, and the container was made for
+/// that account name. The reason for a refusal is returned.
+pub fn may_reuse(
+    labels: Option<&HashMap<String, String>>,
+    owner: &str,
+    username: &str,
+    adopt_unlabeled: bool,
+) -> Result<(), &'static str> {
+    let label = |k: &str| labels.and_then(|l| l.get(k)).map(String::as_str);
+    match label(OWNER_LABEL) {
+        Some(o) if o == owner => Ok(()),
+        Some(_) => Err("it belongs to someone else"),
+        None if adopt_unlabeled && label("rustguac.username") == Some(username) => Ok(()),
+        None => Err("it was made by an older version and its owner is not known"),
+    }
 }
 
 /// Info about a managed VDI container (for the active desktops list).
@@ -51,6 +94,22 @@ pub struct ManagedContainer {
     /// Per-container idle timeout in minutes (from address book entry, via label).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub idle_timeout_mins: Option<u64>,
+    /// The `rustguac.owner` label; `None` on a container made before
+    /// containers were labelled.
+    #[serde(skip)]
+    pub owner: Option<String>,
+}
+
+impl ManagedContainer {
+    /// Whether this container is `owner`'s, by the rule `may_reuse` uses:
+    /// its owner label, or for an unlabelled container from an older
+    /// version, the account name `legacy_account` the owner held then.
+    pub fn belongs_to(&self, owner: &str, legacy_account: Option<&str>) -> bool {
+        match &self.owner {
+            Some(o) => o == owner,
+            None => legacy_account.is_some_and(|a| a == self.username),
+        }
+    }
 }
 
 /// Result of a successfully started/reused container.

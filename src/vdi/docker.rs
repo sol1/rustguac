@@ -423,6 +423,27 @@ impl DockerDriver {
         // Check if container already exists
         match self.client.inspect_container(&name, None).await {
             Ok(inspect) => {
+                // Only the owner may use, replace or start the container:
+                // names come from account names, and a name can be reached
+                // from more than one account (`a_b` and `a-b` both name
+                // `rustguac-vdi-a-b`, and so do user `a` on entry `b` and
+                // user `a_b`). Nothing else is done to someone else's.
+                let labels = inspect.config.as_ref().and_then(|c| c.labels.as_ref());
+                if let Err(why) =
+                    super::may_reuse(labels, &spec.owner, &spec.username, spec.adopt_unlabeled)
+                {
+                    tracing::warn!(
+                        container = %name,
+                        owner = %spec.owner,
+                        "Refusing to use an existing VDI container: {}",
+                        why
+                    );
+                    return Err(VdiError::Docker(format!(
+                        "VDI container {} exists and {}",
+                        name, why
+                    )));
+                }
+
                 // Check if the image changed — if so, replace the container
                 let existing_image = inspect
                     .config
@@ -597,6 +618,7 @@ impl DockerDriver {
                 let mut labels = HashMap::new();
                 labels.insert("rustguac.managed".to_string(), "true".to_string());
                 labels.insert("rustguac.username".to_string(), spec.username.clone());
+                labels.insert(super::OWNER_LABEL.to_string(), spec.owner.clone());
                 if let Some(ref entry_key) = spec.entry_key {
                     labels.insert("rustguac.entry".to_string(), entry_key.clone());
                 }
@@ -919,6 +941,7 @@ impl DockerDriver {
                     idle_timeout_mins: labels
                         .get("rustguac.idle_timeout_mins")
                         .and_then(|v| v.parse().ok()),
+                    owner: labels.get(super::OWNER_LABEL).cloned(),
                 }
             })
             .collect())
@@ -997,6 +1020,8 @@ mod tests {
             home_base: None,
             entry_key: entry_key.map(str::to_string),
             idle_timeout_mins: None,
+            owner: crate::vdi::user_owner("someone@example.com"),
+            adopt_unlabeled: false,
         }
     }
 
@@ -1123,6 +1148,75 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn labels(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    // The same name can be reached from different accounts, so a container
+    // is reused, replaced or started only for the owner on its label.
+    #[test]
+    fn a_container_is_reused_only_by_its_owner() {
+        use crate::vdi::may_reuse;
+        let alice = crate::vdi::user_owner("Alice@corp.com");
+        let mine = labels(&[("rustguac.owner", "user:alice@corp.com")]);
+        assert_eq!(may_reuse(Some(&mine), &alice, "alice", false), Ok(()));
+        let theirs = labels(&[
+            ("rustguac.owner", "user:alice@gmail.com"),
+            ("rustguac.username", "alice"),
+        ]);
+        assert!(may_reuse(Some(&theirs), &alice, "alice", true).is_err());
+        let shared = labels(&[("rustguac.owner", "account:alice")]);
+        assert!(may_reuse(Some(&shared), &alice, "alice", true).is_err());
+        assert_eq!(
+            may_reuse(
+                Some(&shared),
+                &crate::vdi::account_owner("alice"),
+                "alice",
+                false
+            ),
+            Ok(())
+        );
+    }
+
+    // A container from an older version has only `rustguac.username`.
+    #[test]
+    fn an_unlabelled_container_is_reused_only_by_its_upgraded_account() {
+        use crate::vdi::may_reuse;
+        let owner = crate::vdi::user_owner("a_b@x");
+        let old = labels(&[("rustguac.managed", "true"), ("rustguac.username", "a_b")]);
+        assert_eq!(may_reuse(Some(&old), &owner, "a_b", true), Ok(()));
+        assert!(may_reuse(Some(&old), &owner, "a_b", false).is_err());
+        // `a-b` and `a_b` name the same container, but it was made for `a_b`.
+        assert!(may_reuse(Some(&old), &owner, "a-b", true).is_err());
+        assert!(may_reuse(None, &owner, "a_b", true).is_err());
+    }
+
+    #[test]
+    fn a_listed_container_belongs_to_its_owner() {
+        let c = |owner: Option<&str>, username: &str| crate::vdi::ManagedContainer {
+            container_id: "id".into(),
+            container_name: "rustguac-vdi-bob-smith".into(),
+            username: username.into(),
+            image: "img".into(),
+            entry_key: None,
+            thumbnail_url: None,
+            has_active_session: false,
+            idle_timeout_mins: None,
+            owner: owner.map(str::to_string),
+        };
+        let bob = crate::vdi::user_owner("bob@x");
+        let bob_smith = c(Some("user:bob_smith@x"), "bob_smith");
+        assert!(!bob_smith.belongs_to(&bob, Some("bob")));
+        assert!(bob_smith.belongs_to(&crate::vdi::user_owner("bob_smith@x"), None));
+        let old = c(None, "bob_smith");
+        assert!(!old.belongs_to(&bob, Some("bob")));
+        assert!(!old.belongs_to(&bob, None));
+        assert!(old.belongs_to(&crate::vdi::user_owner("bob_smith@x"), Some("bob_smith")));
     }
 
     #[test]
