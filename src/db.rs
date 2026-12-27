@@ -409,6 +409,15 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
         conn.execute_batch("ALTER TABLE users ADD COLUMN oidc_groups TEXT NOT NULL DEFAULT ''")?;
     }
 
+    // Migration: who made each group mapping. NULL (the CLI, and every
+    // mapping made before this) is not limited by its maker.
+    let has_mapping_creator: bool = conn
+        .prepare("SELECT created_by FROM group_role_mappings LIMIT 0")
+        .is_ok();
+    if !has_mapping_creator {
+        conn.execute_batch("ALTER TABLE group_role_mappings ADD COLUMN created_by TEXT")?;
+    }
+
     // Migration: a role per admin API key. NULL keeps a key a full admin.
     let has_admin_role: bool = conn.prepare("SELECT role FROM admins LIMIT 0").is_ok();
     if !has_admin_role {
@@ -1287,38 +1296,54 @@ pub struct GroupRoleMapping {
     pub oidc_group: String,
     pub role: String,
     pub created_at: String,
+    /// Who last created or changed it through the Admin page or API, as
+    /// `Minter::encode` writes it. None: the CLI, or a mapping from before
+    /// this was recorded; such a mapping is not limited by its maker.
+    pub created_by: Option<String>,
 }
 
 /// List all group-to-role mappings.
 pub fn list_group_mappings(db: &Db) -> rusqlite::Result<Vec<GroupRoleMapping>> {
     let conn = db.lock().unwrap();
-    let mut stmt = conn
-        .prepare("SELECT id, oidc_group, role, created_at FROM group_role_mappings ORDER BY id")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, oidc_group, role, created_at, created_by FROM group_role_mappings ORDER BY id",
+    )?;
     let rows = stmt.query_map([], |row| {
         Ok(GroupRoleMapping {
             id: row.get(0)?,
             oidc_group: row.get(1)?,
             role: row.get(2)?,
             created_at: row.get(3)?,
+            created_by: row.get(4)?,
         })
     })?;
     rows.collect()
 }
 
-/// Create a group-to-role mapping. Returns the new mapping.
+/// Create a group-to-role mapping from the CLI. Returns the new mapping.
 pub fn create_group_mapping(
     db: &Db,
     oidc_group: &str,
     role: &str,
 ) -> rusqlite::Result<GroupRoleMapping> {
+    create_group_mapping_by(db, oidc_group, role, None)
+}
+
+/// Create a group-to-role mapping, recording who made it (`created_by`).
+pub fn create_group_mapping_by(
+    db: &Db,
+    oidc_group: &str,
+    role: &str,
+    created_by: Option<&Minter>,
+) -> rusqlite::Result<GroupRoleMapping> {
     let conn = db.lock().unwrap();
     conn.execute(
-        "INSERT INTO group_role_mappings (oidc_group, role) VALUES (?1, ?2)",
-        params![oidc_group, role],
+        "INSERT INTO group_role_mappings (oidc_group, role, created_by) VALUES (?1, ?2, ?3)",
+        params![oidc_group, role, created_by.map(Minter::encode)],
     )?;
     let id = conn.last_insert_rowid();
     conn.query_row(
-        "SELECT id, oidc_group, role, created_at FROM group_role_mappings WHERE id = ?1",
+        "SELECT id, oidc_group, role, created_at, created_by FROM group_role_mappings WHERE id = ?1",
         params![id],
         |row| {
             Ok(GroupRoleMapping {
@@ -1326,22 +1351,35 @@ pub fn create_group_mapping(
                 oidc_group: row.get(1)?,
                 role: row.get(2)?,
                 created_at: row.get(3)?,
+                created_by: row.get(4)?,
             })
         },
     )
 }
 
-/// Update a group-to-role mapping by id.
+/// Update a group-to-role mapping by id from the CLI.
 pub fn update_group_mapping(
     db: &Db,
     id: i64,
     oidc_group: &str,
     role: &str,
 ) -> rusqlite::Result<bool> {
+    update_group_mapping_by(db, id, oidc_group, role, None)
+}
+
+/// Update a group-to-role mapping by id. Whoever changes it becomes its
+/// maker (`created_by`).
+pub fn update_group_mapping_by(
+    db: &Db,
+    id: i64,
+    oidc_group: &str,
+    role: &str,
+    created_by: Option<&Minter>,
+) -> rusqlite::Result<bool> {
     let conn = db.lock().unwrap();
     let changed = conn.execute(
-        "UPDATE group_role_mappings SET oidc_group = ?1, role = ?2 WHERE id = ?3",
-        params![oidc_group, role, id],
+        "UPDATE group_role_mappings SET oidc_group = ?1, role = ?2, created_by = ?4 WHERE id = ?3",
+        params![oidc_group, role, id, created_by.map(Minter::encode)],
     )?;
     Ok(changed > 0)
 }
@@ -2058,26 +2096,6 @@ pub fn cleanup_session_history(db: &Db, retain_days: u32) -> rusqlite::Result<us
         "DELETE FROM session_history WHERE started_at < datetime('now', ?1)",
         params![modifier],
     )
-}
-
-/// The role to show for a user at login from their OIDC groups and the
-/// group-to-role mappings. Returns `Some(role)` if at least one group matched
-/// a mapping, or `None` if none did (the caller chooses its fallback policy).
-///
-/// Permissions come from every matching mapping (`roles::user_access`); this
-/// is only the single role shown: the highest matching built-in, or failing
-/// that the first matching custom role by name (see `roles::login_role_for`).
-/// It is not written to `users.role`.
-pub fn resolve_role_from_groups(db: &Db, groups: &[String]) -> rusqlite::Result<Option<String>> {
-    if groups.is_empty() {
-        return Ok(None);
-    }
-    let matched: Vec<String> = list_group_mappings(db)?
-        .into_iter()
-        .filter(|m| groups.iter().any(|g| g == &m.oidc_group))
-        .map(|m| m.role)
-        .collect();
-    Ok(crate::roles::login_role_for(&matched))
 }
 
 /// The `migrations` name of `forget_recorded_mapped_roles`.

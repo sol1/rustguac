@@ -585,7 +585,7 @@ fn cmd_show_user(database: &Db, email: &str) {
             " (not in effect: a group mapping applies)"
         }
     );
-    if access.group_roles.is_empty() {
+    if access.group_roles.is_empty() && access.ignored_group_roles.is_empty() {
         println!("  group mappings: none match");
     } else {
         println!(
@@ -597,6 +597,9 @@ fn cmd_show_user(database: &Db, email: &str) {
         );
         for (g, r) in &access.group_roles {
             println!("    {g} -> {r}");
+        }
+        for (g, r) in &access.ignored_group_roles {
+            println!("    {g} -> {r} (not applied: its maker doesn't hold everything the direct role grants)");
         }
     }
     println!("  roles in effect: {}", access.roles.join(", "));

@@ -215,6 +215,7 @@ pub fn user_identity(db: &Db, user: db::User, cap: Option<&str>) -> AuthIdentity
             direct_role: user.role.clone(),
             direct_role_in_effect: true,
             group_roles: Vec::new(),
+            ignored_group_roles: Vec::new(),
             roles: Vec::new(),
             permissions: crate::perms::PermSet::EMPTY,
         }
