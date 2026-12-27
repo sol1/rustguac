@@ -124,6 +124,7 @@ When a user API token authenticates, the effective role is computed as `min(user
 - If an admin demotes a user from poweruser to operator, all their existing tokens are immediately restricted to operator-level access
 - The `max_role` cap on a token cannot grant more access than the user currently has
 - Role evaluation happens at authentication time, not at token creation time
+- A token made for another user records who made it, and is refused while its owner holds any permission its maker doesn't, or while its maker is disabled or gone. A token acts as its owner, so this is checked on every request, not only when the token is made
 
 **Token lifecycle security:**
 
@@ -141,11 +142,11 @@ When a user API token authenticates, the effective role is computed as `min(user
 | Threat | Mitigation |
 |--------|-----------|
 | Token theft / leakage | `rgu_` prefix enables automated secret scanning; short token lifetime recommended; tokens can be revoked immediately |
-| Privilege escalation via token | effective role is always `min(user_role, max_role)`; demoting the user restricts all their tokens. A token can't create another token, and a token made for someone else carries nothing its maker doesn't hold |
+| Privilege escalation via token | effective role is always `min(user_role, max_role)`; demoting the user restricts all their tokens. A token can't create another token, and a token made for someone else works only while its maker holds everything its owner holds |
 | Brute-force token guessing | 240 bits of entropy (60 hex chars), which makes guessing infeasible regardless of rate limiting |
 | Token abuse after user offboarding | user deletion cascade-deletes all tokens; disabling a user blocks all their tokens |
 | Lateral movement from stolen token | tokens inherit the user's identity — all actions are logged with the user's email and client IP |
-| Audit evasion | all token create/revoke/use events are logged in `token_audit_log` with IP addresses |
+| Audit evasion | token creation and revocation are logged in `token_audit_log` with IP addresses; each token records when it was last used |
 
 **Audit logging:**
 
@@ -219,7 +220,7 @@ rustguac logs security-relevant events via the `tracing` framework:
 - Admin operations (user management, key rotation)
 - Client IP addresses (resolved via trusted proxies)
 
-Additionally, user API token operations are logged to a persistent `token_audit_log` database table (see [User API token authentication](#user-api-token-authentication) above). This provides a queryable audit trail for token creation, revocation, and usage — retained for 90 days.
+Additionally, user API token operations are logged to a persistent `token_audit_log` database table (see [User API token authentication](#user-api-token-authentication) above). This provides a queryable audit trail for token creation and revocation, retained for 90 days. Each token also records when it was last used.
 
 ## Session security
 

@@ -48,8 +48,8 @@ Rules that keep this safe:
 
 - **Nobody can grant what they don't hold.** A role, a role assignment, a group mapping or a token cap is refused if it would grant a permission the person making the change doesn't have.
 - **Nobody changes their own role**, or edits or deletes a role they're using.
-- **Nobody disables, enables, deletes or force-logs-out a user who holds more than they do**, or creates, lists or revokes that user's API tokens.
-- **A token never carries more than the person who made it holds.** A token made for someone else carries that user's permissions cut down to its cap, and all of them must be ones its maker holds.
+- **Nobody disables, enables, deletes, force-logs-out or changes the role of a user who holds more than they do**, or creates, lists or revokes that user's API tokens.
+- **A token made for someone else works only while its maker holds every permission that user holds.** A token acts as its owner: their credentials, sessions and folder access go with it, which a cap on its permissions doesn't limit. So whoever makes it must hold everything the owner holds, checked when the token is made and again each time it is used. If the owner later gains a permission the maker doesn't hold (a new role, or an OIDC group mapped to one), or the maker is disabled or deleted (for an admin API key: disabled, expired or deleted), the token stops working. A maker deleted and created again with the same email is a new account and doesn't count. `GET /api/admin/user-tokens` shows who made each token as `minted_by`.
 - **A token can't create another token**, for its owner or for anyone else. Tokens are created from a sign-in (or, for other users, with an admin API key); a request made with a user API token to `POST /api/me/tokens` or `POST /api/admin/user-tokens` is refused, so a leaked token can't leave tokens behind when it is revoked.
 - **The last way to manage roles is kept.** A change that would leave no enabled admin API key with `admin.roles` (a key without a role has it) and no enabled user holding `admin.roles` is refused.
 - **Built-in roles can't be changed**, and their names (in any case) can't be used for custom roles.

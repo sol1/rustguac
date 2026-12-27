@@ -1990,7 +1990,7 @@ async fn check_user_target(
 
 /// Refuse when `email` holds a permission the caller lacks: a user manager
 /// may not act on someone above them. An unknown user passes, so the
-/// handler can answer 404 as before.
+/// handler can answer 404 as before; a database error refuses.
 #[allow(clippy::result_large_err)]
 async fn check_holds_all_of(
     database: &Db,
@@ -1999,18 +1999,24 @@ async fn check_holds_all_of(
 ) -> Result<(), Response> {
     let (db, email) = (database.clone(), email.to_string());
     let held = caller.permissions();
-    let target = tokio::task::spawn_blocking(move || {
-        db::get_user_by_email(&db, &email)
-            .ok()
-            .and_then(|u| crate::roles::user_access(&db, &u).ok())
-            .map(|a| a.permissions)
-    })
-    .await
-    .ok()
-    .flatten();
+    let target =
+        tokio::task::spawn_blocking(move || -> rusqlite::Result<Option<crate::perms::PermSet>> {
+            match db::get_user_by_email(&db, &email) {
+                Ok(u) => Ok(Some(crate::roles::user_access(&db, &u)?.permissions)),
+                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+                Err(e) => Err(e),
+            }
+        })
+        .await;
     match target {
-        Some(target) if !target.is_subset(held) => Err(holds_more_than_you()),
-        _ => Ok(()),
+        Ok(Ok(Some(target))) if !target.is_subset(held) => Err(holds_more_than_you()),
+        Ok(Ok(_)) => Ok(()),
+        // Refuse rather than act on someone whose permissions can't be read.
+        _ => Err((
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": "database error"})),
+        )
+            .into_response()),
     }
 }
 
@@ -2131,6 +2137,12 @@ pub async fn set_user_role(
             Json(json!({"error": "you can't change your own role"})),
         )
             .into_response();
+    }
+    // Nor the role of someone holding more than the caller: demoting them
+    // would put them within reach of the caller's user management, and a
+    // token made for them then acts as them.
+    if let Err(r) = check_holds_all_of(&database, caller, &email).await {
+        return r;
     }
     let change = crate::roles::Change::UserRole(email.clone(), req.role.clone());
     if let Err(r) = check_role_grant(&database, caller, Some(&req.role), Some(change)).await {
@@ -7537,6 +7549,7 @@ pub async fn create_my_token(
             &name,
             max_role.as_deref(),
             expires_at.as_deref(),
+            None,
         )
     })
     .await;
@@ -8249,33 +8262,22 @@ pub async fn admin_create_user_token(
         }
     }
 
-    // The token carries the user's permissions, cut down to its cap: all of
-    // them must be ones the caller holds, or a user manager could mint an
-    // admin's token (GHSA-w68p-gcpw-5hmm).
+    // A token acts as its owner: their identity (credentials, sessions,
+    // folder access) as well as their permissions, which a cap doesn't
+    // touch. So the caller must hold everything the owner holds, whatever
+    // the cap (GHSA-w68p-gcpw-5hmm, GHSA-f5p9-6mhh-6567). The token records
+    // who made it, so this is checked again on each use (GHSA-j7p8-7357-m73h).
     let Some(Extension(ref caller)) = identity else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let (db, cap, u) = (database.clone(), req.max_role.clone(), user.clone());
-    let carried =
-        tokio::task::spawn_blocking(move || -> rusqlite::Result<crate::perms::PermSet> {
-            let perms = crate::roles::user_access(&db, &u)?.permissions;
-            Ok(match cap {
-                Some(cap) => perms.intersection(crate::roles::role_perms(&db, &cap)?),
-                None => perms,
-            })
-        })
-        .await;
-    match carried {
-        Ok(Ok(carried)) if carried.is_subset(caller.permissions()) => {}
-        Ok(Ok(_)) => return holds_more_than_you(),
-        _ => {
-            return (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({"error": "database error"})),
-            )
-                .into_response()
-        }
+    if let Err(refused) = check_holds_all_of(&database, caller, &user.email).await {
+        return refused;
     }
+    let minted_by = match caller {
+        AuthIdentity::User { email, .. } if *email == user.email => None,
+        AuthIdentity::User { email, .. } => Some(db::Minter::User(email.clone())),
+        AuthIdentity::ApiKey(key) => Some(db::Minter::Key(key.name.clone())),
+    };
 
     let db_clone = database.clone();
     let name = req.name.clone();
@@ -8289,6 +8291,7 @@ pub async fn admin_create_user_token(
             &name,
             max_role.as_deref(),
             expires_at.as_deref(),
+            minted_by.as_ref(),
         )
     })
     .await;
@@ -8408,6 +8411,7 @@ pub async fn admin_list_user_tokens(
                         "disabled": t.disabled,
                         "created_at": t.created_at,
                         "last_used_at": t.last_used_at,
+                        "minted_by": t.minted_by.as_deref().and_then(db::Minter::parse).map(|m| m.name().to_string()),
                     })
                 })
                 .collect();
@@ -13234,7 +13238,8 @@ mod token_escalation_tests {
             mint(&db, helpdesk.clone(), "boss@example.com", Some("admin")).await,
             StatusCode::FORBIDDEN
         );
-        // Capped within what the caller holds: fine.
+        // Capped within what the caller holds: still the admin's identity
+        // (GHSA-f5p9-6mhh-6567).
         assert_eq!(
             mint(
                 &db,
@@ -13243,7 +13248,7 @@ mod token_escalation_tests {
                 Some("connectonly")
             )
             .await,
-            StatusCode::OK
+            StatusCode::FORBIDDEN
         );
         // A peer holding the same: fine.
         assert_eq!(
@@ -13256,8 +13261,8 @@ mod token_escalation_tests {
             mint(&db, key, "boss@example.com", None).await,
             StatusCode::OK
         );
-        // Only the three allowed tokens exist.
-        assert_eq!(db::list_all_user_tokens(&db).unwrap().len(), 3);
+        // Only the two allowed tokens exist.
+        assert_eq!(db::list_all_user_tokens(&db).unwrap().len(), 2);
     }
 
     #[tokio::test]
@@ -13269,6 +13274,7 @@ mod token_escalation_tests {
             "ci",
             None,
             None,
+            None,
         )
         .unwrap()
         .0;
@@ -13276,6 +13282,7 @@ mod token_escalation_tests {
             &db,
             db::get_user_by_email(&db, "peer@example.com").unwrap().id,
             "ci",
+            None,
             None,
             None,
         )
@@ -13343,6 +13350,7 @@ mod token_escalation_tests {
             "ci",
             Some("poweruser"),
             Some("2099-01-01T00:00:00Z"),
+            None,
         )
         .unwrap();
         let app = axum::Router::new()
@@ -13368,7 +13376,7 @@ mod token_escalation_tests {
         // Nor for someone else, even with admin.users: an uncapped admin
         // token, asking for a token for a viewer.
         db::create_user(&db, "v@example.com", "", "viewer").unwrap();
-        let (_, full) = db::create_user_token(&db, ops.id, "full", None, None).unwrap();
+        let (_, full) = db::create_user_token(&db, ops.id, "full", None, None, None).unwrap();
         let req = Request::post("/api/admin/user-tokens")
             .header("authorization", format!("Bearer {full}"))
             .header("content-type", "application/json")
@@ -13396,5 +13404,478 @@ mod token_escalation_tests {
         .await
         .into_response();
         assert_eq!(r.status(), StatusCode::OK);
+    }
+}
+
+/// What a user API token can do once made, through the real auth middleware:
+/// a token someone else made works only while its owner holds nothing its
+/// maker doesn't (GHSA-f5p9-6mhh-6567, GHSA-j7p8-7357-m73h). Each check hits
+/// the endpoints that act on the token's identity rather than a permission.
+#[cfg(test)]
+mod token_maker_tests {
+    use super::*;
+    use crate::perms::PermSet;
+    use axum::body::Body;
+    use axum::http::Request;
+    use tower::ServiceExt;
+
+    struct Rig {
+        db: Db,
+        app: axum::Router,
+        manager: Arc<SessionManager>,
+        boss_session: String,
+        recording_path: std::path::PathBuf,
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.recording_path);
+        }
+    }
+
+    /// boss (admin) with a live session, helpdesk (usermgr: admin.users +
+    /// connections.connect), low (a role with no permissions), and an
+    /// `admins` group mapped to admin.
+    async fn rig() -> Rig {
+        let db = db::init_db(std::path::Path::new(":memory:")).unwrap();
+        let usermgr = PermSet::of(&[Perm::AdminUsers, Perm::ConnectionsConnect]);
+        crate::roles::create_custom_role(&db, "usermgr", "", "", usermgr).unwrap();
+        crate::roles::create_custom_role(
+            &db,
+            "connectonly",
+            "",
+            "",
+            PermSet::of(&[Perm::ConnectionsConnect]),
+        )
+        .unwrap();
+        crate::roles::create_custom_role(&db, "nothing", "", "", PermSet::EMPTY).unwrap();
+        crate::roles::create_custom_role(
+            &db,
+            "rolemgr",
+            "",
+            "",
+            PermSet::of(&[Perm::AdminRoles, Perm::AdminUsers, Perm::ConnectionsConnect]),
+        )
+        .unwrap();
+        db::create_user(&db, "rolemgr@example.com", "", "rolemgr").unwrap();
+        db::create_user(&db, "boss@example.com", "", "admin").unwrap();
+        db::create_user(&db, "helpdesk@example.com", "", "usermgr").unwrap();
+        db::create_user(&db, "low@example.com", "", "nothing").unwrap();
+        db::create_group_mapping(&db, "admins", "admin").unwrap();
+
+        let mut config = crate::config::Config::default();
+        let recording_path =
+            std::env::temp_dir().join(format!("rustguac-test-rec-{}", uuid::Uuid::new_v4()));
+        config.recording_path = recording_path.clone();
+        let manager = Arc::new(SessionManager::new_with_db(config, None, db.clone()));
+        let boss_session = manager
+            .create_session(
+                serde_json::from_value(json!({
+                    "session_type": "ssh",
+                    "hostname": "127.0.0.1",
+                    "username": "boss",
+                    "generate_keypair": true
+                }))
+                .unwrap(),
+                "boss@example.com".into(),
+            )
+            .await
+            .unwrap()
+            .session_id
+            .to_string();
+
+        let no_vault: VaultState = Arc::new(VaultBackends {
+            default: Arc::new(tokio::sync::RwLock::new(None)),
+            shared: Arc::new(tokio::sync::RwLock::new(None)),
+            local: Arc::new(tokio::sync::RwLock::new(None)),
+        });
+        let app = axum::Router::new()
+            .route("/api/me", axum::routing::get(me))
+            .route("/api/me/tokens", axum::routing::get(list_my_tokens))
+            .route(
+                "/api/me/credentials",
+                axum::routing::get(get_my_credentials),
+            )
+            .route("/api/sessions", axum::routing::get(list_sessions))
+            .route(
+                "/api/sessions/{id}",
+                axum::routing::get(get_session).delete(delete_session),
+            )
+            .route(
+                "/api/admin/user-tokens",
+                axum::routing::get(admin_list_user_tokens).post(admin_create_user_token),
+            )
+            .route("/api/users/{email}/role", axum::routing::put(set_user_role))
+            .with_state(manager.clone())
+            .layer(axum::middleware::from_fn(crate::auth::require_auth))
+            .layer(Extension(db.clone()))
+            .layer(Extension(no_vault))
+            .layer(Extension(VaultConfigured(false)))
+            .layer(Extension(CredentialDefaultScope("local".into())))
+            .layer(axum::extract::connect_info::MockConnectInfo(
+                SocketAddr::from(([127, 0, 0, 1], 9)),
+            ));
+        Rig {
+            db,
+            app,
+            manager,
+            boss_session,
+            recording_path,
+        }
+    }
+
+    enum As<'a> {
+        Bearer(&'a str),
+        Login(&'a str),
+    }
+
+    impl Rig {
+        async fn call(
+            &self,
+            method: &str,
+            path: &str,
+            who: As<'_>,
+            body: Option<&str>,
+        ) -> (StatusCode, serde_json::Value) {
+            let mut req = Request::builder().method(method).uri(path);
+            req = match who {
+                As::Bearer(token) => req.header("authorization", format!("Bearer {token}")),
+                As::Login(email) => {
+                    let user = db::get_user_by_email(&self.db, email).unwrap();
+                    let cookie = db::create_auth_session(&self.db, user.id, 3600).unwrap();
+                    req.header("cookie", format!("rustguac_session={cookie}"))
+                }
+            };
+            let req = match body {
+                Some(b) => req
+                    .header("content-type", "application/json")
+                    .body(Body::from(b.to_string())),
+                None => req.body(Body::empty()),
+            }
+            .unwrap();
+            let r = self.app.clone().oneshot(req).await.unwrap();
+            let status = r.status();
+            let bytes = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+            (
+                status,
+                serde_json::from_slice(&bytes).unwrap_or(json!(null)),
+            )
+        }
+
+        /// Mint a token for `email` as `maker` through the admin endpoint.
+        async fn mint(
+            &self,
+            maker: As<'_>,
+            email: &str,
+            max_role: Option<&str>,
+        ) -> (StatusCode, Option<String>) {
+            let body = json!({"email": email, "name": format!("t-{}", uuid::Uuid::new_v4()), "max_role": max_role});
+            let (status, v) = self
+                .call(
+                    "POST",
+                    "/api/admin/user-tokens",
+                    maker,
+                    Some(&body.to_string()),
+                )
+                .await;
+            (status, v["token"].as_str().map(str::to_string))
+        }
+
+        /// Every identity-bound endpoint answers 401 to `token`.
+        async fn refused_everywhere(&self, token: &str) {
+            let session = format!("/api/sessions/{}", self.boss_session);
+            for path in [
+                "/api/me",
+                "/api/me/tokens",
+                "/api/me/credentials",
+                "/api/sessions",
+                session.as_str(),
+            ] {
+                let (status, _) = self.call("GET", path, As::Bearer(token), None).await;
+                assert_eq!(status, StatusCode::UNAUTHORIZED, "GET {path}");
+            }
+            let (status, _) = self.call("DELETE", &session, As::Bearer(token), None).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "DELETE {session}");
+            assert!(self
+                .manager
+                .get_session(self.boss_session.parse().unwrap())
+                .await
+                .is_some());
+        }
+
+        /// `token` authenticates; returns its permissions from /api/me.
+        async fn works(&self, token: &str) -> Vec<String> {
+            let (status, v) = self.call("GET", "/api/me", As::Bearer(token), None).await;
+            assert_eq!(status, StatusCode::OK, "{v}");
+            let (status, _) = self
+                .call("GET", "/api/me/tokens", As::Bearer(token), None)
+                .await;
+            assert_eq!(status, StatusCode::OK);
+            serde_json::from_value(v["permissions"].clone()).unwrap()
+        }
+
+        fn set_role(&self, email: &str, role: &str) {
+            assert!(db::set_user_role(&self.db, email, role).unwrap());
+        }
+    }
+
+    /// GHSA-f5p9: a user manager can't mint a token for an admin, capped or
+    /// not, and a capped one made before the fix gets nowhere: not the
+    /// admin's tokens, credentials or sessions.
+    #[tokio::test]
+    async fn a_token_for_someone_above_its_maker_does_nothing() {
+        let rig = rig().await;
+        for cap in [None, Some("connectonly"), Some("admin")] {
+            let (status, token) = rig
+                .mint(As::Login("helpdesk@example.com"), "boss@example.com", cap)
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{cap:?}");
+            assert!(token.is_none());
+        }
+        // As if minted by 1.16.1, which allowed the connectonly cap.
+        let boss = db::get_user_by_email(&rig.db, "boss@example.com").unwrap();
+        let (_, old) = db::create_user_token(
+            &rig.db,
+            boss.id,
+            "old",
+            Some("connectonly"),
+            None,
+            Some(&db::Minter::User("helpdesk@example.com".into())),
+        )
+        .unwrap();
+        rig.refused_everywhere(&old).await;
+    }
+
+    /// GHSA-j7p8: a token a user manager made for a low user stops working
+    /// when that user is promoted, directly or by an OIDC group, and works
+    /// again once they're back within the maker's reach.
+    #[tokio::test]
+    async fn a_token_stops_working_when_its_owner_outgrows_its_maker() {
+        let rig = rig().await;
+        let (status, token) = rig
+            .mint(As::Login("helpdesk@example.com"), "low@example.com", None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let token = token.unwrap();
+        assert!(rig.works(&token).await.is_empty());
+
+        rig.set_role("low@example.com", "admin");
+        rig.refused_everywhere(&token).await;
+        rig.set_role("low@example.com", "nothing");
+        assert!(rig.works(&token).await.is_empty());
+
+        // First OIDC login, in a group mapped to admin.
+        db::upsert_user(
+            &rig.db,
+            "low@example.com",
+            "",
+            None,
+            "nothing",
+            &["admins".into()],
+            false,
+        )
+        .unwrap();
+        rig.refused_everywhere(&token).await;
+        db::upsert_user(&rig.db, "low@example.com", "", None, "nothing", &[], false).unwrap();
+        assert!(rig.works(&token).await.is_empty());
+
+        // Within the maker's permissions is fine.
+        rig.set_role("low@example.com", "connectonly");
+        assert_eq!(
+            rig.works(&token).await,
+            vec!["connections.connect".to_string()]
+        );
+    }
+
+    /// A token is only as good as whoever made it: it stops working while
+    /// they're disabled, when they're deleted, or when they lose a
+    /// permission its owner holds.
+    #[tokio::test]
+    async fn a_token_follows_its_maker() {
+        let rig = rig().await;
+        rig.set_role("low@example.com", "connectonly");
+        let (_, token) = rig
+            .mint(As::Login("helpdesk@example.com"), "low@example.com", None)
+            .await;
+        let token = token.unwrap();
+        rig.works(&token).await;
+
+        assert!(db::disable_user(&rig.db, "helpdesk@example.com").unwrap());
+        rig.refused_everywhere(&token).await;
+        assert!(db::enable_user(&rig.db, "helpdesk@example.com").unwrap());
+        rig.works(&token).await;
+
+        rig.set_role("helpdesk@example.com", "nothing");
+        rig.refused_everywhere(&token).await;
+        rig.set_role("helpdesk@example.com", "usermgr");
+        rig.works(&token).await;
+
+        assert!(db::delete_user(&rig.db, "helpdesk@example.com").unwrap());
+        rig.refused_everywhere(&token).await;
+    }
+
+    /// Admin API keys: a full key can mint anyone's token, which lasts as
+    /// long as the key does; a key limited to a role is held to that role.
+    #[tokio::test]
+    async fn tokens_made_with_an_admin_key() {
+        let rig = rig().await;
+        let full = db::add_admin(&rig.db, "ops", None, None).unwrap();
+        let (status, token) = rig.mint(As::Bearer(&full), "boss@example.com", None).await;
+        assert_eq!(status, StatusCode::OK);
+        let token = token.unwrap();
+        assert!(!rig.works(&token).await.is_empty());
+        assert!(db::disable_admin(&rig.db, "ops").unwrap());
+        rig.refused_everywhere(&token).await;
+
+        let limited =
+            db::add_admin_with_role(&rig.db, "help", None, None, Some("usermgr")).unwrap();
+        let (status, _) = rig
+            .mint(
+                As::Bearer(&limited),
+                "boss@example.com",
+                Some("connectonly"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, token) = rig
+            .mint(As::Bearer(&limited), "low@example.com", None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let token = token.unwrap();
+        rig.works(&token).await;
+        rig.set_role("low@example.com", "admin");
+        rig.refused_everywhere(&token).await;
+    }
+
+    /// Someone's own tokens, and tokens an admin made for a peer, are not
+    /// affected; the admin listing says who made each token.
+    #[tokio::test]
+    async fn own_tokens_and_the_listing() {
+        let rig = rig().await;
+        let (status, own) = rig
+            .mint(As::Login("boss@example.com"), "boss@example.com", None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let own = own.unwrap();
+        let (status, for_helpdesk) = rig
+            .mint(As::Login("boss@example.com"), "helpdesk@example.com", None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        rig.works(&own).await;
+        rig.works(&for_helpdesk.unwrap()).await;
+
+        let (status, listed) = rig
+            .call(
+                "GET",
+                "/api/admin/user-tokens",
+                As::Login("boss@example.com"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        let makers: Vec<(String, serde_json::Value)> = listed
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                (
+                    t["email"].as_str().unwrap().to_string(),
+                    t["minted_by"].clone(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            makers,
+            vec![
+                ("boss@example.com".into(), json!(null)),
+                ("helpdesk@example.com".into(), json!("boss@example.com")),
+            ]
+        );
+    }
+
+    /// The review's variant: a role manager who could demote an admin and
+    /// then mint a token for them. Changing the role of someone above you
+    /// is refused, so the admin stays out of reach.
+    #[tokio::test]
+    async fn no_demoting_someone_above_you_to_mint_their_token() {
+        let rig = rig().await;
+        let (status, _) = rig
+            .call(
+                "PUT",
+                "/api/users/boss@example.com/role",
+                As::Login("rolemgr@example.com"),
+                Some(r#"{"role":"connectonly"}"#),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            db::get_user_by_email(&rig.db, "boss@example.com")
+                .unwrap()
+                .role,
+            "admin"
+        );
+        let (status, _) = rig
+            .mint(As::Login("rolemgr@example.com"), "boss@example.com", None)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // Someone within reach still can be changed.
+        let (status, _) = rig
+            .call(
+                "PUT",
+                "/api/users/low@example.com/role",
+                As::Login("rolemgr@example.com"),
+                Some(r#"{"role":"connectonly"}"#),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// A maker who is deleted and later re-created with the same email is a
+    /// different account: tokens the old one made stay refused.
+    #[tokio::test]
+    async fn a_recreated_maker_is_not_the_old_one() {
+        let rig = rig().await;
+        let (_, token) = rig
+            .mint(As::Login("helpdesk@example.com"), "low@example.com", None)
+            .await;
+        let token = token.unwrap();
+        rig.works(&token).await;
+        rig.db
+            .lock()
+            .unwrap()
+            .execute_batch("UPDATE user_api_tokens SET created_at = '2026-12-01 00:00:00'")
+            .unwrap();
+        assert!(db::delete_user(&rig.db, "helpdesk@example.com").unwrap());
+        db::create_user(&rig.db, "helpdesk@example.com", "", "usermgr").unwrap();
+        rig.refused_everywhere(&token).await;
+    }
+
+    /// A refused token is not recorded as used, and owners don't see who
+    /// made their tokens (it can name an admin API key).
+    #[tokio::test]
+    async fn refused_tokens_and_the_owners_view() {
+        let rig = rig().await;
+        let full = db::add_admin(&rig.db, "ops", None, None).unwrap();
+        let (_, token) = rig.mint(As::Bearer(&full), "low@example.com", None).await;
+        let token = token.unwrap();
+        let (status, mine) = rig
+            .call("GET", "/api/me/tokens", As::Bearer(&token), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(mine[0].get("minted_by").is_none(), "{mine}");
+
+        rig.set_role("low@example.com", "admin");
+        rig.db
+            .lock()
+            .unwrap()
+            .execute_batch("UPDATE user_api_tokens SET last_used_at = NULL")
+            .unwrap();
+        assert!(db::disable_admin(&rig.db, "ops").unwrap());
+        rig.refused_everywhere(&token).await;
+        let low = db::get_user_by_email(&rig.db, "low@example.com").unwrap();
+        assert_eq!(
+            db::list_user_tokens(&rig.db, low.id).unwrap()[0].last_used_at,
+            None
+        );
     }
 }

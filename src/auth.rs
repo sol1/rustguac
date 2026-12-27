@@ -237,6 +237,60 @@ pub fn user_identity(db: &Db, user: db::User, cap: Option<&str>) -> AuthIdentity
     }
 }
 
+/// Check a user API token and build its identity. A token someone else made
+/// is refused while its owner holds a permission its maker doesn't.
+pub fn authenticate_user_token(
+    db: &Db,
+    token: &str,
+) -> Result<(AuthIdentity, db::UserApiToken), AuthError> {
+    let (user, token_meta) = db::validate_user_token(db, token)?;
+    if !minter_allows(db, &user, &token_meta) {
+        tracing::warn!(
+            token = %token_meta.name,
+            owner = %user.email,
+            "User token refused: its owner holds permissions whoever made it doesn't"
+        );
+        return Err(AuthError::Disabled);
+    }
+    db::touch_user_token(db, token_meta.id);
+    let identity = user_identity(db, user, token_meta.max_role.as_deref());
+    Ok((identity, token_meta))
+}
+
+/// Whether `token`, made by someone other than `owner`, may still be used:
+/// its maker must exist (the same account: created no later than the token),
+/// be enabled, and hold every permission the owner holds now. A token
+/// carries its owner's identity (their credentials, sessions and folder
+/// access), not just permissions, so a cap on it is not enough
+/// (GHSA-f5p9-6mhh-6567). Judged on each use, because the owner can gain
+/// permissions after the token is made (GHSA-j7p8-7357-m73h). No maker: the
+/// owner made it. Anything that can't be resolved refuses.
+pub fn minter_allows(db: &Db, owner: &db::User, token: &db::UserApiToken) -> bool {
+    let Some(minted_by) = token.minted_by.as_deref() else {
+        return true;
+    };
+    let maker = match db::Minter::parse(minted_by) {
+        Some(db::Minter::User(email)) if email == owner.email => return true,
+        Some(db::Minter::User(email)) => match db::get_user_by_email(db, &email) {
+            Ok(u) if !u.disabled && u.created_at <= token.created_at => {
+                crate::roles::user_access(db, &u).map(|a| a.permissions)
+            }
+            _ => return false,
+        },
+        Some(db::Minter::Key(name)) => match db::get_admin_by_name(db, &name) {
+            Ok(Some(key)) if db::admin_key_current(&key) && key.created_at <= token.created_at => {
+                Ok(ApiKeyId::from_admin(db, key).perms)
+            }
+            _ => return false,
+        },
+        Some(db::Minter::Unknown) | None => return false,
+    };
+    match (maker, crate::roles::user_access(db, owner)) {
+        (Ok(maker), Ok(owner)) => owner.permissions.is_subset(maker),
+        _ => false,
+    }
+}
+
 /// Compute the effective role for a user API token.
 /// Returns the lower of the user's current role and the token's max_role cap.
 pub fn compute_effective_role(user_role: &str, max_role: &Option<String>) -> String {
@@ -440,14 +494,10 @@ pub async fn require_auth(
             Err(AuthError::InvalidKey) => {
                 // Not found in admins table — try user API tokens
                 let db_clone = db.clone();
-                let token_result = tokio::task::spawn_blocking(move || {
-                    db::validate_user_token(&db_clone, &key).map(|(user, token_meta)| {
-                        let id = user_identity(&db_clone, user, token_meta.max_role.as_deref());
-                        (id, token_meta)
-                    })
-                })
-                .await
-                .unwrap_or(Err(AuthError::InvalidKey));
+                let token_result =
+                    tokio::task::spawn_blocking(move || authenticate_user_token(&db_clone, &key))
+                        .await
+                        .unwrap_or(Err(AuthError::InvalidKey));
 
                 match token_result {
                     Ok((identity, token_meta)) => {
@@ -615,14 +665,10 @@ pub async fn optional_auth(
             Err(AuthError::InvalidKey) => {
                 // Not found in admins table — try user API tokens
                 let db_clone = db.clone();
-                let token_result = tokio::task::spawn_blocking(move || {
-                    db::validate_user_token(&db_clone, &key).map(|(user, token_meta)| {
-                        let id = user_identity(&db_clone, user, token_meta.max_role.as_deref());
-                        (id, token_meta)
-                    })
-                })
-                .await
-                .unwrap_or(Err(AuthError::InvalidKey));
+                let token_result =
+                    tokio::task::spawn_blocking(move || authenticate_user_token(&db_clone, &key))
+                        .await
+                        .unwrap_or(Err(AuthError::InvalidKey));
 
                 match token_result {
                     Ok((identity, token_meta)) => {

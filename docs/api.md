@@ -497,7 +497,7 @@ Set a user's role.
 }
 ```
 
-`role` is the name of any existing role, built-in (`admin`, `poweruser`, `operator`, `viewer`) or [custom](roles-and-access-control.md#custom-roles). An unknown role is `400 unknown role`; a role that grants permissions you don't hold is `403`.
+`role` is the name of any existing role, built-in (`admin`, `poweruser`, `operator`, `viewer`) or [custom](roles-and-access-control.md#custom-roles). An unknown role is `400 unknown role`; a role that grants permissions you don't hold is `403`, and so is changing the role of a user who holds a permission you don't (`that user holds permissions you don't`).
 
 ### `DELETE /api/users/:email`
 
@@ -1009,7 +1009,7 @@ Admins can manage tokens for any user, including creating tokens for operators w
 
 ### `POST /api/admin/user-tokens`
 
-Create a token for any OIDC user. Requires `admin.users`, from a sign-in or an admin API key: a request made with a user API token gets `403`. The token carries the user's permissions, cut down to `max_role` if given; if that includes a permission the caller doesn't hold, the answer is `403` (`that user holds permissions you don't`).
+Create a token for any OIDC user. Requires `admin.users`, from a sign-in or an admin API key: a request made with a user API token gets `403`. If the user holds a permission the caller doesn't, the answer is `403` (`that user holds permissions you don't`), whatever `max_role` says: the token acts as that user. The token carries the user's permissions, cut down to `max_role` if given. It records who made it and is refused (`401`) while its owner holds a permission its maker doesn't, or while its maker is disabled or deleted (an admin API key: disabled, expired or deleted).
 
 ```json
 {
@@ -1024,7 +1024,7 @@ Response is the same as `POST /api/me/tokens`.
 
 ### `GET /api/admin/user-tokens`
 
-List user tokens across all users. Requires `admin.users`. Tokens of users holding a permission the caller doesn't are left out.
+List user tokens across all users. Requires `admin.users`. Tokens of users holding a permission the caller doesn't are left out. `minted_by` is the email or admin API key name of whoever made a token for someone else, `(unknown)` for one made from v1.14.0 on whose maker could not be found when upgrading to this version (it is refused; make it again), or `null` when its owner made it.
 
 ### `DELETE /api/admin/user-tokens/:id`
 

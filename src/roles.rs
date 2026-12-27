@@ -736,7 +736,7 @@ mod tests {
         db::create_user(&db, "c@example.com", "", "temp").unwrap();
         db::create_group_mapping(&db, "g", "temp").unwrap();
         let u = db::get_user_by_email(&db, "c@example.com").unwrap();
-        db::create_user_token(&db, u.id, "t", Some("temp"), None).unwrap();
+        db::create_user_token(&db, u.id, "t", Some("temp"), None, None).unwrap();
 
         match delete_custom_role(&db, "temp", None, None) {
             Err(RoleError::InUse(usage)) => {

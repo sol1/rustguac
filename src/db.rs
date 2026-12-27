@@ -105,6 +105,51 @@ pub struct UserApiToken {
     pub disabled: bool,
     pub created_at: String,
     pub last_used_at: Option<String>,
+    /// Who made the token, when it wasn't its owner (see [`Minter`]). Not
+    /// shown to the owner: it can name an admin API key.
+    #[serde(skip)]
+    pub minted_by: Option<String>,
+}
+
+/// Who made a user API token for someone else. Stored in
+/// `user_api_tokens.minted_by` as `user:<email>`, `key:<name>` or `unknown:`;
+/// NULL means the owner made it. Such a token works only while its owner
+/// holds nothing its maker doesn't (`auth::minter_allows`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Minter {
+    User(String),
+    Key(String),
+    /// Made before makers were recorded, after user managers could make
+    /// tokens for others, with its audit entry gone: never accepted.
+    Unknown,
+}
+
+impl Minter {
+    pub fn encode(&self) -> String {
+        match self {
+            Minter::User(email) => format!("user:{email}"),
+            Minter::Key(name) => format!("key:{name}"),
+            Minter::Unknown => "unknown:".to_string(),
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Minter> {
+        if let Some(email) = s.strip_prefix("user:") {
+            Some(Minter::User(email.to_string()))
+        } else if let Some(name) = s.strip_prefix("key:") {
+            Some(Minter::Key(name.to_string()))
+        } else {
+            (s == "unknown:").then_some(Minter::Unknown)
+        }
+    }
+
+    /// The user's email or the key's name, as the admin listing shows it.
+    pub fn name(&self) -> &str {
+        match self {
+            Minter::User(n) | Minter::Key(n) => n,
+            Minter::Unknown => "(unknown)",
+        }
+    }
 }
 
 /// Token audit log entry.
@@ -253,6 +298,7 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
             disabled      INTEGER NOT NULL DEFAULT 0,
             created_at    TEXT NOT NULL DEFAULT (datetime('now')),
             last_used_at  TEXT,
+            minted_by     TEXT,
             UNIQUE(user_id, name)
         );
 
@@ -363,6 +409,18 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
         conn.execute_batch("ALTER TABLE admins ADD COLUMN role TEXT")?;
     }
 
+    // Migration: record who made each user API token. Tokens made before this
+    // column existed get their maker from the token audit log, which names
+    // whoever made a token for someone else (GHSA-f5p9-6mhh-6567,
+    // GHSA-j7p8-7357-m73h).
+    let has_minted_by: bool = conn
+        .prepare("SELECT minted_by FROM user_api_tokens LIMIT 0")
+        .is_ok();
+    if !has_minted_by {
+        conn.execute_batch("ALTER TABLE user_api_tokens ADD COLUMN minted_by TEXT")?;
+        backfill_token_makers(&conn)?;
+    }
+
     // Migration: auth_sessions token → token_hash (v1.0.0 security hardening)
     let has_old_token_col: bool = conn
         .prepare("SELECT token FROM auth_sessions LIMIT 0")
@@ -381,6 +439,69 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
 
     Ok(Arc::new(Mutex::new(conn)))
 }
+
+/// Fill `user_api_tokens.minted_by` from the "created" audit entries, whose
+/// details name the maker (`created_by`) when it wasn't the owner. A maker
+/// that is no longer a user or an API key is recorded as a user, which then
+/// can't be found, so the token stops working: nobody holds what it needs.
+/// A self-made token's entry has no `created_by` and stays the owner's.
+fn backfill_token_makers(conn: &Connection) -> rusqlite::Result<()> {
+    let made: Vec<(i64, String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT t.id, u.email, a.details
+             FROM user_api_tokens t
+             JOIN users u ON u.id = t.user_id
+             JOIN token_audit_log a ON a.token_id = t.id AND a.action = 'created'
+             WHERE a.details IS NOT NULL
+             ORDER BY a.id",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for (token_id, owner, details) in made {
+        let Some(maker) = serde_json::from_str::<serde_json::Value>(&details)
+            .ok()
+            .and_then(|d| d.get("created_by")?.as_str().map(str::to_string))
+        else {
+            continue;
+        };
+        if maker == owner {
+            continue;
+        }
+        let exists = |sql: &str| -> rusqlite::Result<bool> {
+            conn.query_row(sql, params![maker], |_| Ok(()))
+                .optional()
+                .map(|r| r.is_some())
+        };
+        let minter = if !exists("SELECT 1 FROM users WHERE email = ?1")?
+            && exists("SELECT 1 FROM admins WHERE name = ?1")?
+        {
+            Minter::Key(maker)
+        } else {
+            Minter::User(maker)
+        };
+        conn.execute(
+            "UPDATE user_api_tokens SET minted_by = ?1 WHERE id = ?2 AND minted_by IS NULL",
+            params![minter.encode(), token_id],
+        )?;
+    }
+    // No audit entry left (it is kept 90 days): from v1.14.0, when custom
+    // roles let user managers make tokens for others, the maker can't be
+    // known, so the token is refused and has to be made again. Before that
+    // only admins could, and they hold everything.
+    conn.execute(
+        "UPDATE user_api_tokens SET minted_by = ?1
+         WHERE minted_by IS NULL
+           AND created_at >= ?2
+           AND NOT EXISTS (SELECT 1 FROM token_audit_log a
+                           WHERE a.token_id = user_api_tokens.id AND a.action = 'created')",
+        params![Minter::Unknown.encode(), V1_14_0_RELEASED],
+    )?;
+    Ok(())
+}
+
+/// When v1.14.0 (custom roles) was released, as `datetime('now')` writes it.
+const V1_14_0_RELEASED: &str = "2026-11-11 02:34:29";
 
 /// Hash an API key with SHA-256 and return hex.
 fn hash_key(key: &str) -> String {
@@ -502,6 +623,21 @@ pub fn list_admins(db: &Db) -> rusqlite::Result<Vec<AdminInfo>> {
         })
     })?;
     rows.collect()
+}
+
+/// An admin API key by name, if it exists.
+pub fn get_admin_by_name(db: &Db, name: &str) -> rusqlite::Result<Option<AdminInfo>> {
+    Ok(list_admins(db)?.into_iter().find(|a| a.name == name))
+}
+
+/// Whether an admin key may still be used: not disabled and not expired. An
+/// expiry that doesn't parse counts as expired, as in [`validate_api_key`].
+pub fn admin_key_current(admin: &AdminInfo) -> bool {
+    !admin.disabled
+        && admin
+            .expires_at
+            .as_deref()
+            .is_none_or(|exp| parse_expires_at(exp).is_some_and(|e| Utc::now() <= e))
 }
 
 /// Validate an API key against the database.
@@ -1255,21 +1391,30 @@ pub fn list_known_groups(db: &Db) -> rusqlite::Result<Vec<String>> {
 
 /// Create a user API token. Returns the plaintext token (shown once).
 /// The token is prefixed with `rgu_` to distinguish from admin keys.
+/// `minted_by` is who made it when that isn't the owner.
 pub fn create_user_token(
     db: &Db,
     user_id: i64,
     name: &str,
     max_role: Option<&str>,
     expires_at: Option<&str>,
+    minted_by: Option<&Minter>,
 ) -> rusqlite::Result<(i64, String)> {
     let raw_key = generate_key();
     let token = format!("rgu_{}", raw_key);
     let token_hash = hash_key(&token);
     let conn = db.lock().unwrap();
     conn.execute(
-        "INSERT INTO user_api_tokens (user_id, name, token_hash, max_role, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![user_id, name, token_hash, max_role, expires_at],
+        "INSERT INTO user_api_tokens (user_id, name, token_hash, max_role, expires_at, minted_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            user_id,
+            name,
+            token_hash,
+            max_role,
+            expires_at,
+            minted_by.map(Minter::encode)
+        ],
     )?;
     let id = conn.last_insert_rowid();
     Ok((id, token))
@@ -1279,7 +1424,7 @@ pub fn create_user_token(
 pub fn list_user_tokens(db: &Db, user_id: i64) -> rusqlite::Result<Vec<UserApiToken>> {
     let conn = db.lock().unwrap();
     let mut stmt = conn.prepare(
-        "SELECT id, user_id, name, max_role, expires_at, disabled, created_at, last_used_at
+        "SELECT id, user_id, name, max_role, expires_at, disabled, created_at, last_used_at, minted_by
          FROM user_api_tokens WHERE user_id = ?1 ORDER BY id",
     )?;
     let rows = stmt.query_map(params![user_id], |row| {
@@ -1292,6 +1437,7 @@ pub fn list_user_tokens(db: &Db, user_id: i64) -> rusqlite::Result<Vec<UserApiTo
             disabled: row.get::<_, i32>(5)? != 0,
             created_at: row.get(6)?,
             last_used_at: row.get(7)?,
+            minted_by: row.get(8)?,
         })
     })?;
     rows.collect()
@@ -1301,7 +1447,7 @@ pub fn list_user_tokens(db: &Db, user_id: i64) -> rusqlite::Result<Vec<UserApiTo
 pub fn list_all_user_tokens(db: &Db) -> rusqlite::Result<Vec<(UserApiToken, String)>> {
     let conn = db.lock().unwrap();
     let mut stmt = conn.prepare(
-        "SELECT t.id, t.user_id, t.name, t.max_role, t.expires_at, t.disabled, t.created_at, t.last_used_at, u.email
+        "SELECT t.id, t.user_id, t.name, t.max_role, t.expires_at, t.disabled, t.created_at, t.last_used_at, u.email, t.minted_by
          FROM user_api_tokens t
          JOIN users u ON u.id = t.user_id
          ORDER BY t.id",
@@ -1316,6 +1462,7 @@ pub fn list_all_user_tokens(db: &Db) -> rusqlite::Result<Vec<(UserApiToken, Stri
             disabled: row.get::<_, i32>(5)? != 0,
             created_at: row.get(6)?,
             last_used_at: row.get(7)?,
+            minted_by: row.get(9)?,
         };
         let email: String = row.get(8)?;
         Ok((token, email))
@@ -1324,8 +1471,8 @@ pub fn list_all_user_tokens(db: &Db) -> rusqlite::Result<Vec<(UserApiToken, Stri
 }
 
 /// Validate a user API token. Returns the user and token metadata.
-/// Checks: exists, not disabled, not expired, user not disabled.
-/// Updates last_used_at on success.
+/// Checks: exists, not disabled, not expired, user not disabled. The caller
+/// checks who made it, then records the use (`auth::authenticate_user_token`).
 /// Uses constant-time hash comparison (defence-in-depth against timing attacks).
 pub fn validate_user_token(db: &Db, token: &str) -> Result<(User, UserApiToken), AuthError> {
     use subtle::ConstantTimeEq;
@@ -1338,7 +1485,7 @@ pub fn validate_user_token(db: &Db, token: &str) -> Result<(User, UserApiToken),
         .prepare(
             "SELECT t.id, t.user_id, t.name, t.max_role, t.expires_at, t.disabled, t.created_at, t.last_used_at,
                     u.id, u.email, u.name, u.oidc_subject, u.role, u.disabled, u.created_at, u.last_login_at, u.oidc_groups,
-                    t.token_hash
+                    t.token_hash, t.minted_by
              FROM user_api_tokens t
              JOIN users u ON u.id = t.user_id",
         )
@@ -1355,6 +1502,7 @@ pub fn validate_user_token(db: &Db, token: &str) -> Result<(User, UserApiToken),
                 disabled: row.get::<_, i32>(5)? != 0,
                 created_at: row.get(6)?,
                 last_used_at: row.get(7)?,
+                minted_by: row.get(18)?,
             };
             let user = User {
                 id: row.get(8)?,
@@ -1392,13 +1540,16 @@ pub fn validate_user_token(db: &Db, token: &str) -> Result<(User, UserApiToken),
         }
     }
 
-    // Update last_used_at
+    Ok((user, token_info))
+}
+
+/// Record that a token was just used.
+pub fn touch_user_token(db: &Db, token_id: i64) {
+    let conn = db.lock().unwrap();
     let _ = conn.execute(
         "UPDATE user_api_tokens SET last_used_at = datetime('now') WHERE id = ?1",
-        params![token_info.id],
+        params![token_id],
     );
-
-    Ok((user, token_info))
 }
 
 /// Revoke (delete) a specific token. Ownership check: user_id must match.
@@ -2687,5 +2838,86 @@ mod tests {
         assert_eq!(list_users(&db).unwrap().len(), 2);
         // An exact match is never ambiguous.
         logged_in(login(&db, "Ann@x.example", "sub-ann", false));
+    }
+
+    /// Upgrading fills in who made each existing token from the audit log:
+    /// a user, an API key, nobody (the owner), or a maker since deleted.
+    #[test]
+    fn upgrade_records_who_made_existing_tokens() {
+        let path = std::env::temp_dir().join(format!("rustguac-mint-{}.db", uuid::Uuid::new_v4()));
+        let db = init_db(&path).unwrap();
+        let owner = create_user(&db, "owner@example.com", "", "viewer").unwrap();
+        create_user(&db, "mgr@example.com", "", "admin").unwrap();
+        add_admin(&db, "ops", None, None).unwrap();
+        let made = |name: &str, by: Option<&str>| {
+            let (id, _) = create_user_token(&db, owner.id, name, None, None, None).unwrap();
+            let details = match by {
+                Some(by) => serde_json::json!({"created_by": by, "for_user": "owner@example.com"}),
+                None => serde_json::json!({"max_role": null}),
+            };
+            log_token_event(
+                &db,
+                Some(id),
+                Some(name),
+                "owner@example.com",
+                "created",
+                None,
+                Some(&details.to_string()),
+            )
+            .unwrap();
+            id
+        };
+        let by_mgr = made("by-mgr", Some("mgr@example.com"));
+        let by_key = made("by-key", Some("ops"));
+        let own = made("own", None);
+        let own_admin_page = made("own-admin-page", Some("owner@example.com"));
+        let by_gone = made("by-gone", Some("gone@example.com"));
+        // Audit entries gone (kept 90 days): from v1.14.0 the maker can't be
+        // known; before it, only admins made tokens for others.
+        let (lost_new, _) = create_user_token(&db, owner.id, "lost-new", None, None, None).unwrap();
+        let (lost_old, _) = create_user_token(&db, owner.id, "lost-old", None, None, None).unwrap();
+        db.lock()
+            .unwrap()
+            .execute(
+                "UPDATE user_api_tokens SET created_at = '2026-10-01 00:00:00' WHERE id = ?1",
+                params![lost_old],
+            )
+            .unwrap();
+        db.lock()
+            .unwrap()
+            .execute_batch("ALTER TABLE user_api_tokens DROP COLUMN minted_by")
+            .unwrap();
+        drop(db);
+
+        let db = init_db(&path).unwrap();
+        let minted: std::collections::HashMap<i64, Option<String>> =
+            list_user_tokens(&db, owner.id)
+                .unwrap()
+                .into_iter()
+                .map(|t| (t.id, t.minted_by))
+                .collect();
+        assert_eq!(minted[&by_mgr].as_deref(), Some("user:mgr@example.com"));
+        assert_eq!(minted[&by_key].as_deref(), Some("key:ops"));
+        assert_eq!(minted[&own], None);
+        assert_eq!(minted[&own_admin_page], None);
+        assert_eq!(minted[&by_gone].as_deref(), Some("user:gone@example.com"));
+        assert_eq!(minted[&lost_new].as_deref(), Some("unknown:"));
+        assert_eq!(minted[&lost_old], None);
+        let owner = get_user_by_email(&db, "owner@example.com").unwrap();
+        let allowed = |id: i64| {
+            let token = list_user_tokens(&db, owner.id)
+                .unwrap()
+                .into_iter()
+                .find(|t| t.id == id)
+                .unwrap();
+            crate::auth::minter_allows(&db, &owner, &token)
+        };
+        assert!(allowed(by_mgr));
+        assert!(allowed(by_key));
+        assert!(allowed(own));
+        assert!(allowed(lost_old));
+        assert!(!allowed(by_gone));
+        assert!(!allowed(lost_new));
+        let _ = std::fs::remove_file(&path);
     }
 }
