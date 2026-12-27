@@ -2066,10 +2066,9 @@ async fn check_role_grant(
     }
 }
 
-/// Refuse acting on a mapping or custom role whose current role grants a
-/// permission the caller doesn't hold: changing or removing it is taking
-/// that permission away from whoever it applies to, now or at their next
-/// login. An unknown role grants nothing and passes.
+/// Refuse acting on a custom role whose current permissions include one the
+/// caller doesn't hold: changing or removing it is taking that permission
+/// away from whoever holds it. An unknown role grants nothing and passes.
 #[allow(clippy::result_large_err)]
 async fn check_role_within(
     database: &Db,
@@ -2146,11 +2145,21 @@ async fn check_holds_all_of(
     }
 }
 
-/// Who `caller` is, as a group mapping records its maker.
-fn caller_minter(caller: &AuthIdentity) -> db::Minter {
-    match caller {
-        AuthIdentity::User { email, .. } => db::Minter::User(email.clone()),
-        AuthIdentity::ApiKey(key) => db::Minter::Key(key.name.clone()),
+/// Group mappings are site policy: a mapping replaces the own role of
+/// everyone in its group, including people who join it later or whose
+/// groups aren't recorded yet, so only someone holding every permission (a
+/// full admin, or an admin API key without a role) may create, change or
+/// delete one. None when the caller may.
+fn mappings_refused(identity: &Option<Extension<AuthIdentity>>) -> Option<Response> {
+    match identity {
+        Some(Extension(id)) if id.permissions() == crate::perms::PermSet::all() => None,
+        _ => Some(
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({"error": "only a full admin can change group mappings"})),
+            )
+                .into_response(),
+        ),
     }
 }
 
@@ -2692,33 +2701,20 @@ pub async fn create_group_mapping(
     Extension(database): Extension<Db>,
     Json(req): Json<CreateGroupMappingRequest>,
 ) -> impl IntoResponse {
-    if !identity
-        .as_ref()
-        .map(|Extension(id)| id.has_perm(Perm::AdminRoles))
-        .unwrap_or(false)
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({"error": "admin role required"})),
-        )
-            .into_response();
+    if let Some(refused) = mappings_refused(&identity) {
+        return refused;
     }
-
     let Some(Extension(ref caller)) = identity else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
-    let maker = caller_minter(caller);
-    let change = crate::roles::Change::Mappings(
-        vec![(req.group.clone(), Some(req.role.clone()))],
-        Some(maker.encode()),
-    );
+    let change = crate::roles::Change::Mappings(vec![(req.group.clone(), Some(req.role.clone()))]);
     if let Err(r) = check_role_grant(&database, caller, Some(&req.role), Some(change)).await {
         return r;
     }
     let db_clone = database.clone();
     let (group, role) = (req.group.clone(), req.role.clone());
     match tokio::task::spawn_blocking(move || {
-        db::create_group_mapping_by(&db_clone, &req.group, &req.role, Some(&maker))
+        db::create_group_mapping(&db_clone, &req.group, &req.role)
     })
     .await
     {
@@ -2769,39 +2765,26 @@ pub async fn update_group_mapping(
     Path(id): Path<i64>,
     Json(req): Json<UpdateGroupMappingRequest>,
 ) -> impl IntoResponse {
-    if !identity
-        .as_ref()
-        .map(|Extension(id)| id.has_perm(Perm::AdminRoles))
-        .unwrap_or(false)
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({"error": "admin role required"})),
-        )
-            .into_response();
+    if let Some(refused) = mappings_refused(&identity) {
+        return refused;
     }
-
     let Some(Extension(ref caller)) = identity else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let old = mapping_by_id(&database, id).await;
     let mut changes = Vec::new();
     if let Some(ref old) = old {
-        if let Err(r) = check_role_within(&database, caller, &old.role).await {
-            return r;
-        }
         changes.push((old.oidc_group.clone(), None));
     }
     changes.push((req.group.clone(), Some(req.role.clone())));
-    let maker = caller_minter(caller);
-    let change = crate::roles::Change::Mappings(changes, Some(maker.encode()));
+    let change = crate::roles::Change::Mappings(changes);
     if let Err(r) = check_role_grant(&database, caller, Some(&req.role), Some(change)).await {
         return r;
     }
     let db_clone = database.clone();
     let (group, role) = (req.group.clone(), req.role.clone());
     match tokio::task::spawn_blocking(move || {
-        db::update_group_mapping_by(&db_clone, id, &req.group, &req.role, Some(&maker))
+        db::update_group_mapping(&db_clone, id, &req.group, &req.role)
     })
     .await
     {
@@ -2853,27 +2836,15 @@ pub async fn delete_group_mapping(
     Extension(database): Extension<Db>,
     Path(id): Path<i64>,
 ) -> impl IntoResponse {
-    if !identity
-        .as_ref()
-        .map(|Extension(id)| id.has_perm(Perm::AdminRoles))
-        .unwrap_or(false)
-    {
-        return (
-            StatusCode::FORBIDDEN,
-            Json(json!({"error": "admin role required"})),
-        )
-            .into_response();
+    if let Some(refused) = mappings_refused(&identity) {
+        return refused;
     }
-
     let Some(Extension(ref caller)) = identity else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
     let old = mapping_by_id(&database, id).await;
     if let Some(ref old) = old {
-        if let Err(r) = check_role_within(&database, caller, &old.role).await {
-            return r;
-        }
-        let change = crate::roles::Change::Mappings(vec![(old.oidc_group.clone(), None)], None);
+        let change = crate::roles::Change::Mappings(vec![(old.oidc_group.clone(), None)]);
         if let Err(r) = check_role_grant(&database, caller, None, Some(change)).await {
             return r;
         }
@@ -10017,8 +9988,6 @@ pub async fn user_access(
                 "direct_role_in_effect": access.direct_role_in_effect,
                 "group_roles": access.group_roles.iter()
                     .map(|(g, r)| json!({ "group": g, "role": r })).collect::<Vec<_>>(),
-                "ignored_group_roles": access.ignored_group_roles.iter()
-                    .map(|(g, r)| json!({ "group": g, "role": r })).collect::<Vec<_>>(),
                 "groups_as_of": user.last_login_at,
                 "roles": access.roles,
                 "permissions": granted_by,
@@ -10299,7 +10268,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_role_manager_cant_take_over_through_group_mappings() {
+    async fn only_a_full_admin_changes_group_mappings() {
         use crate::perms::PermSet;
         let (db, manager) = takeover_setup();
         let mapping = |group: &str, role: &str| {
@@ -10308,67 +10277,6 @@ mod tests {
                 role: role.into(),
             })
         };
-
-        // A broad group mapped to a low role doesn't reach an admin: the
-        // mapping's maker doesn't hold what the admin's own role grants, so
-        // it doesn't apply to them.
-        let r = create_group_mapping(
-            manager.clone(),
-            Extension(db.clone()),
-            mapping("everyone", "viewer"),
-        )
-        .await
-        .into_response();
-        assert_eq!(r.status(), StatusCode::CREATED);
-        assert_eq!(perms_of(&db, "diradmin@example.com"), PermSet::all());
-        let access = crate::roles::user_access(
-            &db,
-            &db::get_user_by_email(&db, "diradmin@example.com").unwrap(),
-        )
-        .unwrap();
-        assert!(access.direct_role_in_effect);
-        assert_eq!(
-            access.ignored_group_roles,
-            [("everyone".to_string(), "viewer".to_string())]
-        );
-        let everyone = mapping_id(&db, "everyone");
-        let r = delete_group_mapping(manager.clone(), Extension(db.clone()), Path(everyone))
-            .await
-            .into_response();
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
-
-        // Deleting or changing the mapping that makes someone an admin: its
-        // role is beyond the caller.
-        let admins = mapping_id(&db, "admins");
-        let r = delete_group_mapping(manager.clone(), Extension(db.clone()), Path(admins))
-            .await
-            .into_response();
-        assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        let r = update_group_mapping(
-            manager.clone(),
-            Extension(db.clone()),
-            Path(admins),
-            Json(UpdateGroupMappingRequest {
-                group: "admins".into(),
-                role: "viewer".into(),
-            }),
-        )
-        .await
-        .into_response();
-        assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        assert_eq!(perms_of(&db, "boss@example.com"), PermSet::all());
-
-        // A mapping whose role is within reach, but one of its members also
-        // holds a permission the caller lacks. Without admin.users the
-        // answer says how many, not who.
-        let support = mapping_id(&db, "support-team");
-        let r = delete_group_mapping(manager.clone(), Extension(db.clone()), Path(support))
-            .await
-            .into_response();
-        assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        let body = body_json(r).await;
-        assert_eq!(body["count"], json!(1));
-        assert!(body.get("users").is_none());
         let user_manager = holding(
             "m@example.com",
             &["rm"],
@@ -10379,130 +10287,97 @@ mod tests {
                 Perm::DocsView,
             ],
         );
-        let r = delete_group_mapping(user_manager.clone(), Extension(db.clone()), Path(support))
+        let before = db::list_group_mappings(&db).unwrap().len();
+
+        // A role manager who isn't a full admin can't create, change or
+        // delete any mapping, however harmless. A mapping reaches people
+        // who join the group later, or whose groups aren't recorded yet,
+        // such as an admin added ahead of their first login.
+        db::create_user(&db, "new-admin@example.com", "", "admin").unwrap();
+        let support = mapping_id(&db, "support-team");
+        for who in [manager.clone(), user_manager.clone()] {
+            for group in ["staff", "newcomers"] {
+                let r = create_group_mapping(
+                    who.clone(),
+                    Extension(db.clone()),
+                    mapping(group, "viewer"),
+                )
+                .await
+                .into_response();
+                assert_eq!(r.status(), StatusCode::FORBIDDEN);
+                assert_eq!(
+                    body_json(r).await["error"],
+                    "only a full admin can change group mappings"
+                );
+            }
+            let r = update_group_mapping(
+                who.clone(),
+                Extension(db.clone()),
+                Path(support),
+                Json(UpdateGroupMappingRequest {
+                    group: "support-team".into(),
+                    role: "support".into(),
+                }),
+            )
+            .await
+            .into_response();
+            assert_eq!(r.status(), StatusCode::FORBIDDEN);
+            let r = delete_group_mapping(who.clone(), Extension(db.clone()), Path(support))
+                .await
+                .into_response();
+            assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        }
+        assert_eq!(db::list_group_mappings(&db).unwrap().len(), before);
+        login_with(&db, "new-admin@example.com", &["staff"]);
+        assert_eq!(perms_of(&db, "new-admin@example.com"), PermSet::all());
+
+        // A full admin and an admin API key without a role can.
+        let chief = holding("chief@example.com", &["admin"], &Perm::ALL);
+        let key = Some(Extension(AuthIdentity::ApiKey("ops".into())));
+        for (who, group) in [(chief, "chief-readers"), (key, "key-readers")] {
+            let r =
+                create_group_mapping(who.clone(), Extension(db.clone()), mapping(group, "viewer"))
+                    .await
+                    .into_response();
+            assert_eq!(r.status(), StatusCode::CREATED);
+            let id = mapping_id(&db, group);
+            let r = update_group_mapping(
+                who.clone(),
+                Extension(db.clone()),
+                Path(id),
+                Json(UpdateGroupMappingRequest {
+                    group: group.into(),
+                    role: "operator".into(),
+                }),
+            )
+            .await
+            .into_response();
+            assert_eq!(r.status(), StatusCode::OK);
+            let r = delete_group_mapping(who, Extension(db.clone()), Path(id))
+                .await
+                .into_response();
+            assert_eq!(r.status(), StatusCode::NO_CONTENT);
+        }
+        // An admin API key limited to a role is not a full admin.
+        db::add_admin_with_role(&db, "roles-key", None, None, Some("rm")).unwrap();
+        let limited = db::list_admins(&db)
+            .unwrap()
+            .into_iter()
+            .find(|a| a.name == "roles-key")
+            .unwrap();
+        let limited = Some(Extension(AuthIdentity::ApiKey(
+            crate::auth::ApiKeyId::from_admin(&db, limited),
+        )));
+        let r = create_group_mapping(limited, Extension(db.clone()), mapping("x", "viewer"))
             .await
             .into_response();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        assert_eq!(body_json(r).await["users"], json!(["mix@example.com"]));
-
-        // Within reach: a group whose members hold nothing beyond the caller.
-        let r = create_group_mapping(
-            manager.clone(),
-            Extension(db.clone()),
-            mapping("newcomers", "viewer"),
-        )
-        .await
-        .into_response();
-        assert_eq!(r.status(), StatusCode::CREATED);
-        let newcomers = mapping_id(&db, "newcomers");
-        let r = update_group_mapping(
-            manager.clone(),
-            Extension(db.clone()),
-            Path(newcomers),
-            Json(UpdateGroupMappingRequest {
-                group: "newcomers".into(),
-                role: "support".into(),
-            }),
-        )
-        .await
-        .into_response();
-        assert_eq!(r.status(), StatusCode::OK);
-        let r = delete_group_mapping(manager.clone(), Extension(db.clone()), Path(newcomers))
-            .await
-            .into_response();
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
-
-        // Removing a mapping can't hand someone back a direct role beyond
-        // the caller either.
-        db::set_user_role(&db, "low@example.com", "admin").unwrap();
-        let r = delete_group_mapping(user_manager.clone(), Extension(db.clone()), Path(support))
-            .await
-            .into_response();
-        assert_eq!(r.status(), StatusCode::FORBIDDEN);
-        assert_eq!(
-            body_json(r).await["users"],
-            json!(["mix@example.com", "low@example.com"])
-        );
-
-        // A full admin is not limited by any of this.
-        let admin = Some(Extension(AuthIdentity::ApiKey("ops".into())));
-        let r = create_group_mapping(
-            admin.clone(),
-            Extension(db.clone()),
-            mapping("everyone", "viewer"),
-        )
-        .await
-        .into_response();
-        assert_eq!(r.status(), StatusCode::CREATED);
-        let r = delete_group_mapping(admin, Extension(db.clone()), Path(admins))
-            .await
-            .into_response();
-        assert_eq!(r.status(), StatusCode::NO_CONTENT);
     }
 
     /// Log `email` in with `groups`, as an OIDC login records them.
     fn login_with(db: &Db, email: &str, groups: &[&str]) {
         let groups: Vec<String> = groups.iter().map(|g| g.to_string()).collect();
         db::upsert_user(db, email, "", None, "viewer", &groups, true).unwrap();
-    }
-
-    #[tokio::test]
-    async fn a_mapping_only_replaces_own_roles_its_maker_holds() {
-        use crate::perms::{role_perms, PermSet};
-        let (db, manager) = takeover_setup();
-        let mapping = |group: &str, role: &str| {
-            Json(CreateGroupMappingRequest {
-                group: group.into(),
-                role: role.into(),
-            })
-        };
-        let create = |who: Option<Extension<AuthIdentity>>, group: &str| {
-            create_group_mapping(who, Extension(db.clone()), mapping(group, "viewer"))
-        };
-
-        // An admin added ahead of their first login has no recorded groups,
-        // so nothing stops the mapping being made; their first login in
-        // that group must still leave them an admin.
-        db::create_user(&db, "new-admin@example.com", "", "admin").unwrap();
-        let r = create(manager.clone(), "staff").await.into_response();
-        assert_eq!(r.status(), StatusCode::CREATED);
-        login_with(&db, "new-admin@example.com", &["staff"]);
-        assert_eq!(perms_of(&db, "new-admin@example.com"), PermSet::all());
-
-        // A group joined at the identity provider after the last login.
-        let r = create(manager.clone(), "self-service")
-            .await
-            .into_response();
-        assert_eq!(r.status(), StatusCode::CREATED);
-        login_with(&db, "diradmin@example.com", &["everyone", "self-service"]);
-        assert_eq!(perms_of(&db, "diradmin@example.com"), PermSet::all());
-
-        // It does apply to users whose own role its maker holds.
-        db::create_user(&db, "op@example.com", "", "support").unwrap();
-        login_with(&db, "op@example.com", &["staff"]);
-        assert_eq!(perms_of(&db, "op@example.com"), role_perms("viewer"));
-
-        // CLI mappings, and those from before makers were recorded, apply
-        // to everyone, as before.
-        db::create_group_mapping(&db, "cli-readers", "viewer").unwrap();
-        login_with(&db, "new-admin@example.com", &["cli-readers"]);
-        assert_eq!(perms_of(&db, "new-admin@example.com"), role_perms("viewer"));
-
-        // So do mappings a full admin made, while the maker stays one.
-        db::create_user(&db, "chief@example.com", "", "admin").unwrap();
-        let chief = holding("chief@example.com", &["admin"], &Perm::ALL);
-        let r = create(chief, "admin-readers").await.into_response();
-        assert_eq!(r.status(), StatusCode::CREATED);
-        let key = Some(Extension(AuthIdentity::ApiKey("ops".into())));
-        let r = create(key, "key-readers").await.into_response();
-        assert_eq!(r.status(), StatusCode::CREATED);
-        for group in ["admin-readers", "key-readers"] {
-            login_with(&db, "new-admin@example.com", &[group]);
-            assert_eq!(perms_of(&db, "new-admin@example.com"), role_perms("viewer"));
-        }
-        db::disable_user(&db, "chief@example.com").unwrap();
-        login_with(&db, "new-admin@example.com", &["admin-readers"]);
-        assert_eq!(perms_of(&db, "new-admin@example.com"), PermSet::all());
     }
 
     #[tokio::test]
@@ -10542,7 +10417,8 @@ mod tests {
             })
         };
 
-        // `support` is within reach, but `mix` holds it and more.
+        // `support` is within reach, but `mix` holds it and more. Without
+        // admin.users the answer says how many, not who.
         for perms in [&["connections.connect", "docs.view"][..], &[][..]] {
             let r = update_role(
                 manager.clone(),
@@ -10552,7 +10428,29 @@ mod tests {
             )
             .await;
             assert_eq!(r.status(), StatusCode::FORBIDDEN);
+            let body = body_json(r).await;
+            assert_eq!(body["count"], json!(1));
+            assert!(body.get("users").is_none());
         }
+        let user_manager = holding(
+            "m@example.com",
+            &["rm"],
+            &[
+                Perm::AdminRoles,
+                Perm::AdminUsers,
+                Perm::ConnectionsConnect,
+                Perm::DocsView,
+            ],
+        );
+        let r = update_role(
+            user_manager,
+            Extension(db.clone()),
+            Path("support".into()),
+            role_req("", &[]),
+        )
+        .await;
+        assert_eq!(r.status(), StatusCode::FORBIDDEN);
+        assert_eq!(body_json(r).await["users"], json!(["mix@example.com"]));
         let r = delete_role(
             state(),
             manager.clone(),

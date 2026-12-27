@@ -41,7 +41,8 @@ pub enum Perm {
     RecordingsDelete,
     /// Manage users and the API tokens issued to them.
     AdminUsers,
-    /// Roles, role assignment and group mappings.
+    /// Roles, role assignment, and viewing group mappings (changing them
+    /// needs every permission).
     AdminRoles,
     /// Audit logs.
     AdminAudit,
@@ -118,7 +119,7 @@ impl Perm {
             Perm::SessionsShadow => "Shadow someone else's session",
             Perm::RecordingsDelete => "Delete recordings",
             Perm::AdminUsers => "Manage users and the API tokens issued to them",
-            Perm::AdminRoles => "Roles, role assignment and group mappings",
+            Perm::AdminRoles => "Roles, role assignment, and viewing group mappings",
             Perm::AdminAudit => "Audit logs",
             Perm::AdminSystem => "Detailed system status",
             Perm::DocsView => "Documentation",

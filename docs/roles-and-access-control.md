@@ -28,7 +28,7 @@ The permissions and what they allow:
 | `sessions.shadow` | Shadow someone else's session |
 | `recordings.delete` | Delete recordings |
 | `admin.users` | Manage users and the API tokens issued to them. Making a token for someone lets you act as them (see below), so give it only to people you'd trust to sign in as any user who holds no more than they do |
-| `admin.roles` | Set users' roles, and manage group-to-role mappings |
+| `admin.roles` | Set users' roles, and view group-to-role mappings (changing them needs every permission) |
 | `admin.audit` | Audit logs |
 | `admin.system` | Detailed system status |
 | `docs.view` | Documentation |
@@ -49,8 +49,8 @@ Rules that keep this safe:
 - **Nobody can grant what they don't hold.** A role, a role assignment, a group mapping or a token cap is refused if it would grant a permission the person making the change doesn't have.
 - **Nobody changes their own role**, or edits or deletes a role they're using.
 - **Nobody disables, enables, deletes, force-logs-out or changes the role of a user who holds more than they do**, or creates, lists or revokes that user's API tokens. For a role change, the user's own role counts too, even while a group mapping replaces it: it applies again when the mapping stops applying.
-- **Nobody changes a group mapping or custom role in a way that changes the permissions of a user who holds more than they do, or would then hold more.** A mapping replaces the own role of everyone in its group, and a role edit reaches everyone holding it, so creating, changing or deleting a mapping, and changing or deleting a custom role (including moving its holders to another role), is refused when any user it affects holds, or would end up holding, a permission the person making the change lacks. Affected users are worked out from the groups recorded at their last login; the owner of an API token capped at a role counts as holding it. Changing or deleting a mapping or custom role is also refused when its current role grants a permission the person lacks. The refusal says how many users are affected, and names them only to someone who may manage users (`admin.users`). Admins, who hold every permission, are not limited by this.
-- **A group mapping replaces only own roles its maker holds.** A mapping records who made it (or last changed it) on the Admin page or through the API, and replaces a user's own role only while that person holds every permission the own role grants. So a mapping can't demote someone above its maker who joins the group later, or whose groups weren't recorded yet (a user added before their first login). A mapping that doesn't apply to someone is shown as such in their access view, and their own role stays in effect. Mappings made with the CLI, and those made before makers were recorded, apply to everyone. If the maker is deleted or disabled (an API key: disabled, expired or deleted), the mapping no longer replaces own roles that grant anything; an admin can save it again to take it over.
+- **Group mappings are site policy: only a full admin changes them.** Creating, changing or deleting a group-to-role mapping needs every permission (an admin user, or an admin API key without a role). A mapping replaces the own role of everyone in its group, including people who join it later and users whose groups aren't recorded yet (someone added before their first login), so who it affects can't be known when it is made. Anyone with `admin.roles` can still view mappings.
+- **Nobody changes a custom role in a way that changes the permissions of a user who holds more than they do, or would then hold more.** A role edit reaches everyone holding it, so changing or deleting a custom role (including moving its holders to another role) is refused when any user it affects holds, or would end up holding, a permission the person making the change lacks. A user holds a role directly or through a group mapping (as of their last login), and the owner of an API token capped at a role counts as holding it. Changing or deleting a custom role is also refused when it currently grants a permission the person lacks. The refusal says how many users are affected, and names them only to someone who may manage users (`admin.users`). Admins, who hold every permission, are not limited by this.
 - **A token made for someone else works only while its maker holds every permission that user holds.** A token acts as its owner: their credentials, sessions and folder access go with it, which a cap on its permissions doesn't limit. So whoever makes it must hold everything the owner holds, checked when the token is made and again each time it is used. If the owner later gains a permission the maker doesn't hold (a new role, or an OIDC group mapped to one), or the maker is disabled or deleted (for an admin API key: disabled, expired or deleted), the token stops working. A maker deleted and created again with the same email is a new account and doesn't count. `GET /api/admin/user-tokens` shows who made each token as `minted_by`.
 - **`admin.users` can act as anyone who holds no more than its holder.** A token made for a user carries their identity: their stored credentials, their sessions and the folders open to their email or groups, even ones the maker can't see. That is what tokens for other users are for (automation and service accounts acting as a given user), so treat `admin.users` as the power to sign in as any of those users. The token audit log records who made each token and for whom.
 - **A token's cap follows its role.** Editing a custom role used as a token's `max_role`, or deleting it and moving its tokens to another role, changes what those tokens can do straight away.
@@ -249,10 +249,10 @@ Their role, group mappings, tokens and credentials are kept. This is CLI-only on
 
 | Endpoint | Required role |
 |----------|--------------|
-| `GET /api/admin/group-mappings` | admin |
-| `POST /api/admin/group-mappings` | admin |
-| `PUT /api/admin/group-mappings/:id` | admin |
-| `DELETE /api/admin/group-mappings/:id` | admin |
+| `GET /api/admin/group-mappings` | `admin.roles` |
+| `POST /api/admin/group-mappings` | every permission (full admin) |
+| `PUT /api/admin/group-mappings/:id` | every permission (full admin) |
+| `DELETE /api/admin/group-mappings/:id` | every permission (full admin) |
 
 ### User API tokens (self-service)
 
@@ -391,7 +391,7 @@ Admins can configure automatic role assignment based on OIDC group membership. T
 
 1. When a user logs in via OIDC, their group memberships are extracted from the JWT and recorded.
 2. Their groups are checked against the `group_role_mappings` table.
-3. If any groups match, the user gets **every role** their groups map to (the union of those roles' permissions), and those replace the role set on the user. A mapping made on the Admin page or through the API counts only while its maker holds every permission the user's own role grants (see [Custom roles](#custom-roles)).
+3. If any groups match, the user gets **every role** their groups map to (the union of those roles' permissions), and those replace the role set on the user.
 4. If no groups match, the user's own role applies.
 
 For the built-in roles, the union is the same as the highest matching role, which is how mappings have always resolved. Permissions are worked out on each request from the groups recorded at the user's last login and the current mappings, so a mapping change applies straight away, to sessions and API tokens already in use too; a change to someone's groups at the identity provider applies at their next login.
@@ -400,13 +400,13 @@ A mapped role is never written into the user's own role. When no mapping matches
 
 Releases before this one wrote the mapped role into the user's own role at every login, so it stayed after the mapping stopped applying. At the first start after upgrading with `[oidc]` configured, rustguac looks for users whose recorded groups still match mappings and whose own role is the one a login would have written. It never gives one of them more than their own role would have been:
 
-- If the admin or CLI audit log shows a role last being set on them directly (followed through role deletions that reassigned it), that role becomes their own role again.
+- If the admin or CLI audit log shows a role last being set on them directly (followed through role deletions that reassigned it), and it grants nothing the recorded role doesn't, that role becomes their own role again.
 - Otherwise, if `default_role` grants nothing the recorded role doesn't, their own role becomes `default_role`.
-- Otherwise their own role is kept and they are listed for review (for example, a `contractors` group mapped to `viewer` with `default_role = "operator"`).
+- Otherwise their own role is kept and they are listed for review (for example, a `contractors` group mapped to `viewer` with `default_role = "operator"`, or a contractor once set directly to `admin`).
 
 Nothing changes for them while the mapping applies. Each change and each user to review is listed on stderr and in the admin audit log (actor `upgrade`, actions `user.role` and `user.role.review`). A role recorded from a mapping that no longer matched at upgrade can't be told apart from one set directly and is kept: check **Admin > Users** for own roles higher than intended.
 
-Changing or deleting a mapping through the Admin page or the API is refused if it would leave nobody able to manage roles, and, for someone who isn't a full admin, if it would change the permissions of a user who holds more than they do (see [Custom roles](#custom-roles)).
+Only a full admin (every permission: an admin user, or an admin API key without a role) can create, change or delete a mapping through the Admin page or the API, and a change that would leave nobody able to manage roles is refused. The CLI (`map-group`) runs as root and is not limited.
 
 ### Example
 
