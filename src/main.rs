@@ -310,8 +310,7 @@ async fn main() {
                 for (email, role) in &fix.review {
                     eprintln!(
                         "[upgrade] {email}: own role '{role}' looks recorded from a group mapping \
-                         but was kept, as default_role '{}' would grant more; review it",
-                        oidc.default_role
+                         but was kept, as replacing it would grant more; review it"
                     );
                 }
             }

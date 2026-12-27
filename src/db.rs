@@ -2069,8 +2069,8 @@ pub struct MappedRoleFix {
     /// Own roles replaced, as (email, from, to).
     pub changed: Vec<(String, String, String)>,
     /// Users whose own role looks recorded from a mapping but was kept,
-    /// because the only replacement, `default_role`, would grant more, as
-    /// (email, role). For an admin to review.
+    /// because both the audited direct role (if any) and `default_role`
+    /// would grant more, as (email, role). For an admin to review.
     pub review: Vec<(String, String)>,
 }
 
@@ -2083,16 +2083,15 @@ pub struct MappedRoleFix {
 ///
 /// A user's role is taken to come from a mapping when their recorded groups
 /// still match mappings and their role is the one a login would have
-/// written for them (`roles::login_role_for`). It is replaced, never by
-/// something granting more than the user's own role would have had:
+/// written for them (`roles::login_role_for`). It is never replaced by a
+/// role granting anything the recorded one doesn't:
 ///
-/// - with the role the audit logs show last being set on them directly
-///   (Admin page, API or CLI, followed through role deletions that
-///   reassigned it), when there is one: that is their own role, and a login
-///   wrote over it;
-/// - otherwise with `default_role`, when it grants nothing the recorded
-///   role doesn't;
-/// - otherwise not at all: the user is listed for review.
+/// - the role the audit logs show last being set on them directly (Admin
+///   page, API or CLI, followed through role deletions that reassigned it)
+///   is restored, when there is one and it grants no more: that is their
+///   own role, and a login wrote over it;
+/// - otherwise `default_role` is used, when it grants no more;
+/// - otherwise the recorded role is kept and the user is listed for review.
 ///
 /// Nothing changes for them while the mapping applies. A role written by a
 /// mapping that no longer matches can't be told apart from a direct one and
@@ -2140,12 +2139,15 @@ pub fn forget_recorded_mapped_roles(
         if crate::roles::login_role_for(&matched).as_deref() != Some(role.as_str()) {
             continue;
         }
-        let to = match last_direct_role(&tx, &email)? {
+        let recorded = crate::roles::perms_of(&tx, &role)?;
+        let direct = match last_direct_role(&tx, &email)? {
+            Some(d) if crate::roles::perms_of(&tx, &d)?.is_subset(recorded) => Some(d),
+            _ => None,
+        };
+        let to = match direct {
             Some(direct) => direct,
             None if role == default_role => continue,
-            None if default_perms.is_subset(crate::roles::perms_of(&tx, &role)?) => {
-                default_role.to_string()
-            }
+            None if default_perms.is_subset(recorded) => default_role.to_string(),
             None => {
                 tx.execute(
                     "INSERT INTO admin_audit_log (actor, action, target, details)
@@ -2154,7 +2156,7 @@ pub fn forget_recorded_mapped_roles(
                         email,
                         format!(
                             "kept {role}: it looks recorded from a group mapping, \
-                             and default_role {default_role} would grant more"
+                             and replacing it would grant more"
                         )
                     ],
                 )?;
@@ -3093,9 +3095,14 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    fn user_role(db: &Db, email: &str) -> String {
+        get_user_by_email(db, email).unwrap().role
+    }
+
     /// Upgrading drops the group-mapped roles older releases wrote into
-    /// users' own roles: back to the role last set on them directly, else to
-    /// `default_role` when that grants no more, else kept for review.
+    /// users' own roles, never raising one: back to the role last set on them
+    /// directly, else to `default_role`, when that grants no more, else kept
+    /// for review.
     #[test]
     fn upgrade_forgets_roles_recorded_from_group_mappings() {
         use crate::perms::{role_perms, PermSet};
@@ -3118,6 +3125,17 @@ mod tests {
         legacy("mapped@example.com", "admin", &["admins", "ops"]);
         // default_role would raise them: kept for review.
         legacy("contractor@example.com", "viewer", &["contractors"]);
+        // Set directly to admin once, then overwritten to viewer by logins:
+        // restoring admin would raise them, so kept for review too.
+        legacy("was-admin@example.com", "viewer", &["contractors"]);
+        log_cli_event(
+            &db,
+            "root",
+            "set_user_role",
+            Some("was-admin@example.com"),
+            Some("role=admin"),
+        )
+        .unwrap();
         // Not what a login would have written: kept.
         legacy("direct@example.com", "admin", &["ops"]);
         legacy("nogroups@example.com", "admin", &[]);
@@ -3179,10 +3197,15 @@ mod tests {
                 s("reassigned@example.com", "admin", "operator"),
             ]
         );
+        let r = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(
             fix.review,
-            [("contractor@example.com".to_string(), "viewer".to_string())]
+            [
+                r("contractor@example.com", "viewer"),
+                r("was-admin@example.com", "viewer")
+            ]
         );
+        assert_eq!(user_role(&db, "was-admin@example.com"), "viewer");
         let user = |email: &str| get_user_by_email(&db, email).unwrap();
         let perms = |email: &str| {
             crate::roles::user_access(&db, &user(email))

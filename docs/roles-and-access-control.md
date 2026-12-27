@@ -397,9 +397,9 @@ A mapped role is never written into the user's own role. When no mapping matches
 
 Releases before this one wrote the mapped role into the user's own role at every login, so it stayed after the mapping stopped applying. At the first start after upgrading with `[oidc]` configured, rustguac looks for users whose recorded groups still match mappings and whose own role is the one a login would have written. It never gives one of them more than their own role would have been:
 
-- If the admin or CLI audit log shows a role last being set on them directly (followed through role deletions that reassigned it), that role becomes their own role again.
+- If the admin or CLI audit log shows a role last being set on them directly (followed through role deletions that reassigned it), and it grants nothing the recorded role doesn't, that role becomes their own role again.
 - Otherwise, if `default_role` grants nothing the recorded role doesn't, their own role becomes `default_role`.
-- Otherwise their own role is kept and they are listed for review (for example, a `contractors` group mapped to `viewer` with `default_role = "operator"`).
+- Otherwise their own role is kept and they are listed for review (for example, a `contractors` group mapped to `viewer` with `default_role = "operator"`, or a contractor once set directly to `admin`).
 
 Nothing changes for them while the mapping applies. Each change and each user to review is listed on stderr and in the admin audit log (actor `upgrade`, actions `user.role` and `user.role.review`). A role recorded from a mapping that no longer matched at upgrade can't be told apart from one set directly and is kept: check **Admin > Users** for own roles higher than intended.
 
