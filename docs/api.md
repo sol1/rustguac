@@ -527,13 +527,12 @@ List all group-to-role mappings.
     "id": 1,
     "oidc_group": "engineering",
     "role": "poweruser",
-    "created_at": "2026-01-01 00:00:00",
-    "created_by": "user:admin@example.com"
+    "created_at": "2026-01-01 00:00:00"
   }
 ]
 ```
 
-`created_by` is who last created or changed the mapping through the Admin page or the API (`user:<email>` or `key:<name>`); it is `null` for mappings made with the CLI or before this was recorded. A mapping replaces the own role of a user in its group only while its maker holds every permission that own role grants; a `null` maker always does. A maker who is deleted, disabled or (an API key) expired no longer does, except for users whose own role grants nothing.
+Listing needs `admin.roles`. Creating, changing or deleting a mapping needs every permission (an admin user, or an admin API key without a role); anyone else gets `403` (`only a full admin can change group mappings`). A mapping replaces the own role of everyone in its group, including people who join it later or whose groups aren't recorded yet, so it is site policy.
 
 Requests send the group as `group`; responses return it as `oidc_group`.
 
@@ -550,17 +549,7 @@ Create a mapping.
 
 `role` can be a built-in or custom role. Returns `201` with the mapping, `400 unknown role` if no role has that name, `403` if the role grants permissions you don't hold, and `409 Conflict` if a mapping for the group already exists. `PUT` checks the role the same way.
 
-Creating, changing or deleting a mapping is also `403` when it would change the permissions of a user who holds, or would then hold, a permission you don't (judged on each user's groups as of their last login). The answer counts them, and names them if you hold `admin.users`:
-
-```json
-{
-  "error": "this would change the permissions of users who hold, or would hold, permissions you don't",
-  "count": 1,
-  "users": ["admin@example.com"]
-}
-```
-
-`PUT` and `DELETE` are also `403` (`that role grants permissions you don't hold`) when the mapping's current role grants a permission you don't hold. None of this limits someone holding every permission.
+A change that would leave nobody able to manage roles is `409`.
 
 A mapping grants its role only while it matches: changing or deleting it takes effect on the next request, including for sessions and API tokens already in use, and members fall back to their own role. Changes to someone's groups at the identity provider apply at their next login.
 
@@ -1111,11 +1100,11 @@ All need an admin API key or a user holding the permission named. Changes are re
 | `POST /api/admin/roles` | `admin.roles` | Create a custom role: `{"name", "display_name", "description", "permissions": [...]}` |
 | `PUT /api/admin/roles/{name}` | `admin.roles` | Change a custom role's display name, description and permissions |
 | `DELETE /api/admin/roles/{name}?reassign_to=ROLE` | `admin.roles` | Delete a custom role. If it's in use, `reassign_to` is required; without it the answer is `409` with `usage` listing the users, mappings and token caps |
-
-Changing or deleting a custom role is `403` (`that role grants permissions you don't hold`) when the role as it stands grants a permission you don't hold, and `403` with `count` (and `users` listing them, for a caller holding `admin.users`) when it would change the permissions of a user who holds, or would then hold, a permission you don't. A user counts when they hold the role directly or through a group mapping, or own an API token capped at it. Someone holding every permission is not limited by this.
-| `GET /api/users/{email}/access` | `admin.users` | A user's own role, the group mappings that apply (`group_roles`) and those their groups match that don't, because the mapping's maker doesn't hold everything the own role grants (`ignored_group_roles`), the roles in effect, and each permission with the roles granting it |
+| `GET /api/users/{email}/access` | `admin.users` | A user's own role, the group mappings that apply (`group_roles`), the roles in effect, and each permission with the roles granting it |
 | `GET /api/admin/admin-audit?limit=N` | `admin.audit` | Role, user and mapping changes, newest first |
 | `GET /api/me/token-roles` | logged in | Roles the caller can cap their own tokens at |
+
+Changing or deleting a custom role is `403` (`that role grants permissions you don't hold`) when the role as it stands grants a permission you don't hold, and `403` with `count` (and `users` listing them, for a caller holding `admin.users`) when it would change the permissions of a user who holds, or would then hold, a permission you don't. A user counts when they hold the role directly or through a group mapping, or own an API token capped at it. Someone holding every permission is not limited by this.
 
 ### `GET /auth/login`
 

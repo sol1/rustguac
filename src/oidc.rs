@@ -685,11 +685,11 @@ fn reconcile_claim_role(
     }
 }
 
-/// Work out a login's role from its groups. Group mappings that apply grant
+/// Work out a login's role from its groups. Matching group mappings grant
 /// their roles for as long as they match (`roles::user_access` reads them on
 /// each request), and are never written into the user's own role
 /// (`users.role`): a role recorded there would outlast the mapping or the
-/// group membership. With none applying and `sync_role_on_login`, the own
+/// group membership. With none matching and `sync_role_on_login`, the own
 /// role is reset to `default_role`; otherwise it is kept. Returns the role
 /// shown for the user.
 fn reconcile_login_role(
@@ -1197,41 +1197,6 @@ mod tests {
         assert_eq!(perms_of(&db, &user), role_perms("viewer"));
         assert!(!token_perms().contains(Perm::AdminRoles));
         assert_eq!(crate::auth::user_identity(&db, user, None).role(), "viewer");
-    }
-
-    #[test]
-    fn a_role_managers_mapping_cant_demote_an_admin_at_first_login() {
-        use crate::perms::{Perm, PermSet};
-        let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
-        crate::roles::create_custom_role(
-            &db,
-            "rm",
-            "",
-            "",
-            PermSet::of(&[Perm::AdminRoles, Perm::DocsView]),
-        )
-        .unwrap();
-        crate::db::create_user(&db, "rm@example.com", "", "rm").unwrap();
-        crate::db::create_group_mapping_by(
-            &db,
-            "staff",
-            "viewer",
-            Some(&crate::db::Minter::User("rm@example.com".into())),
-        )
-        .unwrap();
-        // Added ahead of their first login, so no groups were recorded.
-        crate::db::create_user(&db, "alice@example.com", "Alice", "admin").unwrap();
-        let groups = vec!["staff".to_string()];
-        for sync in [false, true] {
-            let user = login_user(&db, &groups);
-            assert_eq!(
-                super::reconcile_login_role(&db, &user, &groups, &role_config(sync, "admin"))
-                    .unwrap(),
-                "admin"
-            );
-            let user = login_user(&db, &groups);
-            assert_eq!(perms_of(&db, &user), PermSet::all());
-        }
     }
 
     #[test]

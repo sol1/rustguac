@@ -385,16 +385,11 @@ pub fn delete_custom_role(
 pub struct UserAccess {
     /// The directly assigned role (`users.role`).
     pub direct_role: String,
-    /// Whether the direct role applies: only when no group mapping applies
-    /// to the user.
+    /// Whether the direct role applies: only when none of the user's groups
+    /// has a mapping.
     pub direct_role_in_effect: bool,
-    /// Group mappings the user's recorded groups match and that apply to
-    /// them, as (group, role).
+    /// Group mappings the user's recorded groups match, as (group, role).
     pub group_roles: Vec<(String, String)>,
-    /// Group mappings their groups match that don't apply to them, because
-    /// whoever made the mapping doesn't hold everything the user's own role
-    /// grants (or is gone or disabled).
-    pub ignored_group_roles: Vec<(String, String)>,
     /// The roles in effect.
     pub roles: Vec<String>,
     /// The union of those roles' permissions.
@@ -417,31 +412,38 @@ impl UserAccess {
 
 /// Work out a user's roles and permissions from their recorded groups (as of
 /// their last login), the current group mappings and their direct role.
-///
-/// A matching mapping replaces the direct role only when whoever made it
-/// (`created_by`) holds, now, every permission the direct role grants; a
-/// mapping made from the CLI or before makers were recorded always does.
-/// Otherwise a role manager could map a group to a low role and so demote
-/// someone above them who joins it later, or whose groups weren't recorded
-/// yet. Mappings that apply are unioned as before.
 pub fn user_access(db: &Db, user: &User) -> rusqlite::Result<UserAccess> {
-    let world = World::load(db, None)?;
-    let r = world.resolve(&user.groups_vec(), &user.role, &mut Vec::new())?;
-    let direct_role_in_effect = r.applied.is_empty();
-    let mut roles: Vec<String> = if direct_role_in_effect {
-        vec![user.role.clone()]
+    let mappings = db::list_group_mappings(db)?;
+    let groups = user.groups_vec();
+    let group_roles: Vec<(String, String)> = mappings
+        .iter()
+        .filter(|m| groups.iter().any(|g| g == &m.oidc_group))
+        .map(|m| (m.oidc_group.clone(), m.role.clone()))
+        .collect();
+    let conn = db.lock().unwrap();
+    let (direct_role_in_effect, mut roles) = if group_roles.is_empty() {
+        (true, vec![user.role.clone()])
     } else {
-        r.applied.iter().map(|(_, role)| role.clone()).collect()
+        (
+            false,
+            group_roles
+                .iter()
+                .map(|(_, r)| r.clone())
+                .collect::<Vec<_>>(),
+        )
     };
     roles.sort();
     roles.dedup();
+    let mut permissions = PermSet::EMPTY;
+    for r in &roles {
+        permissions = permissions.union(perms_of(&conn, r)?);
+    }
     Ok(UserAccess {
         direct_role: user.role.clone(),
         direct_role_in_effect,
-        group_roles: r.applied,
-        ignored_group_roles: r.ignored,
+        group_roles,
         roles,
-        permissions: r.perms,
+        permissions,
     })
 }
 
@@ -465,39 +467,22 @@ pub fn login_role_for(group_roles: &[String]) -> Option<String> {
 
 /// Group mappings and custom roles' permissions, as stored or as they would
 /// be after a change: enough to work out anyone's permissions.
-struct World<'a> {
-    db: &'a Db,
-    change: Option<&'a Change>,
-    /// (group, role, created_by)
-    mappings: Vec<(String, String, Option<String>)>,
+struct World {
+    mappings: Vec<(String, String)>,
     custom: Vec<(String, PermSet)>,
 }
 
-/// How long a chain of mapping makers (a mapping made by a user whose own
-/// permissions come from a mapping made by another, and so on) is followed
-/// before the mapping is taken not to apply.
-const MAKER_DEPTH: usize = 8;
-
-/// A user's permissions as `World::resolve` works them out.
-struct Resolved {
-    /// Matching mappings that apply, as (group, role).
-    applied: Vec<(String, String)>,
-    /// Matching mappings that don't.
-    ignored: Vec<(String, String)>,
-    perms: PermSet,
-}
-
-impl<'a> World<'a> {
-    fn load(db: &'a Db, change: Option<&'a Change>) -> rusqlite::Result<World<'a>> {
-        let mut mappings: Vec<(String, String, Option<String>)> = db::list_group_mappings(db)?
+impl World {
+    fn load(db: &Db, change: Option<&Change>) -> rusqlite::Result<World> {
+        let mut mappings: Vec<(String, String)> = db::list_group_mappings(db)?
             .into_iter()
-            .map(|m| (m.oidc_group, m.role, m.created_by))
+            .map(|m| (m.oidc_group, m.role))
             .collect();
-        if let Some(Change::Mappings(changes, by)) = change {
+        if let Some(Change::Mappings(changes)) = change {
             for (group, role) in changes {
-                mappings.retain(|(g, _, _)| g != group);
+                mappings.retain(|(g, _)| g != group);
                 if let Some(r) = role {
-                    mappings.push((group.clone(), r.clone(), by.clone()));
+                    mappings.push((group.clone(), r.clone()));
                 }
             }
         }
@@ -517,12 +502,7 @@ impl<'a> World<'a> {
             }
             custom.push((n, p));
         }
-        Ok(World {
-            db,
-            change,
-            mappings,
-            custom,
-        })
+        Ok(World { mappings, custom })
     }
 
     fn perms_for(&self, role: &str) -> PermSet {
@@ -531,99 +511,22 @@ impl<'a> World<'a> {
             .unwrap_or(PermSet::EMPTY)
     }
 
-    /// What `user_access` gives: every role the groups map to through
-    /// mappings that apply, or the direct role when none does. `visiting`
-    /// holds the makers whose permissions are being worked out, so a cycle
-    /// of makers ends.
-    fn resolve(
-        &self,
-        groups: &[String],
-        direct_role: &str,
-        visiting: &mut Vec<String>,
-    ) -> rusqlite::Result<Resolved> {
-        let direct = self.perms_for(direct_role);
-        let mut applied = Vec::new();
-        let mut ignored = Vec::new();
-        for (group, role, by) in &self.mappings {
-            if !groups.iter().any(|g| g == group) {
-                continue;
-            }
-            let applies = match by {
-                None => true,
-                Some(_) if direct == PermSet::EMPTY => true,
-                Some(by) => self
-                    .maker_perms(by, visiting)?
-                    .is_some_and(|p| direct.is_subset(p)),
-            };
-            let pair = (group.clone(), role.clone());
-            if applies {
-                applied.push(pair);
-            } else {
-                ignored.push(pair);
-            }
-        }
-        let perms = if applied.is_empty() {
-            direct
+    /// What `user_access` gives: every role the groups map to, or the direct
+    /// role when none does.
+    fn user_perms(&self, groups: &[String], direct_role: &str) -> PermSet {
+        let mapped: Vec<&str> = self
+            .mappings
+            .iter()
+            .filter(|(g, _)| groups.iter().any(|ug| ug == g))
+            .map(|(_, r)| r.as_str())
+            .collect();
+        if mapped.is_empty() {
+            self.perms_for(direct_role)
         } else {
-            applied
+            mapped
                 .iter()
-                .fold(PermSet::EMPTY, |acc, (_, r)| acc.union(self.perms_for(r)))
-        };
-        Ok(Resolved {
-            applied,
-            ignored,
-            perms,
-        })
-    }
-
-    /// What a mapping's maker holds now. None: gone, disabled, expired, in
-    /// a cycle of makers, or too far down a chain of them.
-    fn maker_perms(
-        &self,
-        maker: &str,
-        visiting: &mut Vec<String>,
-    ) -> rusqlite::Result<Option<PermSet>> {
-        if visiting.len() >= MAKER_DEPTH {
-            return Ok(None);
+                .fold(PermSet::EMPTY, |acc, r| acc.union(self.perms_for(r)))
         }
-        match db::Minter::parse(maker) {
-            Some(db::Minter::Key(name)) => Ok(db::get_admin_by_name(self.db, &name)?
-                .filter(db::admin_key_current)
-                .map(|k| {
-                    k.role
-                        .as_deref()
-                        .map_or(PermSet::all(), |r| self.perms_for(r))
-                })),
-            Some(db::Minter::User(email)) => {
-                if visiting.contains(&email) {
-                    return Ok(None);
-                }
-                let user = match db::get_user_by_email(self.db, &email) {
-                    Ok(u) => u,
-                    Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
-                    Err(e) => return Err(e),
-                };
-                let (disabled, role) = match self.change {
-                    Some(change) => user_after(change, &user),
-                    None => (user.disabled, user.role.as_str()),
-                };
-                if disabled {
-                    return Ok(None);
-                }
-                visiting.push(email);
-                let r = self.resolve(&user.groups_vec(), role, visiting);
-                visiting.pop();
-                Ok(Some(r?.perms))
-            }
-            _ => Ok(None),
-        }
-    }
-
-    /// A user's permissions with `direct_role` as their direct role.
-    fn user_perms(&self, user: &User, direct_role: &str) -> rusqlite::Result<PermSet> {
-        Ok(self
-            .resolve(&user.groups_vec(), direct_role, &mut Vec::new())?
-            .perms)
     }
 }
 
@@ -663,7 +566,10 @@ pub fn admin_roles_survives(db: &Db, change: &Change) -> rusqlite::Result<bool> 
         if disabled {
             continue;
         }
-        if world.user_perms(&user, role)?.contains(Perm::AdminRoles) {
+        if world
+            .user_perms(&user.groups_vec(), role)
+            .contains(Perm::AdminRoles)
+        {
             return Ok(true);
         }
     }
@@ -700,10 +606,11 @@ pub fn users_out_of_reach(
     };
     let mut out = Vec::new();
     for user in db::list_users(db)? {
-        let now = before.user_perms(&user, &user.role)?;
+        let groups = user.groups_vec();
+        let now = before.user_perms(&groups, &user.role);
         let then = match change {
             Change::UserDisabled(e) | Change::UserDeleted(e) if *e == user.email => PermSet::EMPTY,
-            _ => after.user_perms(&user, user_after(change, &user).1)?,
+            _ => after.user_perms(&groups, user_after(change, &user).1),
         };
         let token_changes = match change {
             Change::RolePerms(name, new) if capped_owners.contains(&user.id) => {
@@ -725,10 +632,8 @@ pub enum Change {
     UserRole(String, String),
     UserDisabled(String),
     UserDeleted(String),
-    /// Set (Some) or remove (None) the mapping for each group, in order;
-    /// the mappings set are made by the second field (`Minter::encode`, None
-    /// for the CLI).
-    Mappings(Vec<(String, Option<String>)>, Option<String>),
+    /// Set (Some) or remove (None) the mapping for each group, in order.
+    Mappings(Vec<(String, Option<String>)>),
     /// A custom role's new permissions.
     RolePerms(String, PermSet),
 }
@@ -834,29 +739,6 @@ mod tests {
             perms(&[Perm::ReportsView, Perm::RecordingsView])
         );
         assert_eq!(a.group_roles.len(), 2);
-    }
-
-    #[test]
-    fn a_cycle_of_mapping_makers_ends() {
-        let db = test_db();
-        let by = |e: &str| db::Minter::User(e.to_string());
-        db::create_user(&db, "a@example.com", "", "poweruser").unwrap();
-        db::create_user(&db, "b@example.com", "", "poweruser").unwrap();
-        set_groups(&db, "a@example.com", r#"["gb"]"#);
-        set_groups(&db, "b@example.com", r#"["ga"]"#);
-        // Each is made an admin by a mapping the other made.
-        db::create_group_mapping_by(&db, "ga", "admin", Some(&by("a@example.com"))).unwrap();
-        db::create_group_mapping_by(&db, "gb", "admin", Some(&by("b@example.com"))).unwrap();
-        assert_eq!(access(&db, "a@example.com").permissions, PermSet::all());
-        assert_eq!(access(&db, "b@example.com").permissions, PermSet::all());
-        // A maker who is gone applies to nobody whose own role grants
-        // anything.
-        db::create_user(&db, "c@example.com", "", "viewer").unwrap();
-        set_groups(&db, "c@example.com", r#"["gc"]"#);
-        db::create_group_mapping_by(&db, "gc", "operator", Some(&by("gone@example.com"))).unwrap();
-        let c = access(&db, "c@example.com");
-        assert!(c.direct_role_in_effect);
-        assert_eq!(c.ignored_group_roles.len(), 1);
     }
 
     #[test]
@@ -997,14 +879,14 @@ mod tests {
         assert!(!ok(Change::UserDeleted("boss@example.com".into())));
         // A group mapping that would demote the only admin.
         set_groups(&db, "boss@example.com", "staff");
-        assert!(!ok(Change::Mappings(
-            vec![("staff".into(), Some("operator".into()))],
-            None
-        )));
-        assert!(ok(Change::Mappings(
-            vec![("staff".into(), Some("admin".into()))],
-            None
-        )));
+        assert!(!ok(Change::Mappings(vec![(
+            "staff".into(),
+            Some("operator".into())
+        )])));
+        assert!(ok(Change::Mappings(vec![(
+            "staff".into(),
+            Some("admin".into())
+        )])));
 
         // A custom role holding admin.roles counts, until it loses it.
         create_custom_role(&db, "keeper", "", "", perms(&[Perm::AdminRoles])).unwrap();
