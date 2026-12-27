@@ -60,6 +60,7 @@
         }
     </style>
     <script src="/filters.js"></script>
+    <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
 </head>
 <body>
@@ -68,95 +69,97 @@
         <h1>rustguac</h1>
     </div>
     <nav>
-        <a href="/connections.html">Connections</a>
-        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc">Sessions</a>
-        <a href="/recordings.html" data-perm="recordings.view">Recordings</a>
-        <a href="/reports.html" class="active" id="reports-link" data-perm="reports.view">Reports</a>
-        <a href="/docs.html">Docs</a>
-        <a href="/tokens.html" id="tokens-link" data-perm="tokens.self">Tokens</a>
-        <a href="/admin.html" id="admin-link" data-perm="admin.users">Admin</a>
-        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables"><span class="nav-key">&#128273;</span> Credentials</a>
-        <span id="user-menu-wrapper"><a href="#" id="logout-item">Logout</a><span id="user-menu-btn" title="Preferences">&#9881; Settings</span><div id="user-menu"><div class="um-section-label">Theme</div><div id="um-theme-list"></div></div></span>
+        <a href="/connections.html" data-i18n="nav.connections">Connections</a>
+        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc" data-i18n="nav.sessions">Sessions</a>
+        <a href="/recordings.html" data-perm="recordings.view" data-i18n="nav.recordings">Recordings</a>
+        <a href="/reports.html" class="active" id="reports-link" data-perm="reports.view" data-i18n="nav.reports">Reports</a>
+        <a href="/docs.html" data-i18n="nav.docs">Docs</a>
+        <a href="/tokens.html" id="tokens-link" data-perm="tokens.self" data-i18n="nav.tokens">Tokens</a>
+        <a href="/admin.html" id="admin-link" data-perm="admin.users" data-i18n="nav.admin">Admin</a>
+        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
+        <span id="user-menu-wrapper"><a href="#" id="logout-item" data-i18n="nav.logout">Logout</a><span id="user-menu-btn" title="Preferences" data-i18n-title="nav.settings_tip">&#9881; <span data-i18n="nav.settings">Settings</span></span><div id="user-menu"><div class="um-section-label" data-i18n="settings.theme">Theme</div><div id="um-theme-list"></div></div></span>
     </nav>
 
     <div class="summary-cards" id="summary-cards">
         <div class="summary-card">
-            <div class="card-label">Total Sessions</div>
+            <div class="card-label" data-i18n="reports.total_sessions">Total Sessions</div>
             <div class="card-value" id="stat-total-sessions">--</div>
         </div>
         <div class="summary-card">
-            <div class="card-label">Total Hours</div>
+            <div class="card-label" data-i18n="reports.total_hours">Total Hours</div>
             <div class="card-value" id="stat-total-hours">--</div>
         </div>
         <div class="summary-card">
-            <div class="card-label">Unique Users</div>
+            <div class="card-label" data-i18n="reports.unique_users">Unique Users</div>
             <div class="card-value" id="stat-unique-users">--</div>
         </div>
         <div class="summary-card">
-            <div class="card-label">Active Now</div>
+            <div class="card-label" data-i18n="reports.active_now">Active Now</div>
             <div class="card-value" id="stat-active-now">--</div>
         </div>
     </div>
 
     <div style="margin-top:2em">
-        <h2>Session History</h2>
+        <h2 data-i18n="reports.history.title">Session History</h2>
         <div class="list-tools">
-            <input type="text" id="filter-input" class="list-search" placeholder="Search session history (user, host, folder&#8230;)">
+            <input type="text" id="filter-input" class="list-search" placeholder="Search session history (user, host, folder&#8230;)" data-i18n-placeholder="reports.history.search">
             <div id="history-filters"></div>
-            <button id="export-csv-btn" class="btn-add list-action">Export CSV</button>
+            <button id="export-csv-btn" class="btn-add list-action" data-i18n="reports.export_csv">Export CSV</button>
         </div>
         <table id="history-table">
             <thead>
                 <tr>
-                    <th class="sortable" data-col="created_by">User <span class="sort-arrow"></span></th>
-                    <th class="sortable" data-col="entry_display_name">Entry <span class="sort-arrow"></span></th>
-                    <th class="sortable" data-col="address_book_folder">Folder <span class="sort-arrow"></span></th>
-                    <th class="sortable" data-col="session_type">Type <span class="sort-arrow"></span></th>
-                    <th class="sortable" data-col="hostname">Hostname <span class="sort-arrow"></span></th>
-                    <th class="sortable" data-col="started_at">Started <span class="sort-arrow"></span></th>
-                    <th class="sortable" data-col="duration_secs">Duration <span class="sort-arrow"></span></th>
-                    <th class="sortable" data-col="status">Status <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-col="created_by"><span data-i18n="reports.field.user">User</span> <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-col="entry_display_name"><span data-i18n="reports.field.entry">Entry</span> <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-col="address_book_folder"><span data-i18n="reports.field.folder">Folder</span> <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-col="session_type"><span data-i18n="reports.field.type">Type</span> <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-col="hostname"><span data-i18n="reports.field.hostname">Hostname</span> <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-col="started_at"><span data-i18n="reports.field.started">Started</span> <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-col="duration_secs"><span data-i18n="reports.field.duration">Duration</span> <span class="sort-arrow"></span></th>
+                    <th class="sortable" data-col="status"><span data-i18n="reports.field.status">Status</span> <span class="sort-arrow"></span></th>
                     <th></th>
                 </tr>
             </thead>
             <tbody id="history-body"></tbody>
         </table>
         <div class="pagination" id="pagination">
-            <button id="prev-btn" disabled>Previous</button>
+            <button id="prev-btn" disabled data-i18n="reports.history.previous">Previous</button>
             <span class="page-info" id="page-info"></span>
-            <button id="next-btn" disabled>Next</button>
+            <button id="next-btn" disabled data-i18n="reports.history.next">Next</button>
         </div>
     </div>
 
     <div class="panels">
         <div class="panel">
-            <div class="panel-title">Top Connections</div>
+            <div class="panel-title" data-i18n="reports.top_connections.title">Top Connections</div>
             <table>
                 <thead>
-                    <tr><th>Name</th><th>Type</th><th>Sessions</th><th>Total Hours</th></tr>
+                    <tr><th data-i18n="reports.field.name">Name</th><th data-i18n="reports.field.type">Type</th><th data-i18n="reports.field.sessions">Sessions</th><th data-i18n="reports.total_hours">Total Hours</th></tr>
                 </thead>
                 <tbody id="top-connections-body"></tbody>
             </table>
-            <p class="empty" id="top-connections-empty" style="display:none">No data yet.</p>
+            <p class="empty" id="top-connections-empty" style="display:none" data-i18n="reports.no_data">No data yet.</p>
         </div>
         <div class="panel">
-            <div class="panel-title">Top Users</div>
+            <div class="panel-title" data-i18n="reports.top_users.title">Top Users</div>
             <table>
                 <thead>
-                    <tr><th>User</th><th>Sessions</th><th>Total Hours</th><th>Last Session</th></tr>
+                    <tr><th data-i18n="reports.field.user">User</th><th data-i18n="reports.field.sessions">Sessions</th><th data-i18n="reports.total_hours">Total Hours</th><th data-i18n="reports.field.last_session">Last Session</th></tr>
                 </thead>
                 <tbody id="top-users-body"></tbody>
             </table>
-            <p class="empty" id="top-users-empty" style="display:none">No data yet.</p>
+            <p class="empty" id="top-users-empty" style="display:none" data-i18n="reports.no_data">No data yet.</p>
         </div>
     </div>
 
     <script>
         var _ub=document.getElementById('user-menu-btn');if(_ub)_ub.addEventListener('click',function(e){e.stopPropagation();var m=document.getElementById('user-menu');m.style.display=m.style.display==='block'?'none':'block'});document.addEventListener('click',function(){var m=document.getElementById('user-menu');if(m)m.style.display='none'});
         fetch('/api/auth/status').then(function(r){return r.json()}).then(function(d){
-            if(d.site_title){document.title=d.site_title+' - Reports';document.querySelector('h1').textContent=d.site_title;}
+            if(d.site_title){document.title=rgT('reports.page_title', { site: d.site_title }, '{site} - Reports');document.querySelector('h1').textContent=d.site_title;}
             initTheme(d.theme);
+            rgInitI18n(d && d.i18n);
         });
+        document.title = rgT('reports.page_title', { site: 'rustguac' }, '{site} - Reports');
         var apiKey = sessionStorage.getItem('rustguac_api_key');
 
         // Check auth: either API key or cookie
@@ -220,9 +223,9 @@
             var h = Math.floor(secs / 3600);
             var m = Math.floor((secs % 3600) / 60);
             var s = Math.floor(secs % 60);
-            if (h > 0) return h + 'h ' + m + 'm';
-            if (m > 0) return m + 'm ' + s + 's';
-            return s + 's';
+            if (h > 0) return rgT('reports.duration.hm', { h: h, m: m }, '{h}h {m}m');
+            if (m > 0) return rgT('reports.duration.ms', { m: m, s: s }, '{m}m {s}s');
+            return rgT('reports.duration.s', { s: s }, '{s}s');
         }
 
         // Render a backend timestamp in the viewer's local time. Session
@@ -291,7 +294,7 @@
                 updatePagination();
             })
             .catch(function() {
-                document.getElementById('history-body').innerHTML = '<tr><td colspan="9" class="empty">Failed to load session history.</td></tr>';
+                document.getElementById('history-body').innerHTML = '<tr><td colspan="9" class="empty">' + escapeHtml(rgT('reports.history.load_failed', null, 'Failed to load session history.')) + '</td></tr>';
             });
         }
 
@@ -333,14 +336,14 @@
         function renderSessions(sessions) {
             var tbody = document.getElementById('history-body');
             if (sessions.length === 0) {
-                tbody.innerHTML = '<tr><td colspan="9" class="empty">No sessions found.</td></tr>';
+                tbody.innerHTML = '<tr><td colspan="9" class="empty">' + escapeHtml(rgT('reports.history.none', null, 'No sessions found.')) + '</td></tr>';
                 return;
             }
             var html = '';
             sessions.forEach(function(s) {
                 var recLink = '';
                 if (s.recording_file) {
-                    recLink = '<a class="btn-small" href="/recordings.html" title="' + escapeHtml(s.recording_file) + '">recording</a>';
+                    recLink = '<a class="btn-small" href="/recordings.html" title="' + escapeHtml(s.recording_file) + '">' + escapeHtml(rgT('reports.history.recording', null, 'recording')) + '</a>';
                 }
                 html += '<tr>' +
                     '<td>' + escapeHtml(s.created_by || s.username || '') + '</td>' +
@@ -349,7 +352,7 @@
                     '<td>' + typeBadge(s.session_type) + '</td>' +
                     '<td>' + escapeHtml(s.hostname || '') + '</td>' +
                     '<td>' + formatDate(s.started_at) + '</td>' +
-                    '<td>' + formatDuration(s.duration_secs) + '</td>' +
+                    '<td>' + escapeHtml(formatDuration(s.duration_secs)) + '</td>' +
                     '<td>' + statusBadge(s.status) + '</td>' +
                     '<td>' + recLink + '</td>' +
                     '</tr>';
@@ -367,7 +370,7 @@
 
             var start = totalSessions === 0 ? 0 : currentOffset + 1;
             var end = Math.min(currentOffset + currentLimit, totalSessions);
-            info.textContent = start + '-' + end + ' of ' + totalSessions;
+            info.textContent = rgT('reports.history.page_info', { start: start, end: end, total: totalSessions }, '{start}-{end} of {total}');
         }
 
         document.getElementById('prev-btn').addEventListener('click', function() {
@@ -415,10 +418,10 @@
             mount: document.getElementById('history-filters'),
             id: 'reports',
             facets: [
-                { key: 'type', label: 'Type', value: function(s) { return s.session_type; }, render: typeBadge },
-                { key: 'folder', label: 'Folder', value: function(s) { return s.address_book_folder; } },
-                { key: 'user', label: 'User', value: function(s) { return s.created_by; } },
-                { key: 'status', label: 'Status', value: function(s) { return s.status; } }
+                { key: 'type', label: rgT('reports.field.type', null, 'Type'), value: function(s) { return s.session_type; }, render: typeBadge },
+                { key: 'folder', label: rgT('reports.field.folder', null, 'Folder'), value: function(s) { return s.address_book_folder; } },
+                { key: 'user', label: rgT('reports.field.user', null, 'User'), value: function(s) { return s.created_by; } },
+                { key: 'status', label: rgT('reports.field.status', null, 'Status'), value: function(s) { return s.status; } }
             ],
             onChange: function() { applySortAndRender(); }
         });
@@ -442,7 +445,7 @@
                 a.remove();
                 setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
             }).catch(function(e) {
-                alert('Export failed: ' + e.message);
+                alert(rgT('reports.export_failed', { error: e.message }, 'Export failed: {error}'));
             });
         });
 

@@ -41,7 +41,7 @@ test('an OIDC callback error prevents auto-login from starting again', async ({ 
     await page.route('**/auth/login', route => route.fulfill({ status: 200, body: 'unexpected OIDC redirect' }));
 
     await page.goto('/?sso_error=failed');
-    await expect(page.locator('#sso-error')).toHaveText('SSO login failed — please try again.');
+    await expect(page.locator('#sso-error')).toHaveText('SSO login failed. Please try again.');
     await expect(page).toHaveURL(/\/$/);
 });
 

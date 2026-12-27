@@ -23,6 +23,7 @@
         .rf-perm .warn { color: var(--primary); }
         .audit-row td { padding: var(--s-2) var(--s-3); font-size: var(--fz-sm); }
     </style>
+    <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
 </head>
 <body>
@@ -31,161 +32,161 @@
         <h1>rustguac</h1>
     </div>
     <nav>
-        <a href="/connections.html">Connections</a>
-        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc">Sessions</a>
-        <a href="/recordings.html" data-perm="recordings.view">Recordings</a>
-        <a href="/reports.html" id="reports-link" data-perm="reports.view">Reports</a>
-        <a href="/docs.html">Docs</a>
-        <a href="/tokens.html" id="tokens-link" data-perm="tokens.self">Tokens</a>
-        <a href="/admin.html" class="active" id="admin-link" data-perm="admin.users">Admin</a>
-        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables"><span class="nav-key">&#128273;</span> Credentials</a>
-        <span id="user-menu-wrapper"><a href="#" id="logout-item">Logout</a><span id="user-menu-btn" title="Preferences">&#9881; Settings</span><div id="user-menu"><div class="um-section-label">Theme</div><div id="um-theme-list"></div></div></span>
+        <a href="/connections.html" data-i18n="nav.connections">Connections</a>
+        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc" data-i18n="nav.sessions">Sessions</a>
+        <a href="/recordings.html" data-perm="recordings.view" data-i18n="nav.recordings">Recordings</a>
+        <a href="/reports.html" id="reports-link" data-perm="reports.view" data-i18n="nav.reports">Reports</a>
+        <a href="/docs.html" data-i18n="nav.docs">Docs</a>
+        <a href="/tokens.html" id="tokens-link" data-perm="tokens.self" data-i18n="nav.tokens">Tokens</a>
+        <a href="/admin.html" class="active" id="admin-link" data-perm="admin.users" data-i18n="nav.admin">Admin</a>
+        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
+        <span id="user-menu-wrapper"><a href="#" id="logout-item" data-i18n="nav.logout">Logout</a><span id="user-menu-btn" title="Preferences" data-i18n-title="nav.settings_tip">&#9881; <span data-i18n="nav.settings">Settings</span></span><div id="user-menu"><div class="um-section-label" data-i18n="settings.theme">Theme</div><div id="um-theme-list"></div></div></span>
     </nav>
 
     <section data-perm="admin.system">
-    <h2>System Status</h2>
+    <h2 data-i18n="admin.system.title">System Status</h2>
     <div id="system-status" class="status-grid">
-        <div class="status-card"><div class="label">Version</div><div class="value" id="ss-version">—</div></div>
-        <div class="status-card"><div class="label">Active Sessions</div><div class="value" id="ss-active">—</div><div class="detail" id="ss-sessions-detail"></div></div>
-        <div class="status-card"><div class="label">Users</div><div class="value" id="ss-users">—</div></div>
-        <div class="status-card"><div class="label">Session History</div><div class="value" id="ss-history">—</div></div>
-        <div class="status-card"><div class="label">Recordings</div><div class="value" id="ss-recordings">—</div><div class="detail" id="ss-rec-detail"></div></div>
-        <div class="status-card"><div class="label">Disk Usage</div><div class="value" id="ss-disk">—</div></div>
-        <div class="status-card"><div class="label">Vault</div><div class="value" id="ss-vault">—</div></div>
-        <div class="status-card"><div class="label">Features</div><div class="value" id="ss-features" style="font-size:1em"></div></div>
-        <div class="status-card"><div class="label">Web Sessions</div><div class="value" id="ss-web" style="font-size:1em">—</div><div class="detail" id="ss-web-detail"></div></div>
+        <div class="status-card"><div class="label" data-i18n="admin.system.version">Version</div><div class="value" id="ss-version">—</div></div>
+        <div class="status-card"><div class="label" data-i18n="admin.system.active_sessions">Active Sessions</div><div class="value" id="ss-active">—</div><div class="detail" id="ss-sessions-detail"></div></div>
+        <div class="status-card"><div class="label" data-i18n="admin.system.users">Users</div><div class="value" id="ss-users">—</div></div>
+        <div class="status-card"><div class="label" data-i18n="admin.system.history">Session History</div><div class="value" id="ss-history">—</div></div>
+        <div class="status-card"><div class="label" data-i18n="admin.system.recordings">Recordings</div><div class="value" id="ss-recordings">—</div><div class="detail" id="ss-rec-detail"></div></div>
+        <div class="status-card"><div class="label" data-i18n="admin.system.disk">Disk Usage</div><div class="value" id="ss-disk">—</div></div>
+        <div class="status-card"><div class="label" data-i18n="admin.system.vault">Vault</div><div class="value" id="ss-vault">—</div></div>
+        <div class="status-card"><div class="label" data-i18n="admin.system.features">Features</div><div class="value" id="ss-features" style="font-size:1em"></div></div>
+        <div class="status-card"><div class="label" data-i18n="admin.system.web">Web Sessions</div><div class="value" id="ss-web" style="font-size:1em">—</div><div class="detail" id="ss-web-detail"></div></div>
     </div>
     <div id="ss-web-warnings"></div>
 
     </section>
 
     <section data-perm="admin.users">
-    <h2>Users</h2>
+    <h2 data-i18n="admin.users.title">Users</h2>
     <table id="users-table">
         <thead><tr>
-            <th>Email</th><th>Name</th><th>Role</th><th>Groups</th><th>Status</th><th>Last Login</th><th></th>
+            <th data-i18n="admin.users.col.email">Email</th><th data-i18n="admin.users.col.name">Name</th><th data-i18n="admin.users.col.role">Role</th><th data-i18n="admin.users.col.groups">Groups</th><th data-i18n="admin.users.col.status">Status</th><th data-i18n="admin.users.col.last_login">Last Login</th><th></th>
         </tr></thead>
         <tbody id="users-body"></tbody>
     </table>
     <div class="add-form">
-        <input type="text" id="new-user-email" placeholder="user@example.com" style="width:200px;">
-        <input type="text" id="new-user-name" placeholder="Name (optional)">
+        <input type="text" id="new-user-email" placeholder="user@example.com" data-i18n-placeholder="admin.email_placeholder" style="width:200px;">
+        <input type="text" id="new-user-name" placeholder="Name (optional)" data-i18n-placeholder="admin.users.name_placeholder">
         <select id="new-user-role"></select>
-        <button class="btn-primary" id="add-user-btn">Add User</button>
+        <button class="btn-primary" id="add-user-btn" data-i18n="admin.users.add">Add User</button>
     </div>
     <div id="access-panel" class="access-panel" style="display:none"></div>
     </section>
 
     <section data-perm="admin.roles">
-    <h2>Group-to-Role Mappings</h2>
-    <p style="color:#888;font-size:0.85em;margin:0.3em 0;">A user gets every role their OIDC groups map to, and those replace the role set on the user. With no matching mapping, the user's own role applies. Groups are as of each user's last login.</p>
+    <h2 data-i18n="admin.mappings.title">Group-to-Role Mappings</h2>
+    <p style="color:#888;font-size:0.85em;margin:0.3em 0;" data-i18n="admin.mappings.intro">A user gets every role their OIDC groups map to, and those replace the role set on the user. With no matching mapping, the user's own role applies. Groups are as of each user's last login.</p>
     <table id="mappings-table">
         <thead><tr>
-            <th>Group</th><th>Role</th><th>Created</th><th></th>
+            <th data-i18n="admin.mappings.col.group">Group</th><th data-i18n="admin.mappings.col.role">Role</th><th data-i18n="admin.mappings.col.created">Created</th><th></th>
         </tr></thead>
         <tbody id="mappings-body"></tbody>
     </table>
     <div class="add-form">
-        <input type="text" id="new-group" placeholder="OIDC group name">
+        <input type="text" id="new-group" placeholder="OIDC group name" data-i18n-placeholder="admin.mappings.group_placeholder">
         <select id="new-role"></select>
-        <button class="btn-primary" id="add-mapping-btn">Add Mapping</button>
+        <button class="btn-primary" id="add-mapping-btn" data-i18n="admin.mappings.add">Add Mapping</button>
     </div>
 
-    <h2>Roles</h2>
-    <p style="color:#888;font-size:0.85em;margin:0.3em 0;">A role is a set of permissions. The four built-in roles can't be changed. Custom roles can be assigned to users, mapped from groups, and used to cap API tokens.</p>
+    <h2 data-i18n="admin.roles.title">Roles</h2>
+    <p style="color:#888;font-size:0.85em;margin:0.3em 0;" data-i18n="admin.roles.intro">A role is a set of permissions. The four built-in roles can't be changed. Custom roles can be assigned to users, mapped from groups, and used to cap API tokens.</p>
     <table id="roles-table">
-        <thead><tr><th>Role</th><th>Permissions</th><th></th></tr></thead>
+        <thead><tr><th data-i18n="admin.roles.col.role">Role</th><th data-i18n="admin.roles.col.permissions">Permissions</th><th></th></tr></thead>
         <tbody id="roles-body"></tbody>
     </table>
     <div class="add-form" style="flex-wrap:wrap;gap:0.4em;">
-        <button class="btn-primary" id="new-role-btn">New role</button>
-        <button class="btn-small btn-action" data-template="editor">From template: connection editor</button>
-        <button class="btn-small btn-action" data-template="connect-only">From template: connect-only</button>
+        <button class="btn-primary" id="new-role-btn" data-i18n="admin.roles.new">New role</button>
+        <button class="btn-small btn-action" data-template="editor" data-i18n="admin.roles.from_template_editor">From template: connection editor</button>
+        <button class="btn-small btn-action" data-template="connect-only" data-i18n="admin.roles.from_template_connect_only">From template: connect-only</button>
     </div>
     <div id="role-form" class="role-form" style="display:none">
         <h3 id="role-form-title">New role</h3>
-        <label>Name <span class="hint">(lowercase letters, digits, - and _; can't be changed later)</span>
+        <label><span data-i18n="admin.roles.form.name">Name</span> <span class="hint" data-i18n="admin.roles.form.name_hint">(lowercase letters, digits, - and _; can't be changed later)</span>
             <input type="text" id="rf-name" maxlength="32" autocomplete="off" spellcheck="false">
         </label>
-        <label>Display name <input type="text" id="rf-display" maxlength="80"></label>
-        <label>Description <input type="text" id="rf-desc" maxlength="200"></label>
+        <label><span data-i18n="admin.roles.form.display_name">Display name</span> <input type="text" id="rf-display" maxlength="80"></label>
+        <label><span data-i18n="admin.roles.form.description">Description</span> <input type="text" id="rf-desc" maxlength="200"></label>
         <div id="rf-perms" class="rf-perms"></div>
         <div class="add-form">
-            <button class="btn-primary" id="rf-save">Save role</button>
-            <button class="btn-small" id="rf-cancel">Cancel</button>
+            <button class="btn-primary" id="rf-save" data-i18n="admin.roles.form.save">Save role</button>
+            <button class="btn-small" id="rf-cancel" data-i18n="common.cancel">Cancel</button>
         </div>
     </div>
     </section>
 
     <section data-perm="admin.users">
-    <h2>User API Tokens</h2>
-    <p style="color:#888;font-size:0.85em;margin:0.3em 0;">Tokens issued to OIDC users for API access. Admins can create tokens for operators and revoke any token.</p>
+    <h2 data-i18n="admin.tokens.title">User API Tokens</h2>
+    <p style="color:#888;font-size:0.85em;margin:0.3em 0;" data-i18n="admin.tokens.intro">Tokens issued to OIDC users for API access. Admins can create tokens for operators and revoke any token.</p>
     <table id="tokens-table">
         <thead><tr>
-            <th>User</th><th>Name</th><th>Max Role</th><th>Expires</th><th>Created</th><th>Last Used</th><th>Status</th><th></th>
+            <th data-i18n="admin.tokens.col.user">User</th><th data-i18n="admin.tokens.col.name">Name</th><th data-i18n="admin.tokens.col.max_role">Max Role</th><th data-i18n="admin.tokens.col.expires">Expires</th><th data-i18n="admin.tokens.col.created">Created</th><th data-i18n="admin.tokens.col.last_used">Last Used</th><th data-i18n="admin.tokens.col.status">Status</th><th></th>
         </tr></thead>
         <tbody id="tokens-body"></tbody>
     </table>
-    <div id="no-tokens" style="display:none;color:var(--text-muted);margin-top:0.5em;font-size:0.9em;">No user tokens.</div>
-    <h2 style="font-size:0.9em;">Create Token for User</h2>
+    <div id="no-tokens" style="display:none;color:var(--text-muted);margin-top:0.5em;font-size:0.9em;" data-i18n="admin.tokens.empty">No user tokens.</div>
+    <h2 style="font-size:0.9em;" data-i18n="admin.tokens.create.title">Create Token for User</h2>
     <div class="add-form" id="admin-token-form">
-        <input type="text" id="token-email" placeholder="user@example.com" style="width:200px;">
-        <input type="text" id="token-name" placeholder="Token name">
+        <input type="text" id="token-email" placeholder="user@example.com" data-i18n-placeholder="admin.email_placeholder" style="width:200px;">
+        <input type="text" id="token-name" placeholder="Token name" data-i18n-placeholder="admin.tokens.create.name_placeholder">
         <select id="token-max-role">
-            <option value="">No role cap</option>
+            <option value="" data-i18n="admin.tokens.create.no_role_cap">No role cap</option>
         </select>
-        <input type="date" id="token-expires" title="Expiry date (optional)">
-        <button class="btn-primary" id="admin-create-token-btn">Create</button>
+        <input type="date" id="token-expires" title="Expiry date (optional)" data-i18n-title="admin.tokens.create.expires_tip">
+        <button class="btn-primary" id="admin-create-token-btn" data-i18n="admin.tokens.create.submit">Create</button>
     </div>
     <div id="admin-token-reveal" class="token-reveal" style="display:none">
-        <strong>Token created:</strong>
+        <strong data-i18n="admin.tokens.reveal.created">Token created:</strong>
         <code id="admin-token-plaintext"></code>
         <div style="display:inline-flex;gap:0.8em;align-items:center;">
             <button class="btn-small btn-action" id="admin-copy-token-btn">copy to clipboard</button>
-            <button class="btn-small" id="admin-dismiss-token-btn">dismiss</button>
+            <button class="btn-small" id="admin-dismiss-token-btn" data-i18n="admin.tokens.reveal.dismiss">dismiss</button>
         </div>
-        <div class="warning">This token will not be shown again. Copy it now and give it to the user securely.</div>
+        <div class="warning" data-i18n="admin.tokens.reveal.warning">This token will not be shown again. Copy it now and give it to the user securely.</div>
     </div>
 
     </section>
 
     <section data-perm="admin.audit">
-    <h2>Role and User Changes</h2>
-    <div style="margin-bottom:0.5em;color:var(--text-muted);font-size:0.9em;">Roles, role assignments, group mappings and user accounts changed through the web UI or API. CLI changes are in the CLI audit log.</div>
+    <h2 data-i18n="admin.admin_audit.title">Role and User Changes</h2>
+    <div style="margin-bottom:0.5em;color:var(--text-muted);font-size:0.9em;" data-i18n="admin.admin_audit.intro">Roles, role assignments, group mappings and user accounts changed through the web UI or API. CLI changes are in the CLI audit log.</div>
     <table id="admin-audit-table">
-        <thead><tr><th>Time</th><th>By</th><th>Action</th><th>Target</th><th>Details</th></tr></thead>
+        <thead><tr><th data-i18n="admin.audit.col.time">Time</th><th data-i18n="admin.admin_audit.col.by">By</th><th data-i18n="admin.audit.col.action">Action</th><th data-i18n="admin.admin_audit.col.target">Target</th><th data-i18n="admin.audit.col.details">Details</th></tr></thead>
         <tbody id="admin-audit-body"></tbody>
     </table>
-    <div id="no-admin-audit" style="display:none;color:var(--text-muted);margin-top:0.5em;font-size:0.9em;">No changes recorded.</div>
+    <div id="no-admin-audit" style="display:none;color:var(--text-muted);margin-top:0.5em;font-size:0.9em;" data-i18n="admin.admin_audit.empty">No changes recorded.</div>
 
-    <h2>Token Audit Log</h2>
+    <h2 data-i18n="admin.token_audit.title">Token Audit Log</h2>
     <div style="margin-bottom:0.5em;">
-        <input type="text" id="audit-email-filter" placeholder="Filter by email" style="width:200px;">
-        <button class="btn-primary" id="audit-filter-btn" style="padding:0.3em 0.8em;">Filter</button>
+        <input type="text" id="audit-email-filter" placeholder="Filter by email" data-i18n-placeholder="admin.audit.filter_placeholder" style="width:200px;">
+        <button class="btn-primary" id="audit-filter-btn" style="padding:0.3em 0.8em;" data-i18n="admin.audit.filter">Filter</button>
     </div>
     <table id="audit-table">
         <thead><tr>
-            <th>Time</th><th>User</th><th>Token</th><th>Action</th><th>IP</th><th>Details</th>
+            <th data-i18n="admin.audit.col.time">Time</th><th data-i18n="admin.audit.col.user">User</th><th data-i18n="admin.token_audit.col.token">Token</th><th data-i18n="admin.audit.col.action">Action</th><th data-i18n="admin.audit.col.ip">IP</th><th data-i18n="admin.audit.col.details">Details</th>
         </tr></thead>
         <tbody id="audit-body"></tbody>
     </table>
-    <div id="no-audit" style="display:none;color:var(--text-muted);margin-top:0.5em;font-size:0.9em;">No audit events.</div>
+    <div id="no-audit" style="display:none;color:var(--text-muted);margin-top:0.5em;font-size:0.9em;" data-i18n="admin.token_audit.empty">No audit events.</div>
 
-    <h2>Connections Audit Log</h2>
-    <div style="margin-bottom:0.5em;color:var(--text-muted);font-size:0.9em;">
-        Destructive and mutating actions against the Connections address book. Metadata only &mdash; entry field values (passwords, keys) are never logged.
+    <h2 data-i18n="admin.ab_audit.title">Connections Audit Log</h2>
+    <div style="margin-bottom:0.5em;color:var(--text-muted);font-size:0.9em;" data-i18n="admin.ab_audit.intro">
+        Destructive and mutating actions against the Connections address book. Only metadata is logged, never entry field values (passwords, keys).
     </div>
     <div style="margin-bottom:0.5em;">
-        <input type="text" id="ab-audit-email-filter" placeholder="Filter by email" style="width:200px;">
-        <button class="btn-primary" id="ab-audit-filter-btn" style="padding:0.3em 0.8em;">Filter</button>
+        <input type="text" id="ab-audit-email-filter" placeholder="Filter by email" data-i18n-placeholder="admin.audit.filter_placeholder" style="width:200px;">
+        <button class="btn-primary" id="ab-audit-filter-btn" style="padding:0.3em 0.8em;" data-i18n="admin.audit.filter">Filter</button>
     </div>
     <table id="ab-audit-table">
         <thead><tr>
-            <th>Time</th><th>User</th><th>Action</th><th>Scope</th><th>Folder</th><th>Entry</th><th>IP</th><th>Details</th>
+            <th data-i18n="admin.audit.col.time">Time</th><th data-i18n="admin.audit.col.user">User</th><th data-i18n="admin.audit.col.action">Action</th><th data-i18n="admin.ab_audit.col.scope">Scope</th><th data-i18n="admin.ab_audit.col.folder">Folder</th><th data-i18n="admin.ab_audit.col.entry">Entry</th><th data-i18n="admin.audit.col.ip">IP</th><th data-i18n="admin.audit.col.details">Details</th>
         </tr></thead>
         <tbody id="ab-audit-body"></tbody>
     </table>
-    <div id="no-ab-audit" style="display:none;color:var(--text-muted);margin-top:0.5em;font-size:0.9em;">No connections audit events.</div>
+    <div id="no-ab-audit" style="display:none;color:var(--text-muted);margin-top:0.5em;font-size:0.9em;" data-i18n="admin.ab_audit.empty">No connections audit events.</div>
     </section>
 
     <div id="error"></div>
@@ -193,8 +194,10 @@
     <script>
         var _ub=document.getElementById('user-menu-btn');if(_ub)_ub.addEventListener('click',function(e){e.stopPropagation();var m=document.getElementById('user-menu');m.style.display=m.style.display==='block'?'none':'block'});document.addEventListener('click',function(){var m=document.getElementById('user-menu');if(m)m.style.display='none'});
         fetch('/api/auth/status').then(function(r){return r.json()}).then(function(d){
-            if(d.site_title){document.title=d.site_title+' - Admin';document.querySelector('h1').textContent=d.site_title;}
+            document.title=rgT('admin.page_title',{site:d.site_title||'rustguac'},'{site} - Admin');
+            if(d.site_title){document.querySelector('h1').textContent=d.site_title;}
             initTheme(d.theme);
+            rgInitI18n(d && d.i18n);
         });
 
         var apiKey = sessionStorage.getItem('rustguac_api_key');
@@ -255,7 +258,7 @@
             });
             if (selected && !found) {
                 var opt = document.createElement('option');
-                opt.value = selected; opt.textContent = selected + ' (no such role)'; opt.selected = true;
+                opt.value = selected; opt.textContent = rgT('admin.roles.no_such_role', { role: selected }, '{role} (no such role)'); opt.selected = true;
                 sel.appendChild(opt);
             }
         }
@@ -278,7 +281,7 @@
                 if (r.builtin) {
                     var b = document.createElement('span');
                     b.className = 'role-builtin';
-                    b.textContent = 'built-in';
+                    b.textContent = rgT('admin.roles.builtin', null, 'built-in');
                     nameTd.appendChild(b);
                 }
                 if (r.description) {
@@ -291,22 +294,22 @@
                 tr.appendChild(nameTd);
                 var permTd = document.createElement('td');
                 permTd.className = 'role-perms';
-                permTd.textContent = r.name === 'admin' ? 'everything' : ((r.permissions || []).join(' ') || '(none)');
+                permTd.textContent = r.name === 'admin' ? rgT('admin.roles.perms_all', null, 'everything') : ((r.permissions || []).join(' ') || rgT('admin.roles.perms_none', null, '(none)'));
                 tr.appendChild(permTd);
                 var act = document.createElement('td');
                 if (!r.builtin) {
                     var inUse = myRoles.indexOf(r.name) >= 0;
                     var edit = document.createElement('button');
                     edit.className = 'btn-small btn-action';
-                    edit.textContent = 'edit';
+                    edit.textContent = rgT('admin.roles.edit', null, 'edit');
                     edit.disabled = inUse;
-                    if (inUse) edit.title = "You're using this role, so you can't change it.";
+                    if (inUse) edit.title = rgT('admin.roles.in_use_tip', null, "You're using this role, so you can't change it.");
                     edit.addEventListener('click', function() { openRoleForm(r); });
                     act.appendChild(edit);
                     act.appendChild(document.createTextNode(' '));
                     var del = document.createElement('button');
                     del.className = 'btn-small';
-                    del.textContent = 'delete';
+                    del.textContent = rgT('admin.delete', null, 'delete');
                     del.disabled = inUse;
                     del.addEventListener('click', function() { deleteRole(r); });
                     act.appendChild(del);
@@ -318,19 +321,46 @@
 
         // Two starting points from #293, as editable roles.
         var ROLE_TEMPLATES = {
-            'editor': { name: 'connection-editor', display_name: 'Connection editor',
-                description: 'Add, edit and organise connections across every folder, without folder access settings, reports, recordings or admin.',
+            'editor': { name: 'connection-editor', display_name: rgT('admin.roles.template.editor_name', null, 'Connection editor'),
+                description: rgT('admin.roles.template.editor_desc', null, 'Add, edit and organise connections across every folder, without folder access settings, reports, recordings or admin.'),
                 permissions: ['connections.connect', 'connections.edit', 'credentials.self', 'docs.view'] },
-            'connect-only': { name: 'connect-only', display_name: 'Connect only',
-                description: 'See the folders they are given and connect. No credentials, recordings, tokens or docs.',
+            'connect-only': { name: 'connect-only', display_name: rgT('admin.roles.template.connect_only_name', null, 'Connect only'),
+                description: rgT('admin.roles.template.connect_only_desc', null, 'See the folders they are given and connect. No credentials, recordings, tokens or docs.'),
                 permissions: ['connections.connect'] }
         };
 
         var editingRole = null; // name of the role being edited, or null for a new one
 
+        // Permission descriptions, by literal key so they can be translated.
+        // perms.rs has the same English (a test there checks this page).
+        function permDescription(p) {
+            switch (p.name) {
+                case 'connections.connect': return rgT('perm.connections.connect', null, "See folders and entries in Connections and connect to them; list and end own sessions and VDI containers");
+                case 'credentials.self': return rgT('perm.credentials.self', null, "Save own credential variables");
+                case 'connections.adhoc': return rgT('perm.connections.adhoc', null, "Ad-hoc connections to any host (Connect to a host), ad-hoc links and the SSH host-key probe");
+                case 'recordings.view': return rgT('perm.recordings.view', null, "List and play recordings and typescripts");
+                case 'reports.view': return rgT('perm.reports.view', null, "Reports");
+                case 'tokens.self': return rgT('perm.tokens.self', null, "Create and revoke own API tokens");
+                case 'connections.edit': return rgT('perm.connections.edit', null, "Create, edit, move, copy and delete entries and folders, and folder default credentials; sees and connects to every folder");
+                case 'folders.manage_access': return rgT('perm.folders.manage_access', null, "Change who can open a folder");
+                case 'connections.unrestricted': return rgT('perm.connections.unrestricted', null, "Ad-hoc and link sessions skip the ad-hoc policy (network fencing, entry-only options, site limits)");
+                case 'sessions.view_all': return rgT('perm.sessions.view_all', null, "See, thumbnail and end anyone's session");
+                case 'sessions.shadow': return rgT('perm.sessions.shadow', null, "Shadow someone else's session");
+                case 'recordings.delete': return rgT('perm.recordings.delete', null, "Delete recordings");
+                case 'admin.users': return rgT('perm.admin.users', null, "Manage users and the API tokens issued to them");
+                case 'admin.roles': return rgT('perm.admin.roles', null, "Roles, role assignment, and viewing group mappings");
+                case 'admin.audit': return rgT('perm.admin.audit', null, "Audit logs");
+                case 'admin.system': return rgT('perm.admin.system', null, "Detailed system status");
+                case 'docs.view': return rgT('perm.docs.view', null, "Documentation");
+                default: return p.description;
+            }
+        }
+
         function openRoleForm(role) {
             editingRole = role && !role.template ? role.name : null;
-            document.getElementById('role-form-title').textContent = editingRole ? 'Edit role ' + (role.display_name || role.name) : 'New role';
+            document.getElementById('role-form-title').textContent = editingRole
+                ? rgT('admin.roles.form.edit_title', { name: role.display_name || role.name }, 'Edit role {name}')
+                : rgT('admin.roles.form.new_title', null, 'New role');
             var nameEl = document.getElementById('rf-name');
             nameEl.value = role ? role.name : '';
             nameEl.disabled = !!editingRole;
@@ -347,19 +377,19 @@
                 cb.value = p.name;
                 cb.checked = have.indexOf(p.name) >= 0;
                 // Nobody grants what they don't hold; the server refuses it too.
-                if (!can(p.name)) { cb.disabled = true; lab.title = "You don't hold this permission, so you can't grant it."; }
+                if (!can(p.name)) { cb.disabled = true; lab.title = rgT('admin.roles.form.not_held_tip', null, "You don't hold this permission, so you can't grant it."); }
                 lab.appendChild(cb);
                 var text = document.createElement('span');
                 var code = document.createElement('code');
                 code.textContent = p.name;
                 text.appendChild(code);
-                text.appendChild(document.createTextNode(' ' + p.description));
+                text.appendChild(document.createTextNode(' ' + permDescription(p)));
                 if (p.sensitive) {
                     var w = document.createElement('div');
                     w.className = 'warn';
                     w.textContent = p.name === 'folders.manage_access'
-                        ? 'Anyone with this can give themselves any folder.'
-                        : 'Close to full admin: grant with care.';
+                        ? rgT('admin.roles.form.warn_manage_access', null, 'Anyone with this can give themselves any folder.')
+                        : rgT('admin.roles.form.warn_sensitive', null, 'Close to full admin: grant with care.');
                     text.appendChild(w);
                 }
                 lab.appendChild(text);
@@ -394,7 +424,7 @@
                 credentials: 'same-origin',
                 body: JSON.stringify(body)
             }).then(function(res) {
-                if (!res.ok) return res.json().then(function(d) { showError(d.error || 'Failed to save role'); });
+                if (!res.ok) return res.json().then(function(d) { showError(d.error || rgT('admin.roles.save_failed', null, 'Failed to save role')); });
                 document.getElementById('role-form').style.display = 'none';
                 refreshRoles();
             });
@@ -412,7 +442,7 @@
         function deleteRole(r, reassignTo) {
             var label = r.display_name || r.name;
             var go = reassignTo ? Promise.resolve(true)
-                : rgConfirm('Delete role ' + label + '?', { danger: true, confirmText: 'Delete' });
+                : rgConfirm(rgT('admin.roles.delete_confirm', { name: label }, 'Delete role {name}?'), { danger: true, confirmText: rgT('admin.confirm_delete', null, 'Delete') });
             go.then(function(ok) {
                 if (!ok) return;
                 var url = '/api/admin/roles/' + encodeURIComponent(r.name) + (reassignTo ? '?reassign_to=' + encodeURIComponent(reassignTo) : '');
@@ -424,7 +454,7 @@
                             // In use: offer to move its users, mappings and token caps.
                             pickReassign(r, d.usage);
                         } else {
-                            showError(d.error || 'Failed to delete role');
+                            showError(d.error || rgT('admin.roles.delete_failed', null, 'Failed to delete role'));
                         }
                     });
                 });
@@ -434,21 +464,22 @@
         function pickReassign(r, usage) {
             var panel = document.getElementById('role-form');
             panel.style.display = '';
-            document.getElementById('role-form-title').textContent = 'Role ' + (r.display_name || r.name) + ' is in use';
+            document.getElementById('role-form-title').textContent = rgT('admin.roles.in_use_title', { name: r.display_name || r.name }, 'Role {name} is in use');
             var box = document.getElementById('rf-perms');
             box.innerHTML = '';
             var p = document.createElement('div');
             p.style.gridColumn = '1 / -1';
-            p.textContent = 'Used by ' + usage.users.length + ' user(s), ' + usage.mappings.length + ' group mapping(s) and ' +
-                usage.token_caps + ' token cap(s)' + ((usage.api_keys || []).length ? ', ' + usage.api_keys.length + ' API key(s)' : '') +
-                '. Move them to another role, then delete it:';
+            var used = { users: usage.users.length, mappings: usage.mappings.length, caps: usage.token_caps, keys: (usage.api_keys || []).length };
+            p.textContent = used.keys
+                ? rgT('admin.roles.in_use_detail_keys', used, 'Used by {users} user(s), {mappings} group mapping(s) and {caps} token cap(s), {keys} API key(s). Move them to another role, then delete it:')
+                : rgT('admin.roles.in_use_detail', used, 'Used by {users} user(s), {mappings} group mapping(s) and {caps} token cap(s). Move them to another role, then delete it:');
             box.appendChild(p);
             var sel = document.createElement('select');
             allRoles.forEach(function(x) { if (x.name !== r.name) sel.appendChild(roleOption(x, x.name === 'viewer')); });
             box.appendChild(sel);
             var go = document.createElement('button');
             go.className = 'btn-small';
-            go.textContent = 'Move and delete';
+            go.textContent = rgT('admin.roles.move_and_delete', null, 'Move and delete');
             go.addEventListener('click', function() { panel.style.display = 'none'; deleteRole(r, sel.value); });
             box.appendChild(go);
             ['rf-name', 'rf-display', 'rf-desc'].forEach(function(id) { document.getElementById(id).parentNode.style.display = 'none'; });
@@ -470,7 +501,9 @@
             .then(function(a) {
                 panel.innerHTML = '';
                 var h = document.createElement('h3');
-                h.textContent = 'Effective access: ' + a.email + (a.disabled ? ' (disabled)' : '');
+                h.textContent = a.disabled
+                    ? rgT('admin.access.title_disabled', { email: a.email }, 'Effective access: {email} (disabled)')
+                    : rgT('admin.access.title', { email: a.email }, 'Effective access: {email}');
                 panel.appendChild(h);
                 var line = function(text, cls) {
                     var d = document.createElement('div');
@@ -478,13 +511,17 @@
                     d.textContent = text;
                     panel.appendChild(d);
                 };
-                line('Own role: ' + roleLabel(a.direct_role) + (a.direct_role_in_effect ? '' : ' (not in effect: a group mapping applies)'));
+                line(a.direct_role_in_effect
+                    ? rgT('admin.access.own_role', { role: roleLabel(a.direct_role) }, 'Own role: {role}')
+                    : rgT('admin.access.own_role_overridden', { role: roleLabel(a.direct_role) }, 'Own role: {role} (not in effect: a group mapping applies)'));
                 if (a.group_roles.length) {
-                    line('From groups' + (a.groups_as_of ? ' (as of last login, ' + localTime(a.groups_as_of) + ')' : '') + ':');
+                    line(a.groups_as_of
+                        ? rgT('admin.access.from_groups_as_of', { time: localTime(a.groups_as_of) }, 'From groups (as of last login, {time}):')
+                        : rgT('admin.access.from_groups', null, 'From groups:'));
                     a.group_roles.forEach(function(g) { line('  ' + g.group + ' \u2192 ' + roleLabel(g.role), 'muted'); });
                 }
-                line('Roles in effect: ' + a.roles.map(roleLabel).join(', '));
-                if (!a.permissions.length) line('No permissions.', 'muted');
+                line(rgT('admin.access.roles_in_effect', { roles: a.roles.map(roleLabel).join(', ') }, 'Roles in effect: {roles}'));
+                if (!a.permissions.length) line(rgT('admin.access.no_permissions', null, 'No permissions.'), 'muted');
                 a.permissions.forEach(function(p) {
                     var row = document.createElement('div');
                     row.className = 'perm-row';
@@ -493,21 +530,21 @@
                     n.textContent = p.permission;
                     var by = document.createElement('span');
                     by.className = 'muted';
-                    by.textContent = 'from ' + p.roles.map(roleLabel).join(', ');
+                    by.textContent = rgT('admin.access.granted_by', { roles: p.roles.map(roleLabel).join(', ') }, 'from {roles}');
                     row.appendChild(n);
                     row.appendChild(by);
                     panel.appendChild(row);
                 });
                 var close = document.createElement('button');
                 close.className = 'btn-small';
-                close.textContent = 'close';
+                close.textContent = rgT('admin.access.close', null, 'close');
                 close.style.marginTop = '0.5em';
                 close.addEventListener('click', function() { panel.style.display = 'none'; });
                 panel.appendChild(close);
                 panel.style.display = '';
                 panel.scrollIntoView({ block: 'nearest' });
             })
-            .catch(function() { showError('Failed to read access'); });
+            .catch(function() { showError(rgT('admin.access.load_failed', null, 'Failed to read access')); });
         }
 
         function loadAdminAudit() {
@@ -564,21 +601,26 @@
                 if (!d) return;
                 document.getElementById('ss-version').textContent = 'v' + d.version;
                 document.getElementById('ss-active').textContent = d.sessions.active;
-                document.getElementById('ss-sessions-detail').textContent = d.sessions.pending + ' pending, ' + d.sessions.total_current + ' total';
+                document.getElementById('ss-sessions-detail').textContent = rgT('admin.system.sessions_detail', { pending: d.sessions.pending, total: d.sessions.total_current }, '{pending} pending, {total} total');
                 document.getElementById('ss-users').textContent = d.users.count;
                 document.getElementById('ss-history').textContent = d.history.total_sessions.toLocaleString();
                 document.getElementById('ss-recordings').textContent = d.recordings.count;
-                document.getElementById('ss-rec-detail').textContent = d.recordings.size_mb + ' MB';
+                document.getElementById('ss-rec-detail').textContent = rgT('admin.system.recordings_size', { size: d.recordings.size_mb }, '{size} MB');
                 document.getElementById('ss-disk').textContent = d.recordings.disk_usage_pct + '%';
-                var vault = d.vault.configured ? (d.vault.connected ? 'Connected' : 'Disconnected') : 'Not configured';
+                var vault = d.vault.configured
+                    ? (d.vault.connected ? rgT('admin.system.vault_connected', null, 'Connected') : rgT('admin.system.vault_disconnected', null, 'Disconnected'))
+                    : rgT('admin.system.vault_not_configured', null, 'Not configured');
                 document.getElementById('ss-vault').textContent = vault;
                 document.getElementById('ss-vault').style.color = d.vault.connected ? 'var(--accent)' : (d.vault.configured ? 'var(--primary)' : 'var(--text-dim)');
-                var feat = '';
-                feat += '<span class="feat-tag ' + (d.features.oidc ? 'feat-on' : 'feat-off') + '">OIDC</span>';
-                feat += '<span class="feat-tag ' + (d.features.drive ? 'feat-on' : 'feat-off') + '">Drive</span>';
-                feat += '<span class="feat-tag ' + (d.features.tls ? 'feat-on' : 'feat-off') + '">TLS</span>';
-                feat += '<span class="feat-tag ' + (d.vault.configured ? 'feat-on' : 'feat-off') + '">Vault</span>';
-                document.getElementById('ss-features').innerHTML = feat;
+                var featEl = document.getElementById('ss-features');
+                featEl.innerHTML = '';
+                [['OIDC', d.features.oidc], [rgT('admin.system.feature_drive', null, 'Drive'), d.features.drive],
+                 ['TLS', d.features.tls], ['Vault', d.vault.configured]].forEach(function(f) {
+                    var tag = document.createElement('span');
+                    tag.className = 'feat-tag ' + (f[1] ? 'feat-on' : 'feat-off');
+                    tag.textContent = f[0];
+                    featEl.appendChild(tag);
+                });
             });
             loadWebStatus();
         }
@@ -590,32 +632,48 @@
             .then(function(w) {
                 if (!w) return;
                 var c = w.container, h = w.host;
-                var modeName = w.default_mode === 'host' ? 'Host' : 'Containers';
+                var modeName = w.default_mode === 'host' ? rgT('admin.web.mode_host', null, 'Host') : rgT('admin.web.mode_containers', null, 'Containers');
                 var valueEl = document.getElementById('ss-web');
                 valueEl.textContent = modeName + ' (' + w.default_browser + ')';
                 var detail = [];
-                detail.push('Containers: ' + (c.runtime ? c.runtime : 'unavailable'));
-                detail.push('Host: ' + (!w.allow_host_mode ? 'off' : (h.ready ? 'available' : 'missing parts')));
-                detail.push('Proxy: ' + w.default_proxy + (w.proxy_filter ? '' : ' (unfiltered)'));
+                detail.push(c.runtime
+                    ? rgT('admin.web.containers_runtime', { runtime: c.runtime }, 'Containers: {runtime}')
+                    : rgT('admin.web.containers_unavailable', null, 'Containers: unavailable'));
+                detail.push(!w.allow_host_mode ? rgT('admin.web.host_off', null, 'Host: off')
+                    : (h.ready ? rgT('admin.web.host_available', null, 'Host: available') : rgT('admin.web.host_missing', null, 'Host: missing parts')));
+                detail.push(w.proxy_filter
+                    ? rgT('admin.web.proxy', { proxy: w.default_proxy }, 'Proxy: {proxy}')
+                    : rgT('admin.web.proxy_unfiltered', { proxy: w.default_proxy }, 'Proxy: {proxy} (unfiltered)'));
                 detail.push(w.idle_timeout_mins > 0
-                    ? 'Kept after disconnect: ' + w.idle_timeout_mins + ' min (' + w.kept + ' now)'
-                    : 'Not kept after disconnect');
+                    ? rgT('admin.web.kept', { mins: w.idle_timeout_mins, kept: w.kept }, 'Kept after disconnect: {mins} min ({kept} now)')
+                    : rgT('admin.web.not_kept', null, 'Not kept after disconnect'));
                 document.getElementById('ss-web-detail').textContent = detail.join(' \u00b7 ');
                 var warn = [];
                 if (!w.configured) {
-                    warn.push('config.toml has no [web] section. Since 1.16 web sessions run in containers by default (Docker, with the rustguac user in the docker group). To keep running Chromium on this machine as before, add [web] with default_mode = "host". Adding a [web] section, even an empty one, hides this note.');
+                    warn.push(rgT('admin.web.warn_no_config', null, 'config.toml has no [web] section. Since 1.16 web sessions run in containers by default (Docker, with the rustguac user in the docker group). To keep running Chromium on this machine as before, add [web] with default_mode = "host". Adding a [web] section, even an empty one, hides this note.'));
                 }
                 if (!c.runtime) {
-                    warn.push((w.default_mode === 'container' ? 'Web sessions run in containers by default, but the container runtime is not reachable: ' : 'Container mode is unavailable: ') + (c.error || 'unknown error') + '.');
+                    var cErr = { error: c.error || rgT('admin.web.unknown_error', null, 'unknown error') };
+                    warn.push(w.default_mode === 'container'
+                        ? rgT('admin.web.warn_runtime_default', cErr, 'Web sessions run in containers by default, but the container runtime is not reachable: {error}.')
+                        : rgT('admin.web.warn_runtime', cErr, 'Container mode is unavailable: {error}.'));
                 } else {
                     var missing = c.images.filter(function(i) { return !i.present; }).map(function(i) { return i.image; });
-                    if (missing.length) warn.push('Not pulled yet: ' + missing.join(', ') + (c.ready ? ' (pulled on first use).' : '. Pull them, or set [web] pull_images = true.'));
+                    if (missing.length) warn.push(c.ready
+                        ? rgT('admin.web.warn_not_pulled', { images: missing.join(', ') }, 'Not pulled yet: {images} (pulled on first use).')
+                        : rgT('admin.web.warn_not_pulled_pull', { images: missing.join(', ') }, 'Not pulled yet: {images}. Pull them, or set [web] pull_images = true.'));
                 }
                 if (w.allow_host_mode && !h.ready) {
                     var parts = [];
                     if (!h.xvnc.found) parts.push(h.xvnc.path);
                     if (!h.chromium.found) parts.push(h.chromium.path);
-                    warn.push((w.default_mode === 'host' ? 'Web sessions run on this host by default, but ' : 'Host mode is allowed, but ') + parts.join(' and ') + (parts.length > 1 ? ' are' : ' is') + ' missing.');
+                    var missingParts = {
+                        count: parts.length,
+                        parts: parts.length === 2 ? rgT('admin.web.parts_pair', { first: parts[0], second: parts[1] }, '{first} and {second}') : (parts[0] || '')
+                    };
+                    warn.push(w.default_mode === 'host'
+                        ? rgT('admin.web.warn_host_default', missingParts, { one: 'Web sessions run on this host by default, but {parts} is missing.', other: 'Web sessions run on this host by default, but {parts} are missing.' })
+                        : rgT('admin.web.warn_host', missingParts, { one: 'Host mode is allowed, but {parts} is missing.', other: 'Host mode is allowed, but {parts} are missing.' }));
                 }
                 var ok = (w.default_mode === 'container' ? c.ready : h.ready);
                 valueEl.style.color = ok ? 'var(--accent)' : 'var(--primary)';
@@ -688,26 +746,26 @@
 
                     // Status
                     var statusTd = document.createElement('td');
-                    statusTd.textContent = u.disabled ? 'disabled' : 'active';
+                    statusTd.textContent = u.disabled ? rgT('admin.users.status_disabled', null, 'disabled') : rgT('admin.users.status_active', null, 'active');
                     statusTd.className = u.disabled ? 'status-disabled' : 'status-active';
                     tr.appendChild(statusTd);
 
-                    tr.appendChild(td(u.last_login_at ? localTime(u.last_login_at) : 'never'));
+                    tr.appendChild(td(u.last_login_at ? localTime(u.last_login_at) : rgT('admin.users.never_logged_in', null, 'never')));
 
                     // Actions
                     var actTd = document.createElement('td');
 
                     var accessBtn = document.createElement('button');
                     accessBtn.className = 'btn-small btn-action';
-                    accessBtn.textContent = 'access';
-                    accessBtn.title = 'What this user can do, and why';
+                    accessBtn.textContent = rgT('admin.users.access', null, 'access');
+                    accessBtn.title = rgT('admin.users.access_tip', null, 'What this user can do, and why');
                     accessBtn.addEventListener('click', (function(email) { return function() { showAccess(email); }; })(u.email));
                     actTd.appendChild(accessBtn);
                     actTd.appendChild(document.createTextNode(' '));
 
                     var toggleBtn = document.createElement('button');
                     toggleBtn.className = 'btn-small btn-action';
-                    toggleBtn.textContent = u.disabled ? 'enable' : 'disable';
+                    toggleBtn.textContent = u.disabled ? rgT('admin.users.enable', null, 'enable') : rgT('admin.users.disable', null, 'disable');
                     toggleBtn.addEventListener('click', (function(email, disabled) {
                         return function() {
                             var action = disabled ? 'enable' : 'disable';
@@ -723,13 +781,13 @@
 
                     var logoutBtn = document.createElement('button');
                     logoutBtn.className = 'btn-small btn-action';
-                    logoutBtn.textContent = 'force-logout';
+                    logoutBtn.textContent = rgT('admin.users.force_logout', null, 'force-logout');
                     logoutBtn.addEventListener('click', (function(email) {
                         return function() {
                             fetch('/api/users/' + encodeURIComponent(email) + '/sessions', {
                                 method: 'DELETE', headers: apiHeaders(), credentials: 'same-origin'
                             }).then(function(res) { return res.json(); }).then(function(d) {
-                                if (d.sessions_revoked !== undefined) showError('Revoked ' + d.sessions_revoked + ' session(s)');
+                                if (d.sessions_revoked !== undefined) showError(rgT('admin.users.sessions_revoked', { count: d.sessions_revoked }, 'Revoked {count} session(s)'));
                             });
                         };
                     })(u.email));
@@ -738,10 +796,10 @@
 
                     var delBtn = document.createElement('button');
                     delBtn.className = 'btn-small';
-                    delBtn.textContent = 'delete';
+                    delBtn.textContent = rgT('admin.delete', null, 'delete');
                     delBtn.addEventListener('click', (function(email) {
                         return function() {
-                            rgConfirm('Delete user ' + email + '?', { danger: true, confirmText: 'Delete' }).then(function(ok) {
+                            rgConfirm(rgT('admin.users.delete_confirm', { email: email }, 'Delete user {email}?'), { danger: true, confirmText: rgT('admin.confirm_delete', null, 'Delete') }).then(function(ok) {
                                 if (!ok) return;
                                 fetch('/api/users/' + encodeURIComponent(email), {
                                     method: 'DELETE', headers: apiHeaders(), credentials: 'same-origin'
@@ -763,7 +821,7 @@
             var email = document.getElementById('new-user-email').value.trim();
             var name = document.getElementById('new-user-name').value.trim();
             var role = document.getElementById('new-user-role').value;
-            if (!email) { showError('Email is required'); return; }
+            if (!email) { showError(rgT('admin.users.email_required', null, 'Email is required')); return; }
 
             fetch('/api/users', {
                 method: 'POST',
@@ -837,7 +895,7 @@
                     var actTd = document.createElement('td');
                     var delBtn = document.createElement('button');
                     delBtn.className = 'btn-small';
-                    delBtn.textContent = 'delete';
+                    delBtn.textContent = rgT('admin.delete', null, 'delete');
                     delBtn.addEventListener('click', (function(id) {
                         return function() {
                             fetch('/api/admin/group-mappings/' + id, {
@@ -858,7 +916,7 @@
         document.getElementById('add-mapping-btn').addEventListener('click', function() {
             var group = document.getElementById('new-group').value.trim();
             var role = document.getElementById('new-role').value;
-            if (!group) { showError('Group name is required'); return; }
+            if (!group) { showError(rgT('admin.mappings.group_required', null, 'Group name is required')); return; }
 
             fetch('/api/admin/group-mappings', {
                 method: 'POST',
@@ -900,20 +958,20 @@
 
                     tr.appendChild(td(t.email || ''));
                     tr.appendChild(td(t.name));
-                    tr.appendChild(td(t.max_role || 'none'));
-                    tr.appendChild(td(t.expires_at ? t.expires_at.substring(0, 10) : 'never'));
+                    tr.appendChild(td(t.max_role || rgT('admin.tokens.no_cap', null, 'none')));
+                    tr.appendChild(td(t.expires_at ? t.expires_at.substring(0, 10) : rgT('admin.tokens.never_expires', null, 'never')));
                     tr.appendChild(td(t.created_at ? t.created_at.substring(0, 10) : ''));
-                    tr.appendChild(td(t.last_used_at ? localTime(t.last_used_at) : 'never'));
+                    tr.appendChild(td(t.last_used_at ? localTime(t.last_used_at) : rgT('admin.tokens.never_used', null, 'never')));
 
                     var statusTd = document.createElement('td');
                     if (t.disabled) {
-                        statusTd.textContent = 'disabled';
+                        statusTd.textContent = rgT('admin.tokens.status_disabled', null, 'disabled');
                         statusTd.className = 'status-disabled';
                     } else if (expired) {
-                        statusTd.textContent = 'expired';
+                        statusTd.textContent = rgT('admin.tokens.status_expired', null, 'expired');
                         statusTd.className = 'status-expired';
                     } else {
-                        statusTd.textContent = 'active';
+                        statusTd.textContent = rgT('admin.tokens.status_active', null, 'active');
                         statusTd.className = 'status-active';
                     }
                     tr.appendChild(statusTd);
@@ -921,10 +979,10 @@
                     var actTd = document.createElement('td');
                     var revokeBtn = document.createElement('button');
                     revokeBtn.className = 'btn-small';
-                    revokeBtn.textContent = 'revoke';
+                    revokeBtn.textContent = rgT('admin.tokens.revoke', null, 'revoke');
                     revokeBtn.addEventListener('click', (function(id, name, email) {
                         return function() {
-                            rgConfirm('Revoke token "' + name + '" for ' + email + '?', { danger: true, confirmText: 'Revoke' }).then(function(ok) {
+                            rgConfirm(rgT('admin.tokens.revoke_confirm', { name: name, email: email }, 'Revoke token "{name}" for {email}?'), { danger: true, confirmText: rgT('admin.tokens.revoke_confirm_button', null, 'Revoke') }).then(function(ok) {
                                 if (!ok) return;
                                 fetch('/api/admin/user-tokens/' + id, {
                                     method: 'DELETE',
@@ -945,14 +1003,14 @@
                     tbody.appendChild(tr);
                 });
             })
-            .catch(function(e) { showError('Failed to load tokens'); });
+            .catch(function(e) { showError(rgT('admin.tokens.load_failed', null, 'Failed to load tokens')); });
         }
 
         document.getElementById('admin-create-token-btn').addEventListener('click', function() {
             var email = document.getElementById('token-email').value.trim();
             var name = document.getElementById('token-name').value.trim();
-            if (!email) { showError('User email is required'); return; }
-            if (!name) { showError('Token name is required'); return; }
+            if (!email) { showError(rgT('admin.tokens.email_required', null, 'User email is required')); return; }
+            if (!name) { showError(rgT('admin.tokens.name_required', null, 'Token name is required')); return; }
 
             var maxRole = document.getElementById('token-max-role').value || undefined;
             var expiresInput = document.getElementById('token-expires').value;
@@ -991,13 +1049,15 @@
             .finally(function() { btn.disabled = false; });
         });
 
+        var copyLabel = rgT('admin.tokens.reveal.copy', null, 'copy to clipboard');
+        document.getElementById('admin-copy-token-btn').textContent = copyLabel;
         document.getElementById('admin-copy-token-btn').addEventListener('click', function() {
             var token = document.getElementById('admin-token-plaintext').textContent;
             var btn = document.getElementById('admin-copy-token-btn');
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(token).then(function() {
-                    btn.textContent = 'copied!';
-                    setTimeout(function() { btn.textContent = 'copy to clipboard'; }, 2000);
+                    btn.textContent = rgT('admin.tokens.reveal.copied', null, 'copied!');
+                    setTimeout(function() { btn.textContent = copyLabel; }, 2000);
                 }).catch(function() {
                     fallbackCopy(token, btn);
                 });
@@ -1015,8 +1075,8 @@
             ta.select();
             document.execCommand('copy');
             document.body.removeChild(ta);
-            btn.textContent = 'copied!';
-            setTimeout(function() { btn.textContent = 'copy to clipboard'; }, 2000);
+            btn.textContent = rgT('admin.tokens.reveal.copied', null, 'copied!');
+            setTimeout(function() { btn.textContent = copyLabel; }, 2000);
         }
 
         document.getElementById('admin-dismiss-token-btn').addEventListener('click', function() {
@@ -1063,7 +1123,7 @@
                     tbody.appendChild(tr);
                 });
             })
-            .catch(function() { showError('Failed to load audit log'); });
+            .catch(function() { showError(rgT('admin.token_audit.load_failed', null, 'Failed to load audit log')); });
         }
 
         document.getElementById('audit-filter-btn').addEventListener('click', function() {
@@ -1112,7 +1172,7 @@
                     tbody.appendChild(tr);
                 });
             })
-            .catch(function() { showError('Failed to load connections audit log'); });
+            .catch(function() { showError(rgT('admin.ab_audit.load_failed', null, 'Failed to load connections audit log')); });
         }
 
         document.getElementById('ab-audit-filter-btn').addEventListener('click', function() {

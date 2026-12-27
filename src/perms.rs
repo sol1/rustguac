@@ -234,6 +234,17 @@ pub fn role_perms(role: &str) -> PermSet {
 mod tests {
     use super::*;
 
+    /// The Admin page translates permission descriptions by key, with the
+    /// English here as the fallback, so each must match word for word.
+    #[test]
+    fn admin_page_has_every_permission_description() {
+        let page = include_str!("../static/admin.html");
+        for p in PermSet::all().iter() {
+            let call = format!("rgT('perm.{}', null, \"{}\")", p.name(), p.description());
+            assert!(page.contains(&call), "static/admin.html lacks {call}");
+        }
+    }
+
     #[test]
     fn names_are_unique() {
         let mut seen = std::collections::HashSet::new();

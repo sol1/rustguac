@@ -21,6 +21,7 @@
         #sessions td.owner-self { color: var(--text-muted); }
         #sessions td.owner-other { color: var(--accent); font-weight: bold; }
     </style>
+    <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
 </head>
 <body>
@@ -29,31 +30,31 @@
         <h1>rustguac</h1>
     </div>
     <nav>
-        <a href="/connections.html">Connections</a>
-        <a href="/sessions.html" class="active" id="sessions-link" data-perm="connections.adhoc">Sessions</a>
-        <a href="/recordings.html" data-perm="recordings.view">Recordings</a>
-        <a href="/reports.html" id="reports-link" data-perm="reports.view">Reports</a>
-        <a href="/docs.html">Docs</a>
-        <a href="/tokens.html" id="tokens-link" data-perm="tokens.self">Tokens</a>
-        <a href="/admin.html" id="admin-link" data-perm="admin.users">Admin</a>
-        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables"><span class="nav-key">&#128273;</span> Credentials</a>
-        <span id="user-menu-wrapper"><a href="#" id="logout-item">Logout</a><span id="user-menu-btn" title="Preferences">&#9881; Settings</span><div id="user-menu"><div class="um-section-label">Theme</div><div id="um-theme-list"></div></div></span>
+        <a href="/connections.html" data-i18n="nav.connections">Connections</a>
+        <a href="/sessions.html" class="active" id="sessions-link" data-perm="connections.adhoc" data-i18n="nav.sessions">Sessions</a>
+        <a href="/recordings.html" data-perm="recordings.view" data-i18n="nav.recordings">Recordings</a>
+        <a href="/reports.html" id="reports-link" data-perm="reports.view" data-i18n="nav.reports">Reports</a>
+        <a href="/docs.html" data-i18n="nav.docs">Docs</a>
+        <a href="/tokens.html" id="tokens-link" data-perm="tokens.self" data-i18n="nav.tokens">Tokens</a>
+        <a href="/admin.html" id="admin-link" data-perm="admin.users" data-i18n="nav.admin">Admin</a>
+        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
+        <span id="user-menu-wrapper"><a href="#" id="logout-item" data-i18n="nav.logout">Logout</a><span id="user-menu-btn" title="Preferences" data-i18n-title="nav.settings_tip">&#9881; <span data-i18n="nav.settings">Settings</span></span><div id="user-menu"><div class="um-section-label" data-i18n="settings.theme">Theme</div><div id="um-theme-list"></div></div></span>
     </nav>
 
     <div id="adhoc-notice" style="display:none;background:var(--surface);padding:1em 1.5em;border-radius:6px;max-width:400px;margin:1.5em 0;color:var(--text-muted);">
-        Use the <a href="/connections.html">Connections</a> to connect to saved entries.
+        <span data-i18n="sessions.adhoc_notice">Use the <a href="/connections.html" data-i18n-slot="link" data-i18n="nav.connections">Connections</a> to connect to saved entries.</span>
     </div>
 
     <div id="sessions">
         <div class="list-tools">
-            <input type="text" id="session-search" class="list-search" placeholder="Search sessions (user, host, owner, ID&#8230;)">
+            <input type="text" id="session-search" class="list-search" placeholder="Search sessions (user, host, owner, ID&#8230;)" data-i18n-placeholder="sessions.search">
             <div id="session-filters"></div>
         </div>
         <div id="error" role="alert"></div>
         <span class="section-count" id="session-counts" style="display:none"></span>
         <table>
             <thead><tr>
-                <th>ID</th><th>Type</th><th>Host</th><th>User</th><th>Owner</th><th>Status</th><th>Viewers</th><th></th><th></th>
+                <th data-i18n="sessions.field.id">ID</th><th data-i18n="sessions.field.type">Type</th><th data-i18n="sessions.field.host">Host</th><th data-i18n="sessions.field.user">User</th><th data-i18n="sessions.field.owner">Owner</th><th data-i18n="sessions.field.status">Status</th><th data-i18n="sessions.field.viewers">Viewers</th><th></th><th></th>
             </tr></thead>
             <tbody id="session-list"></tbody>
         </table>
@@ -64,9 +65,11 @@
     <script>
         var _ub=document.getElementById('user-menu-btn');if(_ub)_ub.addEventListener('click',function(e){e.stopPropagation();var m=document.getElementById('user-menu');m.style.display=m.style.display==='block'?'none':'block'});document.addEventListener('click',function(){var m=document.getElementById('user-menu');if(m)m.style.display='none'});
         fetch('/api/auth/status').then(function(r){return r.json()}).then(function(d){
-            if(d.site_title){document.title=d.site_title+' - Sessions';document.querySelector('h1').textContent=d.site_title;}
+            if(d.site_title){document.title=rgT('sessions.page_title', { site: d.site_title }, '{site} - Sessions');document.querySelector('h1').textContent=d.site_title;}
             initTheme(d.theme);
+            rgInitI18n(d && d.i18n);
         });
+        document.title = rgT('sessions.page_title', { site: 'rustguac' }, '{site} - Sessions');
         var apiKey = sessionStorage.getItem('rustguac_api_key');
 
         // Check auth and role
@@ -75,18 +78,19 @@
         // Permissions come from /api/me, including custom roles and scoped keys.
         var myPerms = [];
         function can(p) { return myPerms.indexOf(p) >= 0; }
+        var permErrorText = rgT('sessions.perm_error', null, 'Failed to load session permissions. Retrying...');
         var sessionIdentityReady = false;
         var sessionIdentityLoading = false;
         function sessionIdentityLoaded() {
             sessionIdentityReady = true;
             var error = document.getElementById('error');
-            if (error.textContent === 'Failed to load session permissions. Retrying...') error.textContent = '';
+            if (error.textContent === permErrorText) error.textContent = '';
             // Sessions and identity load independently. Paint cached sessions
             // immediately once ownership/permissions are known.
             if (lastSessionList) renderSessionList(lastSessionList);
         }
         function sessionIdentityFailed() {
-            document.getElementById('error').textContent = 'Failed to load session permissions. Retrying...';
+            document.getElementById('error').textContent = permErrorText;
         }
         function checkRole() {
             if (sessionIdentityReady || sessionIdentityLoading) return;
@@ -161,11 +165,11 @@
             mount: document.getElementById('session-filters'),
             id: 'sessions',
             facets: [
-                { key: 'type', label: 'Type', value: function(s) { return s.session_type; },
+                { key: 'type', label: rgT('sessions.field.type', null, 'Type'), value: function(s) { return s.session_type; },
                   render: function(v) { return '<span class="type-badge type-' + v.replace(/[^a-z0-9-]/gi, '') + '">' + v.replace(/[<>&]/g, '') + '</span>'; } },
-                { key: 'user', label: 'User', value: function(s) { return s.username; } },
-                { key: 'owner', label: 'Owner', value: function(s) { return s.created_by; } },
-                { key: 'status', label: 'Status', value: function(s) { return s.status; } }
+                { key: 'user', label: rgT('sessions.field.user', null, 'User'), value: function(s) { return s.username; } },
+                { key: 'owner', label: rgT('sessions.field.owner', null, 'Owner'), value: function(s) { return s.created_by; } },
+                { key: 'status', label: rgT('sessions.field.status', null, 'Status'), value: function(s) { return s.status; } }
             ],
             onChange: function() { if (lastSessionList) renderSessionList(lastSessionList); }
         });
@@ -232,21 +236,21 @@
 
                     var tdOpen = document.createElement('td');
                     if (isActive && isOwn) {
-                        tdOpen.appendChild(h('a', 'open', { href: s.client_url, target: '_blank' }));
+                        tdOpen.appendChild(h('a', rgT('sessions.open', null, 'open'), { href: s.client_url, target: '_blank' }));
                     } else if (canShadow) {
-                        tdOpen.appendChild(h('a', 'watch', {
+                        tdOpen.appendChild(h('a', rgT('sessions.watch', null, 'watch'), {
                             href: '#',
                             'class': 'shadow-link',
                             'data-shadow': s.session_id,
                             'data-read-only': 'true',
-                            title: 'Join this session as a view-only viewer (10 min token, audit-logged)'
+                            title: rgT('sessions.watch_tip', null, 'Join this session as a view-only viewer (10 min token, audit-logged)')
                         }));
                         tdOpen.appendChild(document.createTextNode(' '));
-                        tdOpen.appendChild(h('a', 'shadow', {
+                        tdOpen.appendChild(h('a', rgT('sessions.shadow', null, 'shadow'), {
                             href: '#',
                             'class': 'shadow-link',
                             'data-shadow': s.session_id,
-                            title: 'Join this session with keyboard and mouse control (10 min token, audit-logged)'
+                            title: rgT('sessions.shadow_tip', null, 'Join this session with keyboard and mouse control (10 min token, audit-logged)')
                         }));
                     }
                     tr.appendChild(tdOpen);
@@ -255,7 +259,7 @@
                     var canDelete = isOwn || can('sessions.view_all');
                     var tdDel = document.createElement('td');
                     if (canDelete) {
-                        tdDel.appendChild(h('button', 'delete', { 'class': 'btn-small', 'data-delete': s.session_id }));
+                        tdDel.appendChild(h('button', rgT('sessions.delete', null, 'delete'), { 'class': 'btn-small', 'data-delete': s.session_id }));
                     }
                     tr.appendChild(tdDel);
 
@@ -266,12 +270,12 @@
                 // "3 active" when caller only sees their own.
                 if (sessions.length === 0 && allSessions.length > 0) {
                     empty.style.display = '';
-                    empty.textContent = 'No sessions match the current filters.';
+                    empty.textContent = rgT('sessions.no_match', null, 'No sessions match the current filters.');
                 } else if (activeCount === 0) {
                     empty.style.display = '';
                     empty.textContent = can('sessions.view_all')
-                        ? 'No active sessions.'
-                        : 'No active sessions. Use Connections to connect to a saved entry, or Connect to a host for an ad-hoc connection.';
+                        ? rgT('sessions.none_active', null, 'No active sessions.')
+                        : rgT('sessions.none_active_hint', null, 'No active sessions. Use Connections to connect to a saved entry, or Connect to a host for an ad-hoc connection.');
                 } else {
                     empty.style.display = 'none';
                 }
@@ -285,9 +289,13 @@
                 if (totalActive === 0) {
                     counts.textContent = '';
                 } else if (can('sessions.view_all') && totalActive !== ownActive) {
-                    counts.textContent = totalActive + ' active · ' + ownActive + ' yours' + (sessionFilters.active() ? ' · ' + sessions.length + ' shown' : '');
+                    counts.textContent = sessionFilters.active()
+                        ? rgT('sessions.counts.active_yours_shown', { active: totalActive, own: ownActive, shown: sessions.length }, '{active} active \u00b7 {own} yours \u00b7 {shown} shown')
+                        : rgT('sessions.counts.active_yours', { active: totalActive, own: ownActive }, '{active} active \u00b7 {own} yours');
                 } else {
-                    counts.textContent = totalActive + ' active' + (sessionFilters.active() ? ' · ' + sessions.length + ' shown' : '');
+                    counts.textContent = sessionFilters.active()
+                        ? rgT('sessions.counts.active_shown', { active: totalActive, shown: sessions.length }, '{active} active \u00b7 {shown} shown')
+                        : rgT('sessions.counts.active', { active: totalActive }, '{active} active');
                 }
         }
 
@@ -302,7 +310,7 @@
                 var id = e.target.getAttribute('data-shadow');
                 var link = e.target;
                 var originalText = link.textContent;
-                link.textContent = 'minting...';
+                link.textContent = rgT('sessions.minting', null, 'minting...');
                 link.classList.add('shadow-link-busy');
                 var shadowHeaders = apiHeaders();
                 shadowHeaders['Content-Type'] = 'application/json';
@@ -313,14 +321,14 @@
                     body: JSON.stringify({ read_only: link.getAttribute('data-read-only') === 'true' })
                 })
                 .then(function(res) {
-                    if (!res.ok) return res.text().then(function(t) { throw new Error(t || 'shadow failed'); });
+                    if (!res.ok) return res.text().then(function(t) { throw new Error(t || rgT('sessions.shadow_failed_unknown', null, 'shadow failed')); });
                     return res.json();
                 })
                 .then(function(data) {
                     if (data.url) window.open(data.url, '_blank');
                 })
                 .catch(function(err) {
-                    document.getElementById('error').textContent = 'Shadow failed: ' + err.message;
+                    document.getElementById('error').textContent = rgT('sessions.shadow_failed', { error: err.message }, 'Shadow failed: {error}');
                 })
                 .finally(function() {
                     link.textContent = originalText;

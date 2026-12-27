@@ -98,10 +98,10 @@
         if (current) { var c = current; current = null; try { c.resolve(c.isConfirm ? false : undefined); } catch (e) {} }
         return new Promise(function (resolve) {
             current = { resolve: resolve, isConfirm: !!opts.isConfirm };
-            titleEl.textContent = opts.title || (opts.isConfirm ? 'Confirm' : 'Notice');
+            titleEl.textContent = opts.title || (opts.isConfirm ? rgT('dialog.confirm_title', null, 'Confirm') : rgT('dialog.notice_title', null, 'Notice'));
             msgEl.textContent = opts.message == null ? '' : String(opts.message);
-            okBtn.textContent = opts.confirmText || (opts.isConfirm ? 'Confirm' : 'OK');
-            if (opts.isConfirm) { cancelBtn.style.display = ''; cancelBtn.textContent = opts.cancelText || 'Cancel'; }
+            okBtn.textContent = opts.confirmText || (opts.isConfirm ? rgT('dialog.confirm', null, 'Confirm') : rgT('dialog.ok', null, 'OK'));
+            if (opts.isConfirm) { cancelBtn.style.display = ''; cancelBtn.textContent = opts.cancelText || rgT('common.cancel', null, 'Cancel'); }
             else { cancelBtn.style.display = 'none'; }
             // danger (destructive) keeps the primary red; safe actions go accent.
             overlay.classList.toggle('safe', !!opts.safe && !opts.danger);

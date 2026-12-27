@@ -22,6 +22,11 @@
     var _localesByCode = {};
     var _pluralRulesCache = {};
     var _hasDomReady = false;
+    // The catalog the page was first rendered with, and whether to reload
+    // when a different one activates (see maybeReload).
+    var _pageCode = 'en';
+    var _pageHash = '';
+    var _reloadOnChange = true;
 
     function isValidCode(code) {
         return typeof code === 'string' && code.length > 0 && code.length <= 32 && LOCALE_CODE_RE.test(code);
@@ -96,27 +101,34 @@
         });
     }
 
+    // Picks a plural form by params.count, or "other" without one.
+    function pickForm(forms, code, params) {
+        var count = params && hasOwn(params, 'count') ? Number(params.count) : NaN;
+        var cat = isNaN(count) ? 'other' : getPluralCategory(code, count);
+        if (typeof forms[cat] === 'string') return forms[cat];
+        if (typeof forms.other === 'string') return forms.other;
+        return null;
+    }
+
+    // rgT(key, params, fallback): the active catalog's text for key, else the
+    // inline English fallback. A fallback can be a string or English plural
+    // forms ({ one: '{count} entry', other: '{count} entries' }).
     function rgT(key, params, fallback) {
-        var defaultText = typeof fallback === 'string' ? fallback : String(key);
+        var defaultText = String(key);
+        if (typeof fallback === 'string') {
+            defaultText = fallback;
+        } else if (fallback && typeof fallback === 'object') {
+            defaultText = pickForm(fallback, 'en', params) || defaultText;
+        }
         if (!hasOwn(_strings, key)) {
             return interpolate(defaultText, params);
         }
         var val = _strings[key];
-        var chosen;
+        var chosen = defaultText;
         if (typeof val === 'string') {
             chosen = val;
         } else if (val && typeof val === 'object') {
-            var count = params && hasOwn(params, 'count') ? Number(params.count) : NaN;
-            var cat = isNaN(count) ? 'other' : getPluralCategory(_activeCode, count);
-            if (typeof val[cat] === 'string') {
-                chosen = val[cat];
-            } else if (typeof val.other === 'string') {
-                chosen = val.other;
-            } else {
-                chosen = defaultText;
-            }
-        } else {
-            chosen = defaultText;
+            chosen = pickForm(val, _activeCode, params) || defaultText;
         }
         return interpolate(chosen, params);
     }
@@ -133,6 +145,53 @@
         }
     }
 
+    // An element whose text holds child elements marked data-i18n-slot="name"
+    // is one string with {name} where each child goes, so a translation can
+    // move them: "Fields accept your own {link}, such as {var}." The children
+    // are moved, never rebuilt from markup.
+    function slotsOf(el) {
+        var slots = null;
+        var kids = el.children || [];
+        for (var i = 0; i < kids.length; i++) {
+            var name = kids[i].getAttribute && kids[i].getAttribute('data-i18n-slot');
+            if (!name) continue;
+            slots = slots || {};
+            slots[name] = kids[i];
+        }
+        return slots;
+    }
+
+    function slotTemplate(el) {
+        var out = '';
+        var nodes = el.childNodes;
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i];
+            if (n.nodeType === 3) out += n.nodeValue;
+            else if (n.nodeType === 1 && n.getAttribute('data-i18n-slot')) out += '{' + n.getAttribute('data-i18n-slot') + '}';
+        }
+        return out;
+    }
+
+    function fillSlots(el, text, slots) {
+        var doc = el.ownerDocument || global.document;
+        while (el.firstChild) el.removeChild(el.firstChild);
+        var used = {};
+        var re = new RegExp(PLACEHOLDER_RE.source, 'g');
+        var last = 0;
+        var m;
+        while ((m = re.exec(text)) !== null) {
+            if (m.index > last) el.appendChild(doc.createTextNode(text.slice(last, m.index)));
+            if (hasOwn(slots, m[1]) && !used[m[1]]) {
+                el.appendChild(slots[m[1]]);
+                used[m[1]] = true;
+            } else {
+                el.appendChild(doc.createTextNode(m[0]));
+            }
+            last = re.lastIndex;
+        }
+        if (last < text.length) el.appendChild(doc.createTextNode(text.slice(last)));
+    }
+
     function applyAttr(root, attrName, propName, cacheProp, isText) {
         if (!root || typeof root.querySelectorAll !== 'function') return;
         var els = root.querySelectorAll('[' + attrName + ']');
@@ -140,11 +199,18 @@
             var el = els[i];
             var key = el.getAttribute(attrName);
             if (!key) continue;
+            if (isText && !hasOwn(el, '__rgI18nSlots')) {
+                el.__rgI18nSlots = slotsOf(el);
+            }
             if (!hasOwn(el, cacheProp)) {
-                el[cacheProp] = isText ? (el.textContent || '') : (el.getAttribute(propName) || '');
+                el[cacheProp] = isText
+                    ? (el.__rgI18nSlots ? slotTemplate(el) : (el.textContent || ''))
+                    : (el.getAttribute(propName) || '');
             }
             var translated = rgT(key, parseParams(el), el[cacheProp]);
-            if (isText) {
+            if (isText && el.__rgI18nSlots) {
+                if (translated !== slotTemplate(el)) fillSlots(el, translated, el.__rgI18nSlots);
+            } else if (isText) {
                 el.textContent = translated;
             } else {
                 el.setAttribute(propName, translated);
@@ -230,7 +296,7 @@
         var label = doc.createElement('div');
         label.className = 'um-section-label';
         label.setAttribute('data-i18n', 'settings.language');
-        label.textContent = 'Language';
+        label.textContent = rgT('settings.language', null, 'Language');
         section.appendChild(label);
         var list = doc.createElement('div');
         list.id = 'um-lang-list';
@@ -291,7 +357,7 @@
                 }
                 item.appendChild(info);
                 item.addEventListener('click', function () {
-                    setLocale(meta.code);
+                    setLocale(meta.code).then(function () { maybeReload(true); });
                     var userMenu = doc.getElementById('user-menu');
                     if (userMenu) userMenu.style.display = 'none';
                 });
@@ -371,6 +437,35 @@
             });
     }
 
+    // Text a page builds in script was rendered with the catalog it started
+    // with. When a different one activates (the first visit in a language, a
+    // pack updated on the server, or a pick in Settings), reload once so that
+    // text is redrawn too. Only when the new catalog was saved, so the reload
+    // starts with it and cannot loop. Pages that must not reload, such as a
+    // live session, pass { reload: false } to rgInitI18n.
+    function maybeReload(userPicked) {
+        if (!_reloadOnChange) return;
+        if (_activeCode === _pageCode && _activeHash === _pageHash) return;
+        var saved = null;
+        try { saved = JSON.parse(safeGetStorage(STORAGE_CACHE_KEY) || 'null'); } catch (e) {}
+        var persisted = _activeCode === 'en' && !_activeHash
+            ? saved === null
+            : !!saved && saved.code === _activeCode && saved.hash === _activeHash;
+        if (!persisted) return;
+        var marker = _activeCode + ':' + _activeHash;
+        if (!userPicked) {
+            try {
+                if (global.sessionStorage.getItem('rustguac_i18n_reloaded') === marker) return;
+                global.sessionStorage.setItem('rustguac_i18n_reloaded', marker);
+            } catch (e) {
+                return;
+            }
+        }
+        if (global.location && typeof global.location.reload === 'function') {
+            global.location.reload();
+        }
+    }
+
     function setLocale(code) {
         if (!isValidCode(code) || !hasOwn(_localesByCode, code)) {
             return Promise.resolve(_activeCode);
@@ -379,7 +474,8 @@
         return activateLocale(code);
     }
 
-    function initI18n(i18nMeta) {
+    function initI18n(i18nMeta, options) {
+        if (options && options.reload === false) _reloadOnChange = false;
         if (!i18nMeta || typeof i18nMeta !== 'object' || !Array.isArray(i18nMeta.locales) || i18nMeta.locales.length === 0) {
             return Promise.resolve(_activeCode);
         }
@@ -403,7 +499,10 @@
         }
         var targetCode = resolveLocale(i18nMeta);
         renderPicker();
-        return activateLocale(targetCode);
+        return activateLocale(targetCode).then(function (code) {
+            maybeReload(false);
+            return code;
+        });
     }
 
     // Hydrate cached catalog synchronously before first paint.
@@ -416,6 +515,8 @@
                 _activeHash = typeof cached.hash === 'string' ? cached.hash : '';
                 _activeDir = normalizeDir(cached.dir);
                 _strings = cached.strings;
+                _pageCode = _activeCode;
+                _pageHash = _activeHash;
                 setDocumentLocale(_activeCode, _activeDir);
             }
         } catch (e) {}

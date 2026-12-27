@@ -13,10 +13,11 @@
         #title { font-size: 1.3em; font-weight: bold; margin-bottom: 0.5em; }
         #status { color: var(--text-dim); font-size: 0.95em; letter-spacing: 0.02em; }
     </style>
+    <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
 </head>
 <body>
-    <div id="box"><div><div id="spinner"></div><div id="title"></div><div id="status">Connecting…</div></div></div>
+    <div id="box"><div><div id="spinner"></div><div id="title"></div><div id="status"></div></div></div>
     <script>
         // Splash for a session being created: the Connect tab, and the popup
         // for "open in a new window" (⧉). `type=web` says the browser is
@@ -29,22 +30,25 @@
         // and navigates this window to it. No resize after the first paint.
         (function () {
             var q = new URLSearchParams(location.search);
-            var name = q.get('name') || 'Session';
+            var name = q.get('name') || rgT('launch.session', null, 'Session');
             var web = q.get('type') === 'web';
             var status = document.getElementById('status');
             document.getElementById('title').textContent = name;
-            document.title = name + ' — connecting…';
-            if (web) status.textContent = 'Starting the browser…';
+            document.title = rgT('launch.page_title', { name: name }, '{name}: connecting\u2026');
+            status.textContent = web
+                ? rgT('launch.starting_browser', null, 'Starting the browser\u2026')
+                : rgT('launch.connecting', null, 'Connecting\u2026');
             setTimeout(function () {
                 status.textContent = web
-                    ? 'Still starting the browser. The first web session after an upgrade downloads the browser image, which can take a minute or two.'
-                    : 'Still connecting…';
+                    ? rgT('launch.still_starting_browser', null, 'Still starting the browser. The first web session after an upgrade downloads the browser image, which can take a minute or two.')
+                    : rgT('launch.still_connecting', null, 'Still connecting\u2026');
             }, 8000);
             // Match the site theme (same source as the client page).
             fetch('/api/auth/status', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (d) {
                 rgInitTheme(d && d.theme);
+                rgInitI18n(d && d.i18n, { reload: false });
             }).catch(function () {});
-            if (!window.opener) { document.getElementById('status').textContent = 'Opened directly — returning to Connections…'; setTimeout(function () { location.replace('/connections.html'); }, 1500); return; }
+            if (!window.opener) { document.getElementById('status').textContent = rgT('launch.opened_directly', null, 'Opened directly. Returning to Connections\u2026'); setTimeout(function () { location.replace('/connections.html'); }, 1500); return; }
             var sent = false, timer = null, lastW = 0, lastH = 0;
             function send() {
                 if (sent) return; sent = true;

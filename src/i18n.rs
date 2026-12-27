@@ -330,6 +330,7 @@ fn scan_locales_dir(
     dir: &Path,
     locales: &mut Vec<LocaleEntry>,
     index: &mut HashMap<String, usize>,
+    skip_en: bool,
 ) {
     let entries = match std::fs::read_dir(dir) {
         Ok(e) => e,
@@ -368,6 +369,9 @@ fn scan_locales_dir(
 
     // Flat `<lang>.json` files load first; `<lang>/locale.json` packs override them.
     for (code, path) in flat_files.into_iter().chain(pack_dirs) {
+        if skip_en && code == "en" {
+            continue;
+        }
         if !is_valid_locale_code(&code) {
             tracing::warn!(
                 locale = %code,
@@ -390,6 +394,11 @@ fn scan_locales_dir(
 /// 3. `<static_path>/locales/<lang>/locale.json`
 /// 4. `<locales_dir>/*.json`
 /// 5. `<locales_dir>/<lang>/locale.json`
+///
+/// The shipped `<static_path>/locales/en.json` is the translators' copy of
+/// the English already in the pages, so it is not loaded: English pages make
+/// no catalog request. An `en` pack in `locales_dir` still loads, to change
+/// the English wording locally.
 pub fn load_locales(static_path: &Path, locales_dir: Option<&Path>) -> Vec<LocaleEntry> {
     let empty_strings: BTreeMap<String, LocaleString> = BTreeMap::new();
     let en_json = serde_json::to_string(&WireLocaleCatalog {
@@ -416,7 +425,7 @@ pub fn load_locales(static_path: &Path, locales_dir: Option<&Path>) -> Vec<Local
     let mut index = HashMap::new();
     index.insert("en".to_string(), 0usize);
 
-    scan_locales_dir(&static_path.join("locales"), &mut locales, &mut index);
+    scan_locales_dir(&static_path.join("locales"), &mut locales, &mut index, true);
 
     if let Some(ext_dir) = locales_dir {
         if !ext_dir.exists() {
@@ -425,7 +434,7 @@ pub fn load_locales(static_path: &Path, locales_dir: Option<&Path>) -> Vec<Local
                 "configured [i18n].locales_dir does not exist"
             );
         } else {
-            scan_locales_dir(ext_dir, &mut locales, &mut index);
+            scan_locales_dir(ext_dir, &mut locales, &mut index, false);
         }
     }
 
@@ -495,6 +504,23 @@ mod tests {
             serde_json::json!({})
         );
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn load_locales_ignores_the_shipped_english_reference() {
+        let static_dir = temp_test_dir("en-ref");
+        let static_locales = static_dir.join("locales");
+        std::fs::create_dir_all(static_locales.join("en")).unwrap();
+        let reference = r#"{"_meta":{"code":"en","name":"English"},"strings":{"k":"v"}}"#;
+        std::fs::write(static_locales.join("en.json"), reference).unwrap();
+        std::fs::write(static_locales.join("en/locale.json"), reference).unwrap();
+
+        let locales = load_locales(&static_dir, None);
+        assert_eq!(locales.len(), 1);
+        assert_eq!(locales[0].meta.code, "en");
+        assert_eq!(locales[0].meta.hash, "");
+
+        std::fs::remove_dir_all(&static_dir).ok();
     }
 
     #[test]

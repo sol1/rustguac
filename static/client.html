@@ -221,6 +221,7 @@
             max-width: 320px;
         }
     </style>
+    <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
 
     <!-- Guacamole common JS modules -->
@@ -266,26 +267,26 @@
         <div id="disconnected-box">
             <h2 id="disconnected-title">Session Ended</h2>
             <p id="disconnected-message">The remote session has been disconnected.</p>
-            <p id="disconnected-kept">The browser is kept open for a few minutes: Reconnect picks up where you left off. End session closes it now.</p>
+            <p id="disconnected-kept" data-i18n="client.ended.kept">The browser is kept open for a few minutes: Reconnect picks up where you left off. End session closes it now.</p>
             <div>
                 <button id="btn-reconnect">Reconnect</button>
                 <button id="btn-end-session">End session</button>
-                <button id="btn-close-session">Close</button>
+                <button id="btn-close-session" data-i18n="client.ended.close">Close</button>
             </div>
         </div>
     </div>
     <div id="banner-overlay">
         <div id="banner-box">
             <div id="banner-text"></div>
-            <button id="banner-continue">Continue</button>
+            <button id="banner-continue" data-i18n="client.banner.continue">Continue</button>
         </div>
     </div>
     <div id="status">Loading...</div>
     <div id="fs-bar">
         <div id="fs-bar-title"></div>
         <div id="fs-bar-buttons">
-            <button id="fs-exit" title="Exit fullscreen">Exit fullscreen</button>
-            <button id="fs-disconnect" title="Disconnect">Disconnect</button>
+            <button id="fs-exit" title="Exit fullscreen" data-i18n="client.fs_bar.exit" data-i18n-title="client.fs_bar.exit">Exit fullscreen</button>
+            <button id="fs-disconnect" title="Disconnect" data-i18n="client.fs_bar.disconnect" data-i18n-title="client.fs_bar.disconnect">Disconnect</button>
         </div>
     </div>
     <div id="fs-esc-notice"></div>
@@ -302,8 +303,9 @@
         var pathParts = window.location.pathname.split('/');
         var sessionId = pathParts[pathParts.length - 1];
 
+        document.getElementById('status').textContent = rgT('client.loading', null, 'Loading...');
         if (!sessionId) {
-            document.getElementById('status').textContent = 'Error: No session ID in URL';
+            document.getElementById('status').textContent = rgT('client.status.no_session_id', null, 'Error: No session ID in URL');
             throw new Error('No session ID');
         }
 
@@ -414,9 +416,9 @@
                 var _g = document.getElementById('fs-gate');
                 if (!_g) return;
                 var _t = document.getElementById('fs-gate-title');
-                if (_t) _t.textContent = entryName || 'Session';
+                if (_t) _t.textContent = entryName || rgT('client.session', null, 'Session');
                 var _s = document.getElementById('fs-gate-status');
-                if (_s) _s.textContent = 'Connecting…';
+                if (_s) _s.textContent = rgT('client.cover.connecting', null, 'Connecting\u2026');
                 _g.className = 'visible';
             } catch (e) {}
         };
@@ -451,8 +453,11 @@
 
         fetch('/api/auth/status').then(function(r){return r.json()}).then(function(d){
             var siteTitle = d.site_title || 'rustguac';
-            document.title = entryName ? (entryName + ' — ' + siteTitle) : (siteTitle + ' - Session');
+            document.title = entryName
+                ? rgT('client.page_title_entry', { name: entryName, site: siteTitle }, '{name} \u2014 {site}')
+                : rgT('client.page_title', { site: siteTitle }, '{site} - Session');
             initTheme(d.theme);
+            rgInitI18n(d && d.i18n, { reload: false });
         });
 
         function showBanner(bannerText) {
@@ -462,13 +467,13 @@
                 var keyMatch = bannerText.match(/ssh-ed25519\s+\S+(\s+\S+)?/);
                 if (keyMatch) {
                     var copyBtn = document.createElement('button');
-                    copyBtn.textContent = 'Copy public key';
+                    copyBtn.textContent = rgT('client.banner.copy_key', null, 'Copy public key');
                     copyBtn.style.cssText = 'margin-right:1em;padding:0.4em 1em;background:var(--accent);color:var(--bg);border:none;font-family:var(--font-ui,monospace);font-size:0.9em;border-radius:var(--radius-sm,4px);cursor:pointer;';
                     copyBtn.addEventListener('click', function() {
                         var keyText = keyMatch[0];
                         if (navigator.clipboard && navigator.clipboard.writeText) {
                             navigator.clipboard.writeText(keyText).then(function() {
-                                copyBtn.textContent = 'Copied!';
+                                copyBtn.textContent = rgT('client.banner.copied', null, 'Copied!');
                             });
                         } else {
                             var ta = document.createElement('textarea');
@@ -479,7 +484,7 @@
                             ta.select();
                             document.execCommand('copy');
                             document.body.removeChild(ta);
-                            copyBtn.textContent = 'Copied!';
+                            copyBtn.textContent = rgT('client.banner.copied', null, 'Copied!');
                         }
                     });
                     document.getElementById('banner-box').insertBefore(copyBtn, document.getElementById('banner-continue'));
@@ -513,7 +518,7 @@
             if (apiKey) fetchHeaders['Authorization'] = 'Bearer ' + apiKey;
             fetch('/api/sessions/' + sessionId, { headers: fetchHeaders, credentials: 'same-origin' })
             .then(function(res) {
-                if (!res.ok) { statusEl.textContent = 'Error: Session not found'; throw new Error('Session not found'); }
+                if (!res.ok) { statusEl.textContent = rgT('client.status.session_not_found', null, 'Error: Session not found'); throw new Error(rgT('client.session_not_found', null, 'Session not found')); }
                 return res.json();
             })
             .then(function(session) {
@@ -535,7 +540,7 @@
                 return showBanner(session.banner);
             })
             .then(function() { startGuacamole(); })
-            .catch(function(err) { statusEl.textContent = 'Error: ' + err.message; });
+            .catch(function(err) { statusEl.textContent = rgT('client.status.error', { message: err.message }, 'Error: {message}'); });
         }
 
         function connectWebSocket(ticketParam) {
@@ -551,7 +556,7 @@
         }
 
         function startGuacamole() {
-            statusEl.textContent = 'Connecting to session ' + sessionId.substring(0, 8) + '...';
+            statusEl.textContent = rgT('client.status.connecting_to', { id: sessionId.substring(0, 8) }, 'Connecting to session {id}...');
 
             // Pre-minted WebSocket ticket from the URL (headless API integration)
             // takes priority: use it directly as the owner credential.
@@ -572,11 +577,11 @@
                     if (data.ticket) {
                         connectWebSocket(data.ticket);
                     } else {
-                        statusEl.textContent = 'Failed to obtain WebSocket ticket';
+                        statusEl.textContent = rgT('client.status.ticket_failed', null, 'Failed to obtain WebSocket ticket');
                     }
                 })
                 .catch(function(err) {
-                    statusEl.textContent = 'Ticket error: ' + err.message;
+                    statusEl.textContent = rgT('client.status.ticket_error', { message: err.message }, 'Ticket error: {message}');
                 });
                 return;
             }
@@ -714,21 +719,21 @@
 
                 clipboardPanel.innerHTML =
                     '<div style="display:flex;align-items:center;gap:0.6em;padding:0.8em 1em;border-bottom:1px solid var(--border);background:var(--surface);">' +
-                        '<h3 style="margin:0;flex:1;color:var(--primary);font-size:1.1em;">Session</h3>' +
-                        '<button id="cp-home" style="background:var(--input);border:1px solid var(--border);color:var(--accent);font-family:var(--font-ui,monospace);font-size:0.9em;padding:0.35em 0.8em;border-radius:var(--radius-sm,3px);cursor:pointer;" title="Return to the Connections page">&#127968; Home</button>' +
-                        '<button id="cp-fullscreen" style="background:var(--input);border:1px solid var(--border);color:var(--accent);font-family:var(--font-ui,monospace);font-size:0.9em;padding:0.35em 0.8em;border-radius:var(--radius-sm,3px);cursor:pointer;" title="Enter fullscreen">&#9974; Fullscreen</button>' +
+                        '<h3 style="margin:0;flex:1;color:var(--primary);font-size:1.1em;">' + escapeHtml(rgT('client.panel.title', null, 'Session')) + '</h3>' +
+                        '<button id="cp-home" style="background:var(--input);border:1px solid var(--border);color:var(--accent);font-family:var(--font-ui,monospace);font-size:0.9em;padding:0.35em 0.8em;border-radius:var(--radius-sm,3px);cursor:pointer;" title="' + escapeAttr(rgT('client.panel.home_tip', null, 'Return to the Connections page')) + '">&#127968; ' + escapeHtml(rgT('client.panel.home', null, 'Home')) + '</button>' +
+                        '<button id="cp-fullscreen" style="background:var(--input);border:1px solid var(--border);color:var(--accent);font-family:var(--font-ui,monospace);font-size:0.9em;padding:0.35em 0.8em;border-radius:var(--radius-sm,3px);cursor:pointer;" title="' + escapeAttr(rgT('client.panel.fullscreen_tip', null, 'Enter fullscreen')) + '">&#9974; ' + escapeHtml(rgT('client.panel.fullscreen', null, 'Fullscreen')) + '</button>' +
                         '<button id="cp-close" style="background:none;border:none;color:var(--text-dim);font-size:1.6em;cursor:pointer;font-family:var(--font-ui,monospace);padding:0 0.3em;">&times;</button>' +
                     '</div>' +
                     '<div style="flex:1;display:flex;flex-direction:column;padding:1em;gap:0.8em;overflow-y:auto;min-height:0;">' +
-                        '<div style="color:var(--text-muted);font-size:0.95em;">Shared clipboard. Paste text below and click Send, or copy text received from the remote session.</div>' +
-                        '<textarea id="cp-text" style="flex:1;min-height:150px;width:100%;background:var(--input);border:1px solid var(--border);color:var(--text);font-family:var(--font-mono,monospace);font-size:1em;padding:0.6em;resize:none;border-radius:var(--radius-sm,3px);box-sizing:border-box;" placeholder="Paste text here..."></textarea>' +
+                        '<div style="color:var(--text-muted);font-size:0.95em;">' + escapeHtml(rgT('client.clipboard.intro', null, 'Shared clipboard. Paste text below and click Send, or copy text received from the remote session.')) + '</div>' +
+                        '<textarea id="cp-text" style="flex:1;min-height:150px;width:100%;background:var(--input);border:1px solid var(--border);color:var(--text);font-family:var(--font-mono,monospace);font-size:1em;padding:0.6em;resize:none;border-radius:var(--radius-sm,3px);box-sizing:border-box;" placeholder="' + escapeAttr(rgT('client.clipboard.placeholder', null, 'Paste text here...')) + '"></textarea>' +
                         '<div style="display:flex;gap:0.6em;flex-wrap:wrap;">' +
-                            '<button id="cp-send" style="padding:0.4em 0.8em;background:var(--accent);color:var(--bg);font-weight:bold;border:none;font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">Send to session</button>' +
-                            '<button id="cp-copy" style="padding:0.4em 0.8em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">Copy to clipboard</button>' +
-                            '<button id="cp-clear" style="padding:0.4em 0.8em;background:var(--border);color:var(--text-muted);border:none;font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">Clear</button>' +
+                            '<button id="cp-send" style="padding:0.4em 0.8em;background:var(--accent);color:var(--bg);font-weight:bold;border:none;font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">' + escapeHtml(rgT('client.clipboard.send', null, 'Send to session')) + '</button>' +
+                            '<button id="cp-copy" style="padding:0.4em 0.8em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">' + escapeHtml(rgT('client.clipboard.copy', null, 'Copy to clipboard')) + '</button>' +
+                            '<button id="cp-clear" style="padding:0.4em 0.8em;background:var(--border);color:var(--text-muted);border:none;font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">' + escapeHtml(rgT('client.clipboard.clear', null, 'Clear')) + '</button>' +
                         '</div>' +
                         '<div id="cp-status" style="color:var(--accent);font-size:0.9em;min-height:1.2em;"></div>' +
-                        '<div style="color:var(--text-dim);font-size:0.85em;line-height:1.4;">Press <b>Ctrl+Alt+Shift</b> to toggle this panel.<br>Text copied in the remote session appears here automatically.</div>' +
+                        '<div style="color:var(--text-dim);font-size:0.85em;line-height:1.4;">' + escapeHtml(rgT('client.clipboard.toggle_hint', null, 'Press {keys} to toggle this panel.')).replace('{keys}', '<b>Ctrl+Alt+Shift</b>') + '<br>' + escapeHtml(rgT('client.clipboard.auto_hint', null, 'Text copied in the remote session appears here automatically.')) + '</div>' +
                     '</div>';
 
                 document.body.appendChild(clipboardPanel);
@@ -758,16 +763,16 @@
                     if (!text) return;
                     if (navigator.clipboard && navigator.clipboard.writeText) {
                         navigator.clipboard.writeText(text).then(function() {
-                            setClipboardStatus('Copied to browser clipboard.');
+                            setClipboardStatus(rgT('client.clipboard.copied_browser', null, 'Copied to browser clipboard.'));
                         }).catch(function() {
                             clipboardTextarea.select();
                             document.execCommand('copy');
-                            setClipboardStatus('Copied.');
+                            setClipboardStatus(rgT('client.clipboard.copied', null, 'Copied.'));
                         });
                     } else {
                         clipboardTextarea.select();
                         document.execCommand('copy');
-                        setClipboardStatus('Copied.');
+                        setClipboardStatus(rgT('client.clipboard.copied', null, 'Copied.'));
                     }
                 });
                 document.getElementById('cp-clear').addEventListener('click', function() {
@@ -778,8 +783,8 @@
 
             // ── Build toggle tab (always visible on right edge) ──
             var toggleTab = document.createElement('div');
-            toggleTab.textContent = '📋 Clipboard';
-            toggleTab.title = 'Toggle clipboard panel (Ctrl+Alt+Shift)';
+            toggleTab.textContent = '📋 ' + rgT('client.tabs.clipboard', null, 'Clipboard');
+            toggleTab.title = rgT('client.tabs.clipboard_tip', null, 'Toggle clipboard panel (Ctrl+Alt+Shift)');
             toggleTab.style.cssText = 'position:fixed;left:-1px;top:50%;transform:translateY(-50%);writing-mode:vertical-rl;background:var(--primary);color:var(--text-on-primary);padding:0.6em 0.3em;font-family:var(--font-ui,monospace);font-size:0.75em;cursor:pointer;z-index:3001;border-radius:0 var(--radius-sm,4px) var(--radius-sm,4px) 0;opacity:0.6;letter-spacing:0.1em;';
             toggleTab.addEventListener('mouseenter', function() { toggleTab.style.opacity = '1'; });
             toggleTab.addEventListener('mouseleave', function() { toggleTab.style.opacity = '0.6'; });
@@ -841,7 +846,7 @@
                     if (panelOpen && clipboardTextarea) clipboardTextarea.value = data;
                     if (navigator.clipboard && navigator.clipboard.writeText && document.hasFocus()) {
                         navigator.clipboard.writeText(data).then(function() {
-                            setClipboardStatus('Remote clipboard synced.');
+                            setClipboardStatus(rgT('client.clipboard.synced', null, 'Remote clipboard synced.'));
                         }).catch(function() {});
                     }
                 };
@@ -855,7 +860,7 @@
                     writer.sendText(text.substring(i, i + 4096));
                 }
                 writer.sendEnd();
-                setClipboardStatus('Sent to session (' + text.length + ' chars).');
+                setClipboardStatus(rgT('client.clipboard.sent', { count: text.length }, 'Sent to session ({count} chars).'));
             }
 
             // ── Toggle panel ──
@@ -905,8 +910,8 @@
 
             // ── Build file manager toggle tab (hidden until filesystem available) ──
             var fileTab = document.createElement('div');
-            fileTab.textContent = 'Files';
-            fileTab.title = 'Toggle file manager';
+            fileTab.textContent = rgT('client.tabs.files', null, 'Files');
+            fileTab.title = rgT('client.tabs.files_tip', null, 'Toggle file manager');
             fileTab.style.cssText = 'display:none;position:fixed;left:-1px;top:calc(50% + 60px);transform:translateY(-50%);writing-mode:vertical-rl;background:var(--accent);color:var(--text-on-primary);padding:0.6em 0.3em;font-family:var(--font-ui,monospace);font-size:0.75em;cursor:pointer;z-index:3001;border-radius:0 var(--radius-sm,4px) var(--radius-sm,4px) 0;opacity:0.6;letter-spacing:0.1em;font-weight:bold;';
             fileTab.addEventListener('mouseenter', function() { fileTab.style.opacity = '1'; });
             fileTab.addEventListener('mouseleave', function() { fileTab.style.opacity = '0.6'; });
@@ -915,8 +920,8 @@
 
             // ── Controls side panel (send-keys now; monitor selection next) ──
             var controlsTab = document.createElement('div');
-            controlsTab.textContent = '⌨ Controls';
-            controlsTab.title = 'Send key combinations and select monitors';
+            controlsTab.textContent = '⌨ ' + rgT('client.tabs.controls', null, 'Controls');
+            controlsTab.title = rgT('client.tabs.controls_tip', null, 'Send key combinations and select monitors');
             controlsTab.style.cssText = 'position:fixed;left:-1px;top:calc(50% + 120px);transform:translateY(-50%);writing-mode:vertical-rl;background:var(--primary);color:var(--text-on-primary);padding:0.6em 0.3em;font-family:var(--font-ui,monospace);font-size:0.75em;cursor:pointer;z-index:3001;border-radius:0 var(--radius-sm,4px) var(--radius-sm,4px) 0;opacity:0.6;letter-spacing:0.1em;';
             controlsTab.addEventListener('mouseenter', function() { controlsTab.style.opacity = '1'; });
             controlsTab.addEventListener('mouseleave', function() { controlsTab.style.opacity = '0.6'; });
@@ -960,38 +965,38 @@
                 controlsPanel.style.cssText = 'display:none;position:fixed;top:0;left:0;bottom:0;width:300px;background:var(--bg);border-right:2px solid var(--primary);z-index:3000;font-family:var(--font-ui,monospace);color:var(--text);flex-direction:column;overflow-y:auto;';
                 controlsPanel.innerHTML =
                     '<div style="display:flex;align-items:center;padding:0.8em 1em;border-bottom:1px solid var(--border);background:var(--surface);">' +
-                        '<h3 style="margin:0;flex:1;color:var(--primary);font-size:1.1em;">Controls</h3>' +
+                        '<h3 style="margin:0;flex:1;color:var(--primary);font-size:1.1em;">' + escapeHtml(rgT('client.controls.title', null, 'Controls')) + '</h3>' +
                         '<button id="ctrl-close" style="background:none;border:none;color:var(--text-dim);font-size:1.6em;cursor:pointer;font-family:var(--font-ui,monospace);padding:0 0.3em;">&times;</button>' +
                     '</div>' +
                     '<div style="padding:0.8em 1em;">' +
-                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">SEND KEYS</div>' +
+                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">' + escapeHtml(rgT('client.controls.send_keys', null, 'SEND KEYS')) + '</div>' +
                         '<div id="ctrl-keys" style="display:flex;flex-wrap:wrap;gap:0.4em;"></div>' +
                     '</div>' +
                     '<div style="padding:0.8em 1em;border-top:1px solid var(--border);">' +
-                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">KEYBOARD</div>' +
-                        '<label style="display:flex;align-items:center;gap:0.5em;padding:0.25em 0;font-size:0.9em;cursor:pointer;"><input type="checkbox" id="ctrl-lock-keys"><span>Lock all keys in fullscreen</span></label>' +
-                        '<div id="ctrl-lock-keys-hint" style="color:var(--text-dim);font-size:0.75em;margin-top:0.4em;">In fullscreen, Win, Alt+Tab and other shortcuts go to the remote desktop instead of this computer. Hold Esc to leave fullscreen.</div>' +
+                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">' + escapeHtml(rgT('client.controls.keyboard', null, 'KEYBOARD')) + '</div>' +
+                        '<label style="display:flex;align-items:center;gap:0.5em;padding:0.25em 0;font-size:0.9em;cursor:pointer;"><input type="checkbox" id="ctrl-lock-keys"><span>' + escapeHtml(rgT('client.controls.lock_keys', null, 'Lock all keys in fullscreen')) + '</span></label>' +
+                        '<div id="ctrl-lock-keys-hint" style="color:var(--text-dim);font-size:0.75em;margin-top:0.4em;">' + escapeHtml(rgT('client.controls.lock_keys_hint', null, 'In fullscreen, Win, Alt+Tab and other shortcuts go to the remote desktop instead of this computer. Hold Esc to leave fullscreen.')) + '</div>' +
                     '</div>' +
                     '<div style="padding:0.8em 1em;border-top:1px solid var(--border);">' +
-                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">VIEW</div>' +
-                        '<label style="display:flex;align-items:center;gap:0.5em;padding:0.25em 0;font-size:0.9em;cursor:pointer;"><input type="radio" name="ctrl-view" id="ctrl-view-fit" value="fit"><span>Fit to window</span></label>' +
-                        '<label style="display:flex;align-items:center;gap:0.5em;padding:0.25em 0;font-size:0.9em;cursor:pointer;"><input type="radio" name="ctrl-view" id="ctrl-view-actual" value="actual"><span>Actual size, with scroll bars</span></label>' +
-                        '<div style="color:var(--text-dim);font-size:0.75em;margin-top:0.4em;">For a remote desktop bigger than this window, such as two monitors viewed from a laptop.</div>' +
+                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">' + escapeHtml(rgT('client.controls.view', null, 'VIEW')) + '</div>' +
+                        '<label style="display:flex;align-items:center;gap:0.5em;padding:0.25em 0;font-size:0.9em;cursor:pointer;"><input type="radio" name="ctrl-view" id="ctrl-view-fit" value="fit"><span>' + escapeHtml(rgT('client.controls.view_fit', null, 'Fit to window')) + '</span></label>' +
+                        '<label style="display:flex;align-items:center;gap:0.5em;padding:0.25em 0;font-size:0.9em;cursor:pointer;"><input type="radio" name="ctrl-view" id="ctrl-view-actual" value="actual"><span>' + escapeHtml(rgT('client.controls.view_actual', null, 'Actual size, with scroll bars')) + '</span></label>' +
+                        '<div style="color:var(--text-dim);font-size:0.75em;margin-top:0.4em;">' + escapeHtml(rgT('client.controls.view_hint', null, 'For a remote desktop bigger than this window, such as two monitors viewed from a laptop.')) + '</div>' +
                     '</div>' +
                     '<div style="padding:0.8em 1em;border-top:1px solid var(--border);">' +
-                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">MONITORS</div>' +
+                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">' + escapeHtml(rgT('client.controls.monitors', null, 'MONITORS')) + '</div>' +
                         '<div id="ctrl-monitors"></div>' +
                     '</div>' +
                     (canEndWebSession ?
                     '<div style="padding:0.8em 1em;border-top:1px solid var(--border);">' +
-                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">SESSION</div>' +
-                        '<button id="ctrl-end-session" style="padding:0.4em 1em;background:var(--input);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm,4px);font-family:var(--font-ui,monospace);cursor:pointer;">End session</button>' +
-                        '<div style="color:var(--text-dim);font-size:0.75em;margin-top:0.4em;">Closes the browser and everything open in it. Closing this tab instead keeps the browser for a few minutes, so you can reconnect where you left off.</div>' +
+                        '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">' + escapeHtml(rgT('client.controls.session', null, 'SESSION')) + '</div>' +
+                        '<button id="ctrl-end-session" style="padding:0.4em 1em;background:var(--input);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm,4px);font-family:var(--font-ui,monospace);cursor:pointer;">' + escapeHtml(rgT('client.end_session', null, 'End session')) + '</button>' +
+                        '<div style="color:var(--text-dim);font-size:0.75em;margin-top:0.4em;">' + escapeHtml(rgT('client.controls.end_session_hint', null, 'Closes the browser and everything open in it. Closing this tab instead keeps the browser for a few minutes, so you can reconnect where you left off.')) + '</div>' +
                     '</div>' : '');
                 document.body.appendChild(controlsPanel);
                 var endBtn = document.getElementById('ctrl-end-session');
                 if (endBtn) endBtn.addEventListener('click', function() {
-                    if (!confirm('End this session? The browser and everything open in it are closed.')) return;
+                    if (!confirm(rgT('client.end.confirm', null, 'End this session? The browser and everything open in it are closed.'))) return;
                     endWebSession(endBtn);
                 });
                 document.getElementById('ctrl-close').addEventListener('click', function() { toggleControlsPanel(); });
@@ -1008,7 +1013,7 @@
                 if (!rgKeyboardLockSupported()) {
                     lockKeys.checked = false;
                     lockKeys.disabled = true;
-                    document.getElementById('ctrl-lock-keys-hint').textContent = 'This browser can\'t capture system shortcuts. Chrome and Edge can.';
+                    document.getElementById('ctrl-lock-keys-hint').textContent = rgT('client.controls.lock_keys_unsupported', null, 'This browser can\'t capture system shortcuts. Chrome and Edge can.');
                 }
                 lockKeys.addEventListener('change', function() { rgSetLockAllKeys(lockKeys.checked); });
                 document.getElementById('ctrl-view-' + viewMode).checked = true;
@@ -1036,7 +1041,7 @@
                 var el = document.getElementById('ctrl-monitors');
                 if (!el) return;
                 if (maxMonitors <= 1) {
-                    el.innerHTML = '<div style="color:var(--text-dim);font-size:0.85em;">This connection offers a single monitor.</div>';
+                    el.innerHTML = '<div style="color:var(--text-dim);font-size:0.85em;">' + escapeHtml(rgT('client.monitors.single', null, 'This connection offers a single monitor.')) + '</div>';
                     return;
                 }
                 el.innerHTML = '';
@@ -1052,14 +1057,14 @@
                         cb.addEventListener('change', function() { toggleMonitor(idx, cb.checked); });
                         row.appendChild(cb);
                         var span = document.createElement('span');
-                        span.textContent = (idx === 0) ? 'Monitor 1 (primary)' : ('Monitor ' + (idx + 1));
+                        span.textContent = (idx === 0) ? rgT('client.monitors.primary', null, 'Monitor 1 (primary)') : rgT('client.monitors.monitor', { n: idx + 1 }, 'Monitor {n}');
                         row.appendChild(span);
                         el.appendChild(row);
                     })(i);
                 }
                 var hint = document.createElement('div');
                 hint.style.cssText = 'color:var(--text-dim);font-size:0.75em;margin-top:0.4em;';
-                hint.textContent = 'Extra monitors open in their own window. Drag each to a physical display and press F11 to fullscreen.';
+                hint.textContent = rgT('client.monitors.hint', null, 'Extra monitors open in their own window. Drag each to a physical display and press F11 to fullscreen.');
                 el.appendChild(hint);
             }
 
@@ -1078,11 +1083,11 @@
                 var win = window.open('', 'rustguac-mon-' + index,
                     'width=1280,height=800,menubar=no,toolbar=no,location=no,status=no');
                 if (!win) {
-                    rgAlert('Popup blocked. Allow popups for this site to open an extra monitor.');
+                    rgAlert(rgT('client.monitors.popup_blocked', null, 'Popup blocked. Allow popups for this site to open an extra monitor.'));
                     renderMonitorControls();
                     return;
                 }
-                win.document.title = 'Monitor ' + (index + 1);
+                win.document.title = rgT('client.monitors.monitor', { n: index + 1 }, 'Monitor {n}');
                 win.document.body.style.cssText = 'margin:0;background:#000;overflow:hidden;';
                 var canvas = win.document.createElement('canvas');
                 // Stretch the monitor to fill the popup window. The mouse maps
@@ -1212,7 +1217,7 @@
                             if (doc && doc.body && !doc.getElementById('mon-disconnected')) {
                                 var ov = doc.createElement('div');
                                 ov.id = 'mon-disconnected';
-                                ov.textContent = 'Disconnected';
+                                ov.textContent = rgT('client.monitors.disconnected', null, 'Disconnected');
                                 ov.style.cssText = 'position:fixed;top:0;left:0;right:0;bottom:0;'
                                     + 'display:flex;align-items:center;justify-content:center;'
                                     + 'background:rgba(0,0,0,0.72);color:#fff;'
@@ -1273,17 +1278,17 @@
                 filePanel.style.cssText = 'display:none;position:fixed;top:0;left:0;bottom:0;width:380px;background:var(--bg);border-right:2px solid var(--accent);z-index:3000;font-family:var(--font-ui,monospace);color:var(--text);flex-direction:column;';
                 filePanel.innerHTML =
                     '<div style="display:flex;align-items:center;padding:0.8em 1em;border-bottom:1px solid var(--border);background:var(--surface);">' +
-                        '<h3 style="margin:0;flex:1;color:var(--accent);font-size:1.1em;">File Manager</h3>' +
+                        '<h3 style="margin:0;flex:1;color:var(--accent);font-size:1.1em;">' + escapeHtml(rgT('client.files.title', null, 'File Manager')) + '</h3>' +
                         '<button id="fp-close" style="background:none;border:none;color:var(--text-dim);font-size:1.6em;cursor:pointer;font-family:var(--font-ui,monospace);padding:0 0.3em;">&times;</button>' +
                     '</div>' +
                     '<div id="fp-breadcrumb" style="padding:0.5em 1em;color:var(--text-muted);font-size:0.95em;border-bottom:1px solid var(--border);background:var(--input);word-break:break-all;"></div>' +
                     '<div style="padding:0.5em 1em;display:flex;gap:0.5em;border-bottom:1px solid var(--border);">' +
-                        '<button id="fp-upload" style="padding:0.4em 0.8em;background:var(--accent);color:var(--bg);font-weight:bold;border:none;font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">Upload</button>' +
-                        '<button id="fp-refresh" style="padding:0.4em 0.8em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">Refresh</button>' +
+                        '<button id="fp-upload" style="padding:0.4em 0.8em;background:var(--accent);color:var(--bg);font-weight:bold;border:none;font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">' + escapeHtml(rgT('client.files.upload', null, 'Upload')) + '</button>' +
+                        '<button id="fp-refresh" style="padding:0.4em 0.8em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">' + escapeHtml(rgT('client.files.refresh', null, 'Refresh')) + '</button>' +
                     '</div>' +
                     '<div id="fp-list" style="flex:1;overflow-y:auto;min-height:0;"></div>' +
                     '<div id="fp-status" style="padding:0.5em 1em;color:var(--accent);font-size:0.9em;min-height:1.5em;border-top:1px solid var(--border);"></div>' +
-                    '<div style="padding:0.6em 1em;color:var(--text-dim);font-size:0.85em;border-top:1px solid var(--border);">Drag files here to upload. Files are temporary and will be deleted when the session ends.</div>';
+                    '<div style="padding:0.6em 1em;color:var(--text-dim);font-size:0.85em;border-top:1px solid var(--border);">' + escapeHtml(rgT('client.files.hint', null, 'Drag files here to upload. Files are temporary and will be deleted when the session ends.')) + '</div>';
 
                 document.body.appendChild(filePanel);
                 fileListEl = document.getElementById('fp-list');
@@ -1383,7 +1388,7 @@
                         } catch (e) {
                             tracing_log('Failed to parse listing: ' + e);
                             if (filePanelOpen && currentPath === path && fileListEl) {
-                                fileListEl.innerHTML = '<div style="padding:1em;color:#f88;">Error loading directory</div>';
+                                fileListEl.innerHTML = '<div style="padding:1em;color:#f88;">' + escapeHtml(rgT('client.files.load_error', null, 'Error loading directory')) + '</div>';
                             }
                         }
                     };
@@ -1415,13 +1420,13 @@
                     return;
                 }
 
-                if (fileListEl) fileListEl.innerHTML = '<div style="padding:1em;color:var(--text-dim);">Loading...</div>';
+                if (fileListEl) fileListEl.innerHTML = '<div style="padding:1em;color:var(--text-dim);">' + escapeHtml(rgT('client.loading', null, 'Loading...')) + '</div>';
                 fetchDirectoryListing(path);
             }
 
             function refreshDirectory() {
                 delete cachedListings[currentPath];
-                if (fileListEl) fileListEl.innerHTML = '<div style="padding:1em;color:var(--text-dim);">Loading...</div>';
+                if (fileListEl) fileListEl.innerHTML = '<div style="padding:1em;color:var(--text-dim);">' + escapeHtml(rgT('client.loading', null, 'Loading...')) + '</div>';
                 fetchDirectoryListing(currentPath);
             }
 
@@ -1429,7 +1434,7 @@
                 if (!fileListEl) return;
                 var entries = Object.keys(listing);
                 if (entries.length === 0) {
-                    fileListEl.innerHTML = '<div style="padding:1em;color:var(--text-dim);">Empty directory</div>';
+                    fileListEl.innerHTML = '<div style="padding:1em;color:var(--text-dim);">' + escapeHtml(rgT('client.files.empty', null, 'Empty directory')) + '</div>';
                     return;
                 }
 
@@ -1463,7 +1468,7 @@
                 files.sort(function(a, b) { return a.displayName.localeCompare(b.displayName); });
 
                 if (dirs.length === 0 && files.length === 0) {
-                    fileListEl.innerHTML = '<div style="padding:1em;color:var(--text-dim);">Empty directory</div>';
+                    fileListEl.innerHTML = '<div style="padding:1em;color:var(--text-dim);">' + escapeHtml(rgT('client.files.empty', null, 'Empty directory')) + '</div>';
                     return;
                 }
 
@@ -1482,7 +1487,7 @@
                     html += '<div class="fp-entry" data-path="' + escapeAttr(filePath) + '" data-type="file" style="padding:0.5em 1em;cursor:pointer;display:flex;align-items:center;gap:0.5em;border-bottom:1px solid var(--bg);">' +
                         '<span style="color:var(--text-muted);">&#x1F4C4;</span>' +
                         '<span style="flex:1;color:var(--text);font-size:0.95em;">' + escapeHtml(files[fi].displayName) + '</span>' +
-                        '<button class="fp-dl" data-path="' + escapeAttr(filePath) + '" data-name="' + escapeAttr(files[fi].displayName) + '" style="padding:0.3em 0.6em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:var(--font-ui,monospace);font-size:0.85em;border-radius:var(--radius-sm,3px);cursor:pointer;">Download</button>' +
+                        '<button class="fp-dl" data-path="' + escapeAttr(filePath) + '" data-name="' + escapeAttr(files[fi].displayName) + '" style="padding:0.3em 0.6em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:var(--font-ui,monospace);font-size:0.85em;border-radius:var(--radius-sm,3px);cursor:pointer;">' + escapeHtml(rgT('client.files.download', null, 'Download')) + '</button>' +
                         '</div>';
                 }
                 fileListEl.innerHTML = html;
@@ -1512,7 +1517,7 @@
 
             function downloadFile(path, filename) {
                 if (!filesystem) return;
-                setFileStatus('Downloading ' + filename + '...');
+                setFileStatus(rgT('client.files.downloading', { name: filename }, 'Downloading {name}...'));
                 filesystem.requestInputStream(path, function(stream, mimetype) {
                     // Signal guacd we are ready (required before first blob)
                     stream.sendAck('Ready', 0x0000);
@@ -1526,10 +1531,10 @@
                         a.click();
                         document.body.removeChild(a);
                         setTimeout(function() { URL.revokeObjectURL(a.href); }, 1000);
-                        setFileStatus('Downloaded ' + filename);
+                        setFileStatus(rgT('client.files.downloaded', { name: filename }, 'Downloaded {name}'));
                     };
                     reader.onerror = function() {
-                        setFileStatus('Download failed: ' + filename);
+                        setFileStatus(rgT('client.files.download_failed', { name: filename }, 'Download failed: {name}'));
                     };
                 });
             }
@@ -1537,16 +1542,16 @@
             function uploadFile(file) {
                 if (!filesystem) return;
                 var destPath = currentPath + file.name;
-                setFileStatus('Uploading ' + file.name + '...');
+                setFileStatus(rgT('client.files.uploading', { name: file.name }, 'Uploading {name}...'));
                 var stream = filesystem.createOutputStream('application/octet-stream', destPath);
                 var writer = new Guacamole.BlobWriter(stream);
                 writer.oncomplete = function() {
-                    setFileStatus('Uploaded ' + file.name);
+                    setFileStatus(rgT('client.files.uploaded', { name: file.name }, 'Uploaded {name}'));
                     // Refresh listing after brief delay
                     setTimeout(function() { refreshDirectory(); }, 500);
                 };
                 writer.onerror = function() {
-                    setFileStatus('Upload failed: ' + file.name);
+                    setFileStatus(rgT('client.files.upload_failed', { name: file.name }, 'Upload failed: {name}'));
                 };
                 writer.sendBlob(file);
             }
@@ -1616,9 +1621,9 @@
                                 token: shareToken || undefined
                             })
                         }).catch(function() {});
-                        setFileStatus('Received print job: ' + (filename || 'print-job.pdf'));
+                        setFileStatus(rgT('client.files.received_print', { name: filename || 'print-job.pdf' }, 'Received print job: {name}'));
                     } else {
-                        setFileStatus('Received file: ' + filename);
+                        setFileStatus(rgT('client.files.received', { name: String(filename) }, 'Received file: {name}'));
                     }
                 };
                 stream.sendAck('OK', Guacamole.Status.Code.SUCCESS);
@@ -1807,8 +1812,8 @@
                 var g = document.getElementById('fs-gate');
                 if (!g) return;
                 document.getElementById('fs-gate-title').textContent =
-                    entryDisplayName || ('Session ' + sessionId.substring(0,8));
-                rgGateStatus(status || 'Connecting…', !!connected);
+                    entryDisplayName || rgT('client.session_id', { id: sessionId.substring(0,8) }, 'Session {id}');
+                rgGateStatus(status || rgT('client.cover.connecting', null, 'Connecting\u2026'), !!connected);
                 g.className = 'visible';
             }
             function rgHideConnectCover() {
@@ -1820,7 +1825,7 @@
             // user never has to act; if not, wait for their next press.
             function rgStartFullscreenOnConnect() {
                 if (!document.getElementById('fs-gate') || !document.getElementById('fs-gate').classList.contains('visible'))
-                    rgShowConnectCover('Connecting\u2026', false);
+                    rgShowConnectCover(rgT('client.cover.connecting', null, 'Connecting\u2026'), false);
                 if (rgFullscreenEl()) return;          // early fs=1 request already landed
                 rgArmFullscreenGesture();              // fallback if the browser refused it
             }
@@ -1843,7 +1848,7 @@
                 sessionStorage.setItem('rustguac_esc_notice_seen', '1');
                 var t = document.getElementById('fs-esc-notice');
                 if (!t) return;
-                t.textContent = 'Press Esc to exit fullscreen in this browser.';
+                t.textContent = rgT('client.fs.esc_notice', null, 'Press Esc to exit fullscreen in this browser.');
                 t.style.display = 'block';
                 setTimeout(function() { t.style.display = 'none'; }, 6000);
             }
@@ -1923,7 +1928,7 @@
             function endWebSession(btn) {
                 var label = btn.textContent;
                 btn.disabled = true;
-                btn.textContent = 'Ending...';
+                btn.textContent = rgT('client.end.ending', null, 'Ending...');
                 var headers = {};
                 if (apiKey) headers['Authorization'] = 'Bearer ' + apiKey;
                 fetch('/api/sessions/' + sessionId, { method: 'DELETE', headers: headers, credentials: 'same-origin' })
@@ -1931,10 +1936,10 @@
                     if (!res.ok && res.status !== 404) throw new Error('HTTP ' + res.status);
                     sessionEndedByUser = true;
                     if (sessionHasEnded) {
-                        document.getElementById('disconnected-message').textContent = 'The browser has been closed.';
+                        document.getElementById('disconnected-message').textContent = rgT('client.ended.browser_closed', null, 'The browser has been closed.');
                         document.getElementById('disconnected-kept').style.display = 'none';
                         document.getElementById('btn-end-session').style.display = 'none';
-                        document.getElementById('btn-reconnect').textContent = 'New session';
+                        document.getElementById('btn-reconnect').textContent = rgT('client.ended.new_session', null, 'New session');
                     }
                     // Still connected: the server closes the connection and
                     // the overlay follows.
@@ -1942,7 +1947,7 @@
                 .catch(function(e) {
                     btn.disabled = false;
                     btn.textContent = label;
-                    alert('Could not end the session: ' + e.message);
+                    alert(rgT('client.end.failed', { message: e.message }, 'Could not end the session: {message}'));
                 });
             }
 
@@ -1961,20 +1966,23 @@
                     // Ended with End session: the server cuts the connection,
                     // which is expected, not an error.
                     || sessionEndedByUser;
-                var message = (sessionEndedByUser && 'The browser has been closed.')
+                var browserClosed = rgT('client.ended.browser_closed', null, 'The browser has been closed.');
+                var message = (sessionEndedByUser && browserClosed)
                     || (sessionEndStatus && sessionEndStatus.message)
-                    || (code === Guacamole.Status.Code.SESSION_TIMEOUT ? 'The remote session timed out.' : '')
-                    || (code === Guacamole.Status.Code.SESSION_CONFLICT ? 'Disconnected by another connection.' : '')
-                    || (normalEnd ? 'The remote connection has ended.' : 'Connection lost');
-                statusEl.textContent = normalEnd ? message : 'Error: ' + message;
+                    || (code === Guacamole.Status.Code.SESSION_TIMEOUT ? rgT('client.ended.timeout', null, 'The remote session timed out.') : '')
+                    || (code === Guacamole.Status.Code.SESSION_CONFLICT ? rgT('client.ended.conflict', null, 'Disconnected by another connection.') : '')
+                    || (normalEnd ? rgT('client.ended.normal', null, 'The remote connection has ended.') : rgT('client.ended.connection_lost', null, 'Connection lost'));
+                statusEl.textContent = normalEnd ? message : rgT('client.status.error', { message: message }, 'Error: {message}');
                 statusEl.className = '';
                 rgDisarmFullscreenGesture(); rgHideConnectCover();
                 if (_thumbInterval) { clearInterval(_thumbInterval); _thumbInterval = null; }
                 if (firstEnd) teardownMonitorWindows('disconnect');
                 if (embedded && normalEnd) { if (firstEnd) rgNotifyParent('end'); return; }
-                document.getElementById('disconnected-title').textContent = normalEnd ? 'Session Ended' : 'Connection Error';
+                document.getElementById('disconnected-title').textContent = normalEnd
+                    ? rgT('client.ended.title', null, 'Session Ended')
+                    : rgT('client.ended.error_title', null, 'Connection Error');
                 document.getElementById('disconnected-message').textContent =
-                    sessionEndedByUser ? 'The browser has been closed.' : message;
+                    sessionEndedByUser ? browserClosed : message;
                 var offerEnd = canEndWebSession && !sessionEndedByUser;
                 document.getElementById('disconnected-kept').style.display = offerEnd ? 'block' : 'none';
                 document.getElementById('btn-end-session').style.display = offerEnd ? 'inline-block' : 'none';
@@ -1984,13 +1992,13 @@
 
             client.onstatechange = function(state) {
                 switch (state) {
-                    case Guacamole.Client.State.CONNECTING: statusEl.textContent = 'Connecting...'; statusEl.className = ''; rgGateStatus('Connecting...', false); break;
-                    case Guacamole.Client.State.WAITING: statusEl.textContent = 'Waiting for server...'; statusEl.className = ''; rgGateStatus('Waiting for server...', false); break;
+                    case Guacamole.Client.State.CONNECTING: statusEl.textContent = rgT('client.status.connecting', null, 'Connecting...'); statusEl.className = ''; rgGateStatus(rgT('client.status.connecting', null, 'Connecting...'), false); break;
+                    case Guacamole.Client.State.WAITING: statusEl.textContent = rgT('client.status.waiting', null, 'Waiting for server...'); statusEl.className = ''; rgGateStatus(rgT('client.status.waiting', null, 'Waiting for server...'), false); break;
                     case Guacamole.Client.State.CONNECTED:
-                        statusEl.textContent = 'Connected'; statusEl.className = 'connected';
+                        statusEl.textContent = rgT('client.status.connected', null, 'Connected'); statusEl.className = 'connected';
                         rgNotifyParent('ready');
                         fsConnected = true;
-                        rgGateStatus('Connected', true);
+                        rgGateStatus(rgT('client.status.connected', null, 'Connected'), true);
                         rgMaybeReveal();
                         // Fit the session to the actual window on connect. The session
                         // may have been created at different dimensions (e.g. opened in a
@@ -2045,7 +2053,7 @@
                             setTimeout(captureAndUploadThumbnail, 3000);
                         }
                         document.getElementById('fs-bar-title').textContent =
-                            entryDisplayName || ('Session ' + sessionId.substring(0,8));
+                            entryDisplayName || rgT('client.session_id', { id: sessionId.substring(0,8) }, 'Session {id}');
                         // Connected. If this is a fullscreen-on-connect entry
                         // that is already fullscreen, the cover lifts now
                         // (rgMaybeReveal above) onto the final picture. If
@@ -2054,10 +2062,10 @@
                         // invites the single click that the armed gesture turns
                         // into fullscreen. Non-fullscreen sessions just reveal.
                         if (wantFullscreen && !rgFullscreenEl()) {
-                            rgGateStatus('Connected', true);
+                            rgGateStatus(rgT('client.status.connected', null, 'Connected'), true);
                             setTimeout(function() {
                                 if (fsConnected && !rgFullscreenEl())
-                                    rgGateStatus('Connected \u2014 click to enter fullscreen', true);
+                                    rgGateStatus(rgT('client.cover.click_fullscreen', null, 'Connected. Click to enter fullscreen'), true);
                             }, 1200);
                         } else if (!wantFullscreen) {
                             // Embedded: reveal only onto the final-size fit.
@@ -2066,7 +2074,7 @@
                         break;
                     case Guacamole.Client.State.DISCONNECTING:
                         if (!sessionHasEnded) {
-                            statusEl.textContent = 'Disconnecting...'; statusEl.className = '';
+                            statusEl.textContent = rgT('client.status.disconnecting', null, 'Disconnecting...'); statusEl.className = '';
                         }
                         // Final thumbnail capture before disconnect
                         if (_thumbInterval) {
@@ -2098,7 +2106,7 @@
                                 'code=' + (status && status.code));
                 if (client.onerror) client.onerror(status || {
                     code: 519,
-                    message: 'Connection lost'
+                    message: rgT('client.ended.connection_lost', null, 'Connection lost')
                 });
             };
             tunnel.onstatechange = function(state) {
@@ -2110,11 +2118,13 @@
                 } else if (state === Guacamole.Tunnel.State.UNSTABLE && !sessionHasEnded) {
                     if (typeof console !== 'undefined')
                         console.log('[rustguac] tunnel unstable');
-                    statusEl.textContent = 'Connection unstable...';
+                    statusEl.textContent = rgT('client.status.unstable', null, 'Connection unstable...');
                 }
             };
 
             // Disconnected overlay buttons
+            document.getElementById('btn-reconnect').textContent = rgT('client.ended.reconnect', null, 'Reconnect');
+            document.getElementById('btn-end-session').textContent = rgT('client.end_session', null, 'End session');
             document.getElementById('btn-end-session').addEventListener('click', function() {
                 endWebSession(this);
             });
@@ -2133,7 +2143,7 @@
             document.getElementById('btn-reconnect').addEventListener('click', function() {
                 var btn = this;
                 btn.disabled = true;
-                btn.textContent = 'Reconnecting...';
+                btn.textContent = rgT('client.ended.reconnecting', null, 'Reconnecting...');
 
                 // Share-token / shadow viewers can't mint a new session.
                 // Reload keeps current behaviour (it will fail the same way,

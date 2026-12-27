@@ -54,11 +54,11 @@
         return [String(v)];
     }
     function label(facet, v) {
-        if (v === NONE) return facet.none || '(none)';
+        if (v === NONE) return facet.none || esc(rgT('filters.none', null, '(none)'));
         return facet.render ? facet.render(v) : esc(v);
     }
     function plain(facet, v) {
-        if (v === NONE) return facet.none || '(none)';
+        if (v === NONE) return facet.none || rgT('filters.none', null, '(none)');
         return facet.text ? facet.text(v) : String(v);
     }
 
@@ -147,7 +147,7 @@
             else if (keys.length) { n.textContent = String(keys.length); n.className = 'rg-facet-n'; }
             else { n.textContent = ''; n.className = 'rg-facet-n'; }
             n.hidden = !keys.length;
-            u.btn.title = keys.length ? facet.label + ': ' + keys.map(function(k) { return plain(facet, k); }).join(', ') : facet.label;
+            u.btn.title = keys.length ? rgT('filters.button_title', { facet: facet.label, values: keys.map(function(k) { return plain(facet, k); }).join(', ') }, '{facet}: {values}') : facet.label;
         }
         function renderList(facet) {
             var u = ui[facet.key], t = tally(facet), s = selected[facet.key] || {};
@@ -164,7 +164,7 @@
                 opt.appendChild(el('span', 'rg-facet-count', String(t.counts[v])));
                 u.list.appendChild(opt);
             });
-            if (!shown) u.list.appendChild(el('div', 'rg-facet-empty', q ? 'No matches' : 'Nothing to filter'));
+            if (!shown) u.list.appendChild(el('div', 'rg-facet-empty', esc(q ? rgT('filters.no_matches', null, 'No matches') : rgT('filters.nothing', null, 'Nothing to filter'))));
             u.find.parentNode.style.display = t.order.length > 7 || q ? '' : 'none';
         }
         function refreshAll() {
@@ -215,10 +215,10 @@
             var menu = el('div', 'rg-facet-menu');
             menu.hidden = true;
             var tools = el('div', 'rg-facet-tools');
-            var find = el('input'); find.type = 'search'; find.placeholder = 'Find…'; find.setAttribute('aria-label', 'Find ' + facet.label.toLowerCase());
+            var find = el('input'); find.type = 'search'; find.placeholder = rgT('filters.find', null, 'Find\u2026'); find.setAttribute('aria-label', rgT('filters.find_facet', { facet: facet.label.toLowerCase() }, 'Find {facet}'));
             tools.appendChild(find);
-            var all = el('button', 'rg-facet-tool', 'All'); all.type = 'button';
-            var none = el('button', 'rg-facet-tool', 'None'); none.type = 'button';
+            var all = el('button', 'rg-facet-tool', esc(rgT('filters.all', null, 'All'))); all.type = 'button';
+            var none = el('button', 'rg-facet-tool', esc(rgT('filters.select_none', null, 'None'))); none.type = 'button';
             var toolsRow = el('div', 'rg-facet-tools-row');
             toolsRow.appendChild(tools); toolsRow.appendChild(all); toolsRow.appendChild(none);
             var list = el('div', 'rg-facet-list');
@@ -236,7 +236,7 @@
                 if (cb && cb.type === 'checkbox') change(facet, cb.getAttribute('data-v'), cb.checked);
             });
         });
-        var clear = el('button', 'rg-filters-clear', 'Clear filters');
+        var clear = el('button', 'rg-filters-clear', esc(rgT('filters.clear', null, 'Clear filters')));
         clear.type = 'button';
         clear.hidden = true;
         clear.addEventListener('click', function() {

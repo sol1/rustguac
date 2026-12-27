@@ -36,6 +36,13 @@
         });
     }
     function attr(s) { return esc(s); }
+    // Bold values in a translated line: pass strong(v) to rgT as the param,
+    // then strongHtml() escapes the result and makes each value <strong>.
+    // strong(n) as `count` still picks the plural form.
+    function strong(v) {
+        return { valueOf: function () { return v; }, toString: function () { return '\u0001' + v + '\u0002'; } };
+    }
+    function strongHtml(text) { return esc(text).replace(/\u0001([^\u0001\u0002]*)\u0002/g, '<strong>$1</strong>'); }
     function highlight(text, tokens) {
         var safe = esc(text);
         if (!tokens || !tokens.length) return safe;
@@ -67,13 +74,13 @@
             var gs = document.createElement('div');
             gs.className = 'global-search'; gs.id = 'global-search';
             gs.innerHTML = '<span class="global-search-icon" aria-hidden="true">⚲</span>' +
-                '<input type="search" id="rg-search" placeholder="Search connections…" autocomplete="off" spellcheck="false" aria-label="Search connections" disabled />' +
-                '<kbd class="global-search-key" title="Press / to search">/</kbd>';
+                '<input type="search" id="rg-search" placeholder="' + attr(rgT('search.placeholder', null, 'Search connections\u2026')) + '" autocomplete="off" spellcheck="false" aria-label="' + attr(rgT('search.aria_label', null, 'Search connections')) + '" disabled />' +
+                '<kbd class="global-search-key" title="' + attr(rgT('search.shortcut_tip', null, 'Press / to search')) + '">/</kbd>';
             brand.appendChild(gs);
         }
         var ov = document.createElement('div');
         ov.id = 'search-overlay'; ov.setAttribute('aria-hidden', 'true');
-        ov.innerHTML = '<div id="search-overlay-panel" role="dialog" aria-label="Search results">' +
+        ov.innerHTML = '<div id="search-overlay-panel" role="dialog" aria-label="' + attr(rgT('search.results_label', null, 'Search results')) + '">' +
             '<div id="search-overlay-head"><div id="search-summary" class="search-summary"></div><div id="search-facets" class="list-tools"></div></div>' +
             '<div id="search-results"></div></div>';
         document.body.appendChild(ov);
@@ -88,8 +95,8 @@
         if (!brand || !canAdhoc(perms) || document.getElementById('rg-adhoc')) return;
         var b = document.createElement('button');
         b.type = 'button'; b.id = 'rg-adhoc'; b.className = 'btn-add global-adhoc';
-        b.title = 'Connect to a host that is not a saved entry, with every option an entry has. Nothing is saved.';
-        b.innerHTML = '&#9889; Connect to a host';
+        b.title = rgT('search.adhoc_tip', null, 'Connect to a host that is not a saved entry, with every option an entry has. Nothing is saved.');
+        b.innerHTML = '&#9889; ' + esc(rgT('search.adhoc', null, 'Connect to a host'));
         b.addEventListener('click', function () {
             if (typeof window.rgOpenAdhoc === 'function') window.rgOpenAdhoc();
             else window.location.href = '/connections.html#adhoc';
@@ -152,7 +159,7 @@
         window.rgSearchIndex = idx;
         try { document.dispatchEvent(new CustomEvent('rg-search-index-ready')); } catch (e) {}
         var inp = input(); if (!inp) return;
-        inp.placeholder = 'Search ' + idx.length + ' connection' + (idx.length === 1 ? '' : 's') + '…';
+        inp.placeholder = rgT('search.placeholder_count', { count: idx.length }, { one: 'Search {count} connection\u2026', other: 'Search {count} connections\u2026' });
         inp.disabled = false;
         if (searchEngaged) runSearch();
     }
@@ -174,7 +181,7 @@
                 } catch (e) {}
                 knownVersion = version;
             })
-            .catch(function () { if (!searchIndex && inp) inp.placeholder = 'Search unavailable'; });
+            .catch(function () { if (!searchIndex && inp) inp.placeholder = rgT('search.unavailable', null, 'Search unavailable'); });
     }
     // Compare the server's address-book version with ours; fetch only on change.
     function checkVersion(cachedOk) {
@@ -246,7 +253,7 @@
         document.getElementById('global-search').classList.toggle('has-value', !!inp.value);
         if (!searchEngaged) return;
         var res = document.getElementById('search-results');
-        if (!searchIndex) { res.innerHTML = '<p class="empty-state">Indexing connections…</p>'; return; }
+        if (!searchIndex) { res.innerHTML = '<p class="empty-state">' + esc(rgT('search.indexing', null, 'Indexing connections\u2026')) + '</p>'; return; }
         if (!q) {
             var all = searchIndex.map(function (row) { return { row: row, score: 0 }; });
             all.sort(function (a, b) {
@@ -293,28 +300,28 @@
         var total = searchIndex ? searchIndex.length : all.length;
         if (!query) {
             summary.innerHTML = searchFilters.active()
-                ? '<strong>' + matches.length + '</strong> of ' + total + ' connections'
-                : 'All <strong>' + total + '</strong> connections';
+                ? strongHtml(rgT('search.summary_filtered', { count: strong(matches.length), total: total }, '{count} of {total} connections'))
+                : strongHtml(rgT('search.summary_all', { count: strong(total) }, 'All {count} connections'));
         } else {
-            summary.innerHTML = '<strong>' + matches.length + '</strong>' +
-                (searchFilters.active() && all.length !== matches.length ? ' of ' + all.length : '') +
-                ' match' + (matches.length === 1 ? '' : 'es') + ' for <strong>' + esc(query) + '</strong>';
+            summary.innerHTML = searchFilters.active() && all.length !== matches.length
+                ? strongHtml(rgT('search.summary_matches_filtered', { count: strong(matches.length), total: all.length, query: strong(query) }, { one: '{count} of {total} match for {query}', other: '{count} of {total} matches for {query}' }))
+                : strongHtml(rgT('search.summary_matches', { count: strong(matches.length), query: strong(query) }, { one: '{count} match for {query}', other: '{count} matches for {query}' }));
         }
         if (matches.length === 0) {
             content.innerHTML = '<div class="empty-state"><p style="color:var(--text-dim);margin:0">' +
-                (query ? (all.length ? 'No matches for ' + esc(query) + ' with the current filters' : 'No matches for ' + esc(query)) : 'No connections match the current filters') +
+                esc(query ? (all.length ? rgT('search.no_matches_filtered', { query: query }, 'No matches for {query} with the current filters') : rgT('search.no_matches', { query: query }, 'No matches for {query}')) : rgT('search.no_filter_matches', null, 'No connections match the current filters')) +
                 '</p></div>';
             return;
         }
         var max = 50, more = matches.length - max, shown = matches.slice(0, max);
         var html = '<table class="entries-table search-results"><colgroup><col class="c-name"><col class="c-type"><col class="c-host"><col class="c-user"><col class="c-folder"><col class="c-actions"></colgroup>' +
-            '<thead><tr><th>Name</th><th>Type</th><th>Host</th><th>User</th><th>Folder</th><th></th></tr></thead><tbody>';
+            '<thead><tr><th>' + esc(rgT('search.col.name', null, 'Name')) + '</th><th>' + esc(rgT('search.col.type', null, 'Type')) + '</th><th>' + esc(rgT('search.col.host', null, 'Host')) + '</th><th>' + esc(rgT('search.col.user', null, 'User')) + '</th><th>' + esc(rgT('search.col.folder', null, 'Folder')) + '</th><th></th></tr></thead><tbody>';
         shown.forEach(function (m) {
             var r = m.row, e = r.entry;
             var typeLabel = e.session_type.toUpperCase();
             var typeCls = 'type-' + attr(e.session_type);
             var needsPrompt = entryNeedsPrompt(e);
-            var connectLabel = needsPrompt ? 'Login…' : 'Connect';
+            var connectLabel = esc(needsPrompt ? rgT('search.login', null, 'Login\u2026') : rgT('search.connect', null, 'Connect'));
             var userCol = e.session_type === 'proxmox' ? highlight(e.proxmox_token_id || '', tokens) : (e.username ? highlight(e.username, tokens) : '');
             var scopeIcon = r.scope === 'shared' ? '⊕' : '▣';
             var fName = r.folderName || r.folderPath;
@@ -326,12 +333,12 @@
                 '<td class="folder-cell" title="' + attr(r.scope + '/' + r.folderPath) + '"><span class="fname"><span class="folder-scope">' + scopeIcon + '</span>' + highlight(fName, tokens) + '</span>' +
                 (fName !== r.folderPath ? '<span class="fkey">' + highlight(r.folderPath, tokens) + '</span>' : '') + '</td>' +
                 '<td class="actions-cell"><button class="btn-connect" data-sc-connect="' + attr(e.name) + '" data-scope="' + attr(r.scope) + '" data-folder="' + attr(r.folderPath) + '">' + connectLabel + '</button>' +
-                '<button class="btn-connect btn-connect-win" title="Open in a new window" data-sc-connect="' + attr(e.name) + '" data-scope="' + attr(r.scope) + '" data-folder="' + attr(r.folderPath) + '">⧉</button>' +
-                '<a href="#" class="search-open-folder" data-open-scope="' + attr(r.scope) + '" data-open-folder="' + attr(r.folderPath) + '" title="Open this folder">folder ↗</a></td>' +
+                '<button class="btn-connect btn-connect-win" title="' + attr(rgT('search.new_window', null, 'Open in a new window')) + '" data-sc-connect="' + attr(e.name) + '" data-scope="' + attr(r.scope) + '" data-folder="' + attr(r.folderPath) + '">⧉</button>' +
+                '<a href="#" class="search-open-folder" data-open-scope="' + attr(r.scope) + '" data-open-folder="' + attr(r.folderPath) + '" title="' + attr(rgT('search.open_folder_tip', null, 'Open this folder')) + '">' + esc(rgT('search.open_folder', null, 'folder')) + ' ↗</a></td>' +
                 '</tr>';
         });
         html += '</tbody></table>';
-        if (more > 0) html += '<div class="search-more">+' + more + ' more. Refine your search to narrow results.</div>';
+        if (more > 0) html += '<div class="search-more">' + esc(rgT('search.more', { count: more }, '+{count} more. Refine your search to narrow results.')) + '</div>';
         content.innerHTML = html;
         content.scrollTop = 0;
     }
@@ -342,7 +349,7 @@
         var ps = (e.protocols && e.protocols.length) ? e.protocols : [e];
         return ps.slice(1).map(function (p) {
             var nm = p.protocol || p.session_type;
-            return ' <button class="type-badge type-' + attr(p.session_type) + '" style="cursor:pointer;border:0;opacity:0.8" title="Connect with ' + attr(nm) + '" data-sc-connect="' + attr(e.name) + '" data-scope="' + attr(r.scope) + '" data-folder="' + attr(r.folderPath) + '" data-protocol="' + attr(nm) + '">' + esc(p.session_type.toUpperCase()) + '</button>';
+            return ' <button class="type-badge type-' + attr(p.session_type) + '" style="cursor:pointer;border:0;opacity:0.8" title="' + attr(rgT('search.connect_with', { protocol: nm }, 'Connect with {protocol}')) + '" data-sc-connect="' + attr(e.name) + '" data-scope="' + attr(r.scope) + '" data-folder="' + attr(r.folderPath) + '" data-protocol="' + attr(nm) + '">' + esc(p.session_type.toUpperCase()) + '</button>';
         }).join('');
     }
     // An entry's info for one protocol (none: the entry, i.e. its primary).
@@ -363,7 +370,7 @@
     // defaults if the popup was blocked, or after 2.5s if it never answers.
     // The splash page a session's tab or popup shows while it is created.
     function rgLaunchUrl(name, type) {
-        return '/launch.html?name=' + encodeURIComponent(name || 'Session') + (type ? '&type=' + encodeURIComponent(type) : '');
+        return '/launch.html?name=' + encodeURIComponent(name || rgT('search.session', null, 'Session')) + (type ? '&type=' + encodeURIComponent(type) : '');
     }
     window.rgLaunchUrl = rgLaunchUrl;
 
@@ -497,10 +504,10 @@
         ov.innerHTML = '<div id="rg-session-spinner"></div>' +
             // Top centre, away from the remote desktop's window controls (#363).
             '<div id="rg-session-bar">' +
-            '<button id="rg-session-fs" class="rg-session-btn" type="button" title="Back to fullscreen" hidden>⛶ Fullscreen</button>' +
-            '<button id="rg-session-exit" class="rg-session-btn" type="button" title="Leave the session">× Exit</button>' +
+            '<button id="rg-session-fs" class="rg-session-btn" type="button" title="' + attr(rgT('search.fs_back_tip', null, 'Back to fullscreen')) + '" hidden>⛶ ' + esc(rgT('search.fs_back', null, 'Fullscreen')) + '</button>' +
+            '<button id="rg-session-exit" class="rg-session-btn" type="button" title="' + attr(rgT('search.exit_tip', null, 'Leave the session')) + '">× ' + esc(rgT('search.exit', null, 'Exit')) + '</button>' +
             '</div>' +
-            '<iframe id="rg-session-frame" allow="fullscreen; clipboard-read; clipboard-write" title="Session"></iframe>';
+            '<iframe id="rg-session-frame" allow="fullscreen; clipboard-read; clipboard-write" title="' + attr(rgT('search.session', null, 'Session')) + '"></iframe>';
         document.body.appendChild(ov);
         if (btn) { btn.classList.add('loading'); btn.disabled = true; }
         var done = false, enteredFs = false;
@@ -571,7 +578,7 @@
                     // Fallback: hide the spinner if 'ready' never arrives.
                     setTimeout(function () { var sp = document.getElementById('rg-session-spinner'); if (sp) sp.style.display = 'none'; }, 8000);
                 })
-                .catch(function (err) { teardown(); if (window.rgAlert) rgAlert('Connect failed: ' + err.message); });
+                .catch(function (err) { teardown(); if (window.rgAlert) rgAlert(rgT('search.connect_failed', { error: err.message }, 'Connect failed: {error}')); });
         }
         // Whatever happens, never leave the user on a spinner: connect at the
         // current size if nothing has settled it within 2.5s.
@@ -731,13 +738,13 @@
                 mount: document.getElementById('search-facets'),
                 id: 'global-search',
                 facets: [
-                    { key: 'type', label: 'Type', value: function (x) {
+                    { key: 'type', label: rgT('search.facet.type', null, 'Type'), value: function (x) {
                         var e = x.entry, ps = (e.protocols && e.protocols.length) ? e.protocols : [e], out = [];
                         ps.forEach(function (p) { if (out.indexOf(p.session_type) < 0) out.push(p.session_type); });
                         return out;
                     },
                       render: function (v) { return '<span class="type-badge type-' + attr(v) + '">' + esc(v) + '</span>'; } },
-                    { key: 'folder', label: 'Folder', value: function (x) { return x.folderPath || null; } }
+                    { key: 'folder', label: rgT('search.facet.folder', null, 'Folder'), value: function (x) { return x.folderPath || null; } }
                 ],
                 onChange: function () { runSearch(); }
             });

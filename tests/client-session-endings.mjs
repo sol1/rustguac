@@ -22,6 +22,8 @@ function setup(embedded = false) {
     const ctx = {
         embedded, statusEl: {}, _thumbInterval: 42, cleared: [], notifications: [], monitors: [],
         canEndWebSession: false, sessionEndedByUser: false,
+        // client.html's text goes through rgT (static/i18n.js); English only here.
+        rgT: (key, params, en) => en.replace(/\{(\w+)\}/g, (m, k) => params && params[k] != null ? String(params[k]) : m),
         console: { log() {} },
         document: { getElementById(id) {
             if (!elements.has(id)) elements.set(id, { style: {} });

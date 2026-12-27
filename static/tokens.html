@@ -15,6 +15,7 @@
             max-width: 560px;
         }
     </style>
+    <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
 </head>
 <body>
@@ -23,52 +24,52 @@
         <h1>rustguac</h1>
     </div>
     <nav>
-        <a href="/connections.html">Connections</a>
-        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc">Sessions</a>
-        <a href="/recordings.html" data-perm="recordings.view">Recordings</a>
-        <a href="/reports.html" id="reports-link" data-perm="reports.view">Reports</a>
-        <a href="/docs.html">Docs</a>
-        <a href="/tokens.html" class="active" id="tokens-link" data-perm="tokens.self">Tokens</a>
-        <a href="/admin.html" id="admin-link" data-perm="admin.users">Admin</a>
-        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables"><span class="nav-key">&#128273;</span> Credentials</a>
-        <span id="user-menu-wrapper"><a href="#" id="logout-item">Logout</a><span id="user-menu-btn" title="Preferences">&#9881; Settings</span><div id="user-menu"><div class="um-section-label">Theme</div><div id="um-theme-list"></div></div></span>
+        <a href="/connections.html" data-i18n="nav.connections">Connections</a>
+        <a href="/sessions.html" id="sessions-link" data-perm="connections.adhoc" data-i18n="nav.sessions">Sessions</a>
+        <a href="/recordings.html" data-perm="recordings.view" data-i18n="nav.recordings">Recordings</a>
+        <a href="/reports.html" id="reports-link" data-perm="reports.view" data-i18n="nav.reports">Reports</a>
+        <a href="/docs.html" data-i18n="nav.docs">Docs</a>
+        <a href="/tokens.html" class="active" id="tokens-link" data-perm="tokens.self" data-i18n="nav.tokens">Tokens</a>
+        <a href="/admin.html" id="admin-link" data-perm="admin.users" data-i18n="nav.admin">Admin</a>
+        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
+        <span id="user-menu-wrapper"><a href="#" id="logout-item" data-i18n="nav.logout">Logout</a><span id="user-menu-btn" title="Preferences" data-i18n-title="nav.settings_tip">&#9881; <span data-i18n="nav.settings">Settings</span></span><div id="user-menu"><div class="um-section-label" data-i18n="settings.theme">Theme</div><div id="um-theme-list"></div></div></span>
     </nav>
 
-    <div id="loading">Loading...</div>
+    <div id="loading" data-i18n="tokens.loading">Loading...</div>
     <div id="no-permission" class="no-permission" style="display:none">
-        Your role does not permit API token management. Contact an administrator if you need API access.
+        <span data-i18n="tokens.no_permission">Your role does not permit API token management. Contact an administrator if you need API access.</span>
     </div>
 
     <div id="create-section" style="display:none">
-        <h2>Create Token</h2>
+        <h2 data-i18n="tokens.create.title">Create Token</h2>
         <div class="add-form" id="create-form">
-            <input type="text" id="token-name" placeholder="Token name">
+            <input type="text" id="token-name" placeholder="Token name" data-i18n-placeholder="tokens.create.name_placeholder">
             <select id="token-max-role">
-                <option value="">No role cap</option>
+                <option value="" data-i18n="tokens.create.no_role_cap">No role cap</option>
             </select>
-            <input type="date" id="token-expires" title="Expiry date (optional)">
-            <button class="btn-primary" id="create-btn">Create</button>
+            <input type="date" id="token-expires" title="Expiry date (optional)" data-i18n-title="tokens.create.expires_tip">
+            <button class="btn-primary" id="create-btn" data-i18n="tokens.create.submit">Create</button>
         </div>
         <div id="token-reveal" class="token-reveal" style="display:none">
-            <strong>Token created:</strong>
+            <strong data-i18n="tokens.reveal.created">Token created:</strong>
             <code id="token-plaintext"></code>
             <div style="display:inline-flex;gap:0.8em;align-items:center;">
                 <button class="btn-small btn-action" id="copy-token-btn">copy to clipboard</button>
-                <button class="btn-small" id="dismiss-token-btn">dismiss</button>
+                <button class="btn-small" id="dismiss-token-btn" data-i18n="tokens.reveal.dismiss">dismiss</button>
             </div>
-            <div class="warning">This token will not be shown again. Copy it now.</div>
+            <div class="warning" data-i18n="tokens.reveal.warning">This token will not be shown again. Copy it now.</div>
         </div>
     </div>
 
     <div id="tokens-section" style="display:none">
-        <h2>Your Tokens</h2>
+        <h2 data-i18n="tokens.list.title">Your Tokens</h2>
         <table>
             <thead><tr>
-                <th>Name</th><th>Max Role</th><th>Expires</th><th>Created</th><th>Last Used</th><th>Status</th><th></th>
+                <th data-i18n="tokens.col.name">Name</th><th data-i18n="tokens.col.max_role">Max Role</th><th data-i18n="tokens.col.expires">Expires</th><th data-i18n="tokens.col.created">Created</th><th data-i18n="tokens.col.last_used">Last Used</th><th data-i18n="tokens.col.status">Status</th><th></th>
             </tr></thead>
             <tbody id="tokens-body"></tbody>
         </table>
-        <div id="no-tokens" style="display:none;color:var(--text-muted);margin-top:0.5em;">No tokens yet.</div>
+        <div id="no-tokens" style="display:none;color:var(--text-muted);margin-top:0.5em;" data-i18n="tokens.list.empty">No tokens yet.</div>
     </div>
 
     <div id="error"></div>
@@ -76,8 +77,10 @@
     <script>
         var _ub=document.getElementById('user-menu-btn');if(_ub)_ub.addEventListener('click',function(e){e.stopPropagation();var m=document.getElementById('user-menu');m.style.display=m.style.display==='block'?'none':'block'});document.addEventListener('click',function(){var m=document.getElementById('user-menu');if(m)m.style.display='none'});
         fetch('/api/auth/status').then(function(r){return r.json()}).then(function(d){
-            if(d.site_title){document.title=d.site_title+' - API Tokens';document.querySelector('h1').textContent=d.site_title;}
+            document.title=rgT('tokens.page_title',{site:d.site_title||'rustguac'},'{site} - API Tokens');
+            if(d.site_title){document.querySelector('h1').textContent=d.site_title;}
             initTheme(d.theme);
+            rgInitI18n(d && d.i18n);
         });
 
         var apiKey = sessionStorage.getItem('rustguac_api_key');
@@ -109,7 +112,7 @@
                 document.getElementById('admin-link').style.display = '';
                 document.getElementById('reports-link').style.display = '';
                 document.getElementById('no-permission').style.display = '';
-                document.getElementById('no-permission').textContent = 'API key admins manage user tokens via the Admin page.';
+                document.getElementById('no-permission').textContent = rgT('tokens.api_key_admins', null, 'API key admins manage user tokens via the Admin page.');
                 return;
             }
 
@@ -165,7 +168,7 @@
         function loadTokens() {
             fetch('/api/me/tokens', { headers: apiHeaders(), credentials: 'same-origin' })
             .then(function(res) {
-                if (!res.ok) throw new Error('failed to load tokens');
+                if (!res.ok) throw new Error(rgT('tokens.load_failed', null, 'failed to load tokens'));
                 return res.json();
             })
             .then(function(tokens) {
@@ -185,20 +188,20 @@
                     if (t.disabled || expired) tr.className = 'disabled-row';
 
                     tr.appendChild(td(t.name));
-                    tr.appendChild(td(t.max_role || 'none'));
-                    tr.appendChild(td(t.expires_at ? t.expires_at.substring(0, 10) : 'never'));
+                    tr.appendChild(td(t.max_role || rgT('tokens.list.no_cap', null, 'none')));
+                    tr.appendChild(td(t.expires_at ? t.expires_at.substring(0, 10) : rgT('tokens.list.never_expires', null, 'never')));
                     tr.appendChild(td(t.created_at ? t.created_at.substring(0, 10) : ''));
-                    tr.appendChild(td(t.last_used_at || 'never'));
+                    tr.appendChild(td(t.last_used_at || rgT('tokens.list.never_used', null, 'never')));
 
                     var statusTd = document.createElement('td');
                     if (t.disabled) {
-                        statusTd.textContent = 'disabled';
+                        statusTd.textContent = rgT('tokens.status.disabled', null, 'disabled');
                         statusTd.className = 'status-disabled';
                     } else if (expired) {
-                        statusTd.textContent = 'expired';
+                        statusTd.textContent = rgT('tokens.status.expired', null, 'expired');
                         statusTd.className = 'status-expired';
                     } else {
-                        statusTd.textContent = 'active';
+                        statusTd.textContent = rgT('tokens.status.active', null, 'active');
                         statusTd.className = 'status-active';
                     }
                     tr.appendChild(statusTd);
@@ -207,10 +210,10 @@
                     if (canCreate) {
                         var revokeBtn = document.createElement('button');
                         revokeBtn.className = 'btn-small';
-                        revokeBtn.textContent = 'revoke';
+                        revokeBtn.textContent = rgT('tokens.list.revoke', null, 'revoke');
                         revokeBtn.addEventListener('click', (function(id, name) {
                             return function() {
-                                rgConfirm('Revoke token "' + name + '"? This cannot be undone.', { danger: true, confirmText: 'Revoke' }).then(function(ok) {
+                                rgConfirm(rgT('tokens.revoke_confirm', { name: name }, 'Revoke token "{name}"? This cannot be undone.'), { danger: true, confirmText: rgT('tokens.revoke_confirm_button', null, 'Revoke') }).then(function(ok) {
                                     if (!ok) return;
                                     fetch('/api/me/tokens/' + id, {
                                         method: 'DELETE',
@@ -243,7 +246,7 @@
         // Create token
         document.getElementById('create-btn').addEventListener('click', function() {
             var name = document.getElementById('token-name').value.trim();
-            if (!name) { showError('Token name is required'); return; }
+            if (!name) { showError(rgT('tokens.create.name_required', null, 'Token name is required')); return; }
 
             var maxRole = document.getElementById('token-max-role').value || undefined;
             var expiresInput = document.getElementById('token-expires').value;
@@ -282,13 +285,15 @@
         });
 
         // Copy token
+        var copyLabel = rgT('tokens.reveal.copy', null, 'copy to clipboard');
+        document.getElementById('copy-token-btn').textContent = copyLabel;
         document.getElementById('copy-token-btn').addEventListener('click', function() {
             var token = document.getElementById('token-plaintext').textContent;
             var copyBtn = document.getElementById('copy-token-btn');
             if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(token).then(function() {
-                    copyBtn.textContent = 'copied!';
-                    setTimeout(function() { copyBtn.textContent = 'copy to clipboard'; }, 2000);
+                    copyBtn.textContent = rgT('tokens.reveal.copied', null, 'copied!');
+                    setTimeout(function() { copyBtn.textContent = copyLabel; }, 2000);
                 }).catch(function() { fallbackCopy(token, copyBtn); });
             } else {
                 fallbackCopy(token, copyBtn);
@@ -304,8 +309,8 @@
             ta.select();
             document.execCommand('copy');
             document.body.removeChild(ta);
-            btn.textContent = 'copied!';
-            setTimeout(function() { btn.textContent = 'copy to clipboard'; }, 2000);
+            btn.textContent = rgT('tokens.reveal.copied', null, 'copied!');
+            setTimeout(function() { btn.textContent = copyLabel; }, 2000);
         }
 
         // Dismiss token reveal
