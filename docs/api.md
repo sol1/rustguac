@@ -357,7 +357,7 @@ A backend that creates sessions with an API key and then opens them in a user's 
 
 - The session is recorded as created by `owner`, so session history and reports name the person rather than the API key.
 - Only `owner` can make the first connection to the session (see [Owner vs. join](#owner-vs-join)). The match is on the login email, ignoring case.
-- `owner` is accepted from admin callers only (API keys are always admin). Anyone else gets `403`.
+- `owner` needs `admin.users` (an admin API key without a role has it). Anyone else gets `403`.
 - When `owner` names an existing user (matched ignoring case; the session records their email as stored), that user must be enabled and must not hold a permission the caller doesn't, or the answer is `403` (`owner is disabled`, `that user holds permissions you don't`): the session is theirs, including their VDI desktop and home directory. An admin API key without a role holds every permission. A user who hasn't signed in yet holds nothing, so any email is accepted for them.
 - Without `owner`, the session belongs to the caller, as before.
 
@@ -1112,11 +1112,11 @@ All need an admin API key or a user holding the permission named. Changes are re
 | `POST /api/admin/roles` | `admin.roles` | Create a custom role: `{"name", "display_name", "description", "permissions": [...]}` |
 | `PUT /api/admin/roles/{name}` | `admin.roles` | Change a custom role's display name, description and permissions |
 | `DELETE /api/admin/roles/{name}?reassign_to=ROLE` | `admin.roles` | Delete a custom role. If it's in use, `reassign_to` is required; without it the answer is `409` with `usage` listing the users, mappings and token caps |
-
-Changing or deleting a custom role is `403` (`that role grants permissions you don't hold`) when the role as it stands grants a permission you don't hold, and `403` with `count` (and `users` listing them, for a caller holding `admin.users`) when it would change the permissions of a user who holds, or would then hold, a permission you don't. A user counts when they hold the role directly or through a group mapping, or own an API token capped at it. Someone holding every permission is not limited by this.
 | `GET /api/users/{email}/access` | `admin.users` | A user's own role, the group mappings that apply (`group_roles`) and those their groups match that don't, because the mapping's maker doesn't hold everything the own role grants (`ignored_group_roles`), the roles in effect, and each permission with the roles granting it |
 | `GET /api/admin/admin-audit?limit=N` | `admin.audit` | Role, user and mapping changes, newest first |
 | `GET /api/me/token-roles` | logged in | Roles the caller can cap their own tokens at |
+
+Changing or deleting a custom role is `403` (`that role grants permissions you don't hold`) when the role as it stands grants a permission you don't hold, and `403` with `count` (and `users` listing them, for a caller holding `admin.users`) when it would change the permissions of a user who holds, or would then hold, a permission you don't. A user counts when they hold the role directly or through a group mapping, or own an API token capped at it. Someone holding every permission is not limited by this.
 
 ### `GET /auth/login`
 
