@@ -6,13 +6,14 @@
     <title>Connecting…</title>
     <style>
         :root { --bg: #1a1a2e; --text: #e0e0e0; --text-dim: #888; --accent: #5bc0be; --border: #333; }
-        html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: monospace; }
+        html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-ui, monospace); }
         #box { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; }
         #spinner { width: 30px; height: 30px; margin: 0 auto 1.2em; border: 3px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
         #title { font-size: 1.3em; font-weight: bold; margin-bottom: 0.5em; }
         #status { color: var(--text-dim); font-size: 0.95em; letter-spacing: 0.02em; }
     </style>
+    <script src="/theme.js"></script>
 </head>
 <body>
     <div id="box"><div><div id="spinner"></div><div id="title"></div><div id="status">Connecting…</div></div></div>
@@ -41,13 +42,7 @@
             }, 8000);
             // Match the site theme (same source as the client page).
             fetch('/api/auth/status', { credentials: 'same-origin' }).then(function (r) { return r.json(); }).then(function (d) {
-                var t = d && d.theme; if (!t) return;
-                var u = null; try { u = localStorage.getItem('rustguac_theme'); } catch (e) {}
-                var presets = t.presets || {}, admin = t.admin_preset || 'aurora';
-                var active = u && presets[u] ? u : admin;
-                var colors = (active === admin) ? t.admin_colors : presets[active];
-                if (!colors) return;
-                for (var k in colors) if (Object.prototype.hasOwnProperty.call(colors, k)) document.documentElement.style.setProperty('--' + String(k).replace(/_/g, '-'), colors[k]);
+                rgInitTheme(d && d.theme);
             }).catch(function () {});
             if (!window.opener) { document.getElementById('status').textContent = 'Opened directly — returning to Connections…'; setTimeout(function () { location.replace('/connections.html'); }, 1500); return; }
             var sent = false, timer = null, lastW = 0, lastH = 0;
