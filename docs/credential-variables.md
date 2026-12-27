@@ -116,6 +116,8 @@ User credentials are stored in Vault KV v2 at:
 
 Each user gets a single Vault secret (per backend) containing their credential key-value pairs. Variable names are the keys, plaintext values are the values. The Vault policy must allow read/write to this path for authenticated users.
 
+With multiple Vault backends configured, a user's credentials are split by scope: local credentials live at this path in the local backend, shared credentials at the same path in the shared backend. The `users/*` policy is needed on whichever backends hold credentials.
+
 ### The user key
 
 The key is made from the email rustguac stores for the user, case and all, so a user always has the same key. It takes one of two forms:
@@ -125,19 +127,25 @@ The key is made from the email rustguac stores for the user, case and all, so a 
 | `local@domain`, both parts using only letters, digits, `.` and `-` | `local_at_domain` | `alice@example.com` is `alice_at_example.com` |
 | Anything else (`+`, `_`, non-ASCII letters, and so on) | `~` and the email with every byte outside letters, digits, `.` and `-` written as `_` plus two lowercase hex digits | `bob+x@example.com` is `~bob_2bx_40example.com` |
 
-No two emails share a key. Quote keys starting with `~` in a shell, for example `vault kv get 'secret/rustguac/users/~bob_2bx_40example.com'`.
+There is one exception to the first form, described below: a newer account whose `local_at_domain` was the old key of an existing user gets the `~` form instead. No two emails share a key. Quote keys starting with `~` in a shell, for example `vault kv get 'secret/rustguac/users/~bob_2bx_40example.com'`.
+
+### Upgrading from the old keys
 
 Older versions used `local_at_domain` for every email, after dropping any character outside letters, digits, `.`, `_` and `-`. That let different emails share a key (`bob+x@example.com` and `bobx@example.com` were both `bobx_at_example.com`), so one user could read or overwrite another's credentials. Emails of the first form keep that key and nothing changes for them.
 
-A user whose key changed takes over their credentials on first use: when nothing is stored under the new key yet and something is under the old one, rustguac copies it across, but only if the user already existed when this version first started and no other user, then or now, has the same old key. The old secret is left in place. When the copy is refused, the user starts with no saved credentials and rustguac logs a warning naming both keys. An admin who knows the old secret belongs to that user can copy it by hand (read the old key, write it to the new one), then delete the old key once nobody else maps to it.
+The first time this version opens its database it records every existing user and their old key. Those old keys are then reserved: an account created later whose `local_at_domain` is one of them gets the `~` form, so it cannot read or overwrite what is stored there.
+
+A recorded user whose key changed takes over their credentials on first use: when nothing is stored under the new key yet and something is under the old one, rustguac copies it to the new key and then deletes the old secret. That happens only if no other recorded user had the same old key, and only when this instance can see every user of that Vault, meaning a single `[vault]` block with no `instance_name` and no `[vault_shared]` or `[vault_local]`. Otherwise nothing is copied, the user starts with no saved credentials, and rustguac logs a warning naming both keys. An admin who knows the old secret belongs to that user can copy it by hand (read the old key, write it to the new one) and then delete the old key.
+
+Cases to know about:
+
+- Two users who already shared an old key when you upgraded: if one has a plain email, that key is still theirs and they keep reading the shared secret, including anything the other user wrote to it. The other user, and both users when neither email is plain, get nothing copied.
+- Data left under an old key by a user deleted before the upgrade is not recorded or reserved. A later account whose `local_at_domain` is that key sees it as its own. Delete such leftovers by hand (list `users/` in Vault and compare against your users).
+- With several instances on one Vault, each only knows its own users, so nothing is copied automatically. Copy the old secrets by hand and delete them afterwards.
 
 ### Deleting a user
 
-Deleting a user from the Admin page or with `DELETE /api/users/:email` also deletes their credentials from every Vault backend that holds them: the secret under their key, and the secret under their old key when that differs and no remaining user has the same old key. If Vault is down or refuses, the user is deleted anyway and rustguac logs a warning listing the keys left behind, to delete by hand.
-
-`rustguac delete-user` on the command line does not connect to Vault, so it leaves the user's credentials in place and prints the key to delete by hand.
-
-With multiple Vault backends configured, a user's credentials are split by scope: local credentials live at this path in the local backend, shared credentials at the same path in the shared backend. The `users/*` policy is needed on whichever backends hold credentials.
+Credential variables live in Vault, which other rustguac instances may share, so deleting a user (from the Admin page, the API or `rustguac delete-user`) does not delete them. An admin removes `users/<key>` (and the user's old key, if no other user still uses it) by hand once the user is gone from every instance. `rustguac delete-user` prints the key.
 
 ### Required Vault policy
 

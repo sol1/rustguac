@@ -431,10 +431,12 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
     // Migration: record who the users were when credential variables moved
     // off the old Vault key, which several emails could share
     // (`vault::legacy_user_key`). Only a user recorded here may take over the
-    // data stored under their old key, and only if no other user, recorded or
-    // current, has the same old key. A user created later never can, so an
-    // account made to collide with someone else's old key gets nothing.
-    // Taken once, when the table is first made.
+    // data stored under their old key, and only if no other recorded user had
+    // the same old key. Recorded old keys are reserved: a later plain email
+    // that would get one as its key is given the escaped key instead
+    // (`api::user_credential_key`). Taken once, when the table is first made,
+    // and never changed afterwards (not even when a user is deleted), as
+    // every user's key depends on it.
     let has_legacy_cred_keys = conn
         .prepare("SELECT user_id FROM legacy_cred_keys LIMIT 0")
         .is_ok();
