@@ -64,7 +64,7 @@ The image reads `VDI_USERNAME` and `VDI_PASSWORD` from its entrypoint, calls `us
 
 - `VDI_USERNAME` is the operator's VDI account name (see [Account names](#account-names)), usually everything before `@` in their email, lowercased, with anything but letters and digits replaced with `_`.
 - `VDI_PASSWORD` is freshly generated per connect (32 random hex chars).
-- Container name is deterministic per operator (`rustguac-vdi-<username>`, plus `-<entry>` for an entry), so reconnects reuse the same container. The container is labelled with its owner and only ever reused for that owner.
+- Container name is deterministic per operator and entry (`rustguac-vdi-<username>-<entry>_<hash>`, where the hash covers the exact account and entry names so no two of them share a name), so reconnects reuse the same container. The container is labelled with its owner and only ever reused for that owner.
 - xrdp listens on port 3389 with TLS certificates configured.
 
 A minimal example image is at `contrib/vdi-test-image/` (Debian + xfce4).
@@ -139,6 +139,23 @@ home_base = "/vdi-homes"
 
 Each user gets `{home_base}/{username}` mounted as `/home/{username}` inside the container, where `{username}` is their VDI account name (see [Account names](#account-names)). Files persist across container restarts. The directory is created automatically on first use.
 
+### Mount `home_base` nosuid,nodev
+
+Whoever is root inside a VDI container can leave a set-user-ID program or a device node in a home directory, and that file is on the host. On a file system mounted `nosuid,nodev` such files do nothing, so `home_base` should be on one.
+
+- **Podman** (`docker_socket` pointing at Podman's socket): rustguac sets `nosuid,nodev` on the bind mount itself.
+- **Docker** cannot set these options on a bind mount, so mount `home_base` with them on the host. rustguac checks, and logs a warning when a VDI with a persistent home starts and `home_base` is not mounted `nosuid,nodev`.
+
+If `home_base` is not already on its own file system, bind it onto itself with the options, in `/etc/fstab`:
+
+```
+/vdi-homes  /vdi-homes  none  bind,nosuid,nodev  0  0
+```
+
+then `sudo mount /vdi-homes` (or reboot), and check with `findmnt -T /vdi-homes`: the options should include `nosuid` and `nodev`.
+
+Releases from 1.5.4 to 1.15.0 always asked for `nosuid,nodev` on the bind, which Docker refuses (`invalid mode: nosuid,nodev`), so a VDI with `home_base` set only started on Podman ([#366](https://github.com/sol1/rustguac/issues/366)).
+
 ## Account names
 
 Each identity (login email, ignoring case, or admin API key name) gets its own VDI account name, recorded in the database the first time it is needed and kept from then on. The name is the account inside the container, the container name suffix and the home directory name under `home_base`.
@@ -160,24 +177,7 @@ sudo mkdir -p /vdi-homes/j_doe_<hash>
 sudo cp -a /vdi-homes/j_doe/. /vdi-homes/j_doe_<hash>/
 ```
 
-Containers made by earlier versions carry no owner label. One is reused only by the user whose old name was recorded on upgrade and whose account it was made for, or for an entry's fixed `container_username` that no user's name matches. Anyone else gets an error saying the container exists, until the idle reaper removes it or an admin does (`docker rm -f <name>`).
-
-### Mount `home_base` nosuid,nodev
-
-Whoever is root inside a VDI container can leave a set-user-ID program or a device node in a home directory, and that file is on the host. On a file system mounted `nosuid,nodev` such files do nothing, so `home_base` should be on one.
-
-- **Podman** (`docker_socket` pointing at Podman's socket): rustguac sets `nosuid,nodev` on the bind mount itself.
-- **Docker** cannot set these options on a bind mount, so mount `home_base` with them on the host. rustguac checks, and logs a warning when a VDI with a persistent home starts and `home_base` is not mounted `nosuid,nodev`.
-
-If `home_base` is not already on its own file system, bind it onto itself with the options, in `/etc/fstab`:
-
-```
-/vdi-homes  /vdi-homes  none  bind,nosuid,nodev  0  0
-```
-
-then `sudo mount /vdi-homes` (or reboot), and check with `findmnt -T /vdi-homes`: the options should include `nosuid` and `nodev`.
-
-Releases from 1.5.4 to 1.15.0 always asked for `nosuid,nodev` on the bind, which Docker refuses (`invalid mode: nosuid,nodev`), so a VDI with `home_base` set only started on Podman ([#366](https://github.com/sol1/rustguac/issues/366)).
+Containers made by earlier versions are named without the hash and carry no owner label. While one made for a user's account is still there, it is used instead of starting a new container beside it on the same home directory. One is reused only by the user whose old name was recorded on upgrade and whose account it was made for, or for an entry's fixed `container_username` that no user's name matches. Anyone else gets an error saying the container exists, until the idle reaper removes it or an admin does (`docker rm -f <name>`).
 
 ## Active Sessions
 

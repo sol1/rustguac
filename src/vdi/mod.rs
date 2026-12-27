@@ -192,4 +192,26 @@ pub trait VdiDriver: Send + Sync {
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<Vec<ManagedContainer>, VdiError>> + Send + '_>,
     >;
+
+    /// The managed container of this name, running or not, to check who
+    /// owns it. The default looks through `list_managed_containers_detail`
+    /// (running containers only); a driver can ask for the one container.
+    fn find_managed_container<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = Result<Option<ManagedContainer>, VdiError>>
+                + Send
+                + 'a,
+        >,
+    > {
+        Box::pin(async move {
+            Ok(self
+                .list_managed_containers_detail()
+                .await?
+                .into_iter()
+                .find(|c| c.container_name == name))
+        })
+    }
 }

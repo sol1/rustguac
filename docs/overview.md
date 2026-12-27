@@ -151,7 +151,7 @@ Supports optional [multi-hop SSH tunnel chains](#ssh-tunnel--jump-hosts) to reac
 
 ### VDI (Docker containers)
 
-Spawns an ephemeral Docker container running xrdp and a Linux desktop, then connects guacd via RDP to the container. Each user gets a dedicated container named `rustguac-vdi-{username}`, where `{username}` is a VDI account name unique to them. Containers persist after disconnect for reconnection and are automatically cleaned up after an idle timeout.
+Spawns an ephemeral Docker container running xrdp and a Linux desktop, then connects guacd via RDP to the container. Each user gets a dedicated container per entry, named `rustguac-vdi-{username}-{entry}_{hash}`, where `{username}` is a VDI account name unique to them. Containers persist after disconnect for reconnection and are automatically cleaned up after an idle timeout.
 
 VDI sessions support persistent home directories, per-entry resource limits and idle timeouts, session thumbnails, and active session previews in the connections. See [VDI Desktop Containers](vdi.md) for configuration and image requirements.
 

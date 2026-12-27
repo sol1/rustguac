@@ -721,13 +721,14 @@ pub async fn get_vdi_container_thumbnail(
         let Some(vdi) = manager.vdi_driver() else {
             return StatusCode::NOT_FOUND.into_response();
         };
-        let Ok(containers) = vdi.list_managed_containers_detail().await else {
+        // The one container asked for, not a listing: the client polls.
+        let Ok(Some(container)) = vdi.find_managed_container(&name).await else {
             return StatusCode::NOT_FOUND.into_response();
         };
         let (owner, legacy_account) = vdi_caller(&database, &id).await;
-        if !containers
-            .iter()
-            .any(|c| c.container_name == name && c.belongs_to(&owner, legacy_account.as_deref()))
+        // Docker also finds a container by ID prefix; only its name counts.
+        if container.container_name != name
+            || !container.belongs_to(&owner, legacy_account.as_deref())
         {
             return StatusCode::NOT_FOUND.into_response();
         }
