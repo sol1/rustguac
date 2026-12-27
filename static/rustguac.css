@@ -29,6 +29,14 @@
 
     /* geometry */
     --radius: 2px;
+    --radius-sm: var(--radius);
+
+    /* typography */
+    --font-ui: monospace;
+    --font-mono: monospace;
+
+    /* focus */
+    --focus-ring: rgba(233, 69, 96, 0.18);
 
     /* control heights */
     --ctl-sm: 38px;
@@ -45,7 +53,7 @@
 
 /* ── Reset / base ─────────────────────────────── */
 body {
-    font-family: monospace;
+    font-family: var(--font-ui);
     background-color: var(--bg);
     background-image: var(--bg-pattern);
     background-attachment: fixed;
@@ -68,10 +76,22 @@ h1 { color: var(--primary); margin: 0; font-size: 30px; letter-spacing: 0.02em; 
 h2 { color: var(--primary); font-size: var(--fz-lg); margin-top: var(--s-5); letter-spacing: 0.02em; }
 h3 { color: var(--text); font-size: var(--fz-md); margin-top: var(--s-4); letter-spacing: 0.02em; }
 a { color: var(--accent); }
-code { background: var(--surface); padding: 2px var(--s-1); border-radius: var(--radius); font-size: 0.9em; }
+code { background: var(--surface); padding: 2px var(--s-1); border-radius: var(--radius); font-family: var(--font-mono); font-size: 0.9em; }
 
 .brand-row { display: flex; align-items: center; gap: var(--s-3); }
 .brand-row #site-logo { height: 36px; width: auto; display: block; }
+/* Declarative title hiding for SVG wordmark logos (keeps h1 for screen readers). */
+html[data-hide-title="true"] .brand-row h1 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border: 0;
+}
 
 /* ── Navigation ─────────────────────────────── */
 nav {
@@ -132,7 +152,7 @@ nav a.active::after {
     padding: 0 var(--s-2);
     height: var(--ctl-sm);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
     line-height: 1;
     box-sizing: border-box;
     transition: color .12s, border-color .12s;
@@ -195,8 +215,8 @@ button {
     background: var(--primary);
     color: var(--text-on-primary);
     border: 1px solid var(--primary);
-    border-radius: var(--radius);
-    font-family: monospace;
+    border-radius: var(--radius-sm);
+    font-family: var(--font-ui);
     font-size: var(--fz-md);
     font-weight: bold;
     line-height: 1;
@@ -264,9 +284,9 @@ button.btn-primary {
     height: var(--ctl-sm);
     padding: 0 var(--s-2);
     font-size: var(--fz-sm);
-    font-family: monospace;
+    font-family: var(--font-ui);
     cursor: pointer;
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
 }
 .btn-small:hover {
     color: var(--primary);
@@ -289,11 +309,11 @@ textarea {
     background: var(--input);
     border: 1px solid var(--border);
     color: var(--text);
-    font-family: monospace;
+    font-family: var(--font-ui);
     font-size: var(--fz-md);
     padding: 0 var(--s-2);
     height: var(--ctl-md);
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
     box-sizing: border-box;
     line-height: 1;
 }
@@ -301,7 +321,7 @@ textarea { height: auto; padding: var(--s-2); line-height: 1.5; }
 input:focus, select:focus, textarea:focus {
     outline: none;
     border-color: var(--primary);
-    box-shadow: 0 0 0 2px rgba(233, 69, 96, 0.18);
+    box-shadow: 0 0 0 2px var(--focus-ring);
 }
 
 label {
@@ -434,7 +454,7 @@ tbody tr:last-child td { border-bottom: none; }
 .modal {
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
+    border-radius: var(--radius-lg, var(--radius));
     padding: var(--s-5);
     min-width: 440px;
     max-width: 600px;
@@ -466,11 +486,11 @@ tbody tr:last-child td { border-bottom: none; }
     background: var(--input);
     border: 1px solid var(--border);
     color: var(--text);
-    font-family: monospace;
+    font-family: var(--font-ui);
     font-size: var(--fz-md);
     padding: 0 var(--s-2);
     height: var(--ctl-md);
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
     box-sizing: border-box;
     text-transform: none;
     letter-spacing: 0;
@@ -502,7 +522,7 @@ tbody tr:last-child td { border-bottom: none; }
 .modal input:focus, .modal select:focus, .modal textarea:focus {
     outline: none;
     border-color: var(--primary);
-    box-shadow: 0 0 0 2px rgba(233, 69, 96, 0.18);
+    box-shadow: 0 0 0 2px var(--focus-ring);
 }
 .modal-actions {
     margin-top: var(--s-4);
@@ -695,12 +715,12 @@ form.card,
     display: inline; width: 100%; height: var(--ctl-sm);
     padding: 0 var(--s-2); font-size: var(--fz-md);
     background: var(--input); border: 1px solid var(--border); color: var(--text);
-    font-family: monospace; border-radius: var(--radius); box-sizing: border-box;
+    font-family: var(--font-mono); border-radius: var(--radius-sm); box-sizing: border-box;
 }
 .hop-card-header .hop-remove {
     color: var(--primary); cursor: pointer; font-size: var(--fz-sm);
     background: none; border: 1px solid transparent;
-    padding: 0 var(--s-2); font-family: monospace; font-weight: normal;
+    padding: 0 var(--s-2); font-family: var(--font-ui); font-weight: normal;
     height: var(--ctl-sm);
 }
 .hop-card-header .hop-remove:hover {
@@ -714,8 +734,8 @@ form.card,
     display: block; width: 100%;
     padding: 0 var(--s-2); height: var(--ctl-md); margin-top: var(--s-1);
     background: var(--input); border: 1px solid var(--border); color: var(--text);
-    font-family: monospace; font-size: var(--fz-md);
-    border-radius: var(--radius); box-sizing: border-box;
+    font-family: var(--font-ui); font-size: var(--fz-md);
+    border-radius: var(--radius-sm); box-sizing: border-box;
 }
 .hop-card-body textarea { height: auto; padding: var(--s-2); }
 
@@ -767,11 +787,11 @@ form.card,
     background: transparent;
     color: var(--text);
     border: 1px solid var(--border);
-    font-family: monospace;
+    font-family: var(--font-ui);
     font-size: var(--fz-sm);
     height: var(--ctl-sm);
     padding: 0 var(--s-3);
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
     font-weight: normal;
 }
 .pagination button:hover { background: var(--surface); border-color: var(--accent); color: var(--accent); }
@@ -907,9 +927,9 @@ html:not([data-role-level="4"]) .admin-only { display: none !important; }
     padding: 0 var(--s-2);
     background: var(--input);
     border: 1px solid var(--border);
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
     color: var(--text-muted);
-    font-family: monospace;
+    font-family: var(--font-ui);
     font-size: var(--fz-sm);
     cursor: pointer;
     white-space: nowrap;
@@ -957,9 +977,9 @@ html:not([data-role-level="4"]) .admin-only { display: none !important; }
 .rg-facet-tool {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
     color: var(--text-muted);
-    font-family: monospace;
+    font-family: var(--font-ui);
     font-size: var(--fz-xs);
     height: var(--ctl-sm);
     padding: 0 var(--s-2);
@@ -973,7 +993,7 @@ html:not([data-role-level="4"]) .admin-only { display: none !important; }
     gap: var(--s-2);
     margin: 0;
     padding: 4px var(--s-1);
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
     color: var(--text);
     font-size: var(--fz-sm);
     font-weight: normal;
@@ -991,9 +1011,9 @@ html:not([data-role-level="4"]) .admin-only { display: none !important; }
 .rg-filters-clear {
     background: transparent;
     border: 1px solid transparent;
-    border-radius: var(--radius);
+    border-radius: var(--radius-sm);
     color: var(--text-muted);
-    font-family: monospace;
+    font-family: var(--font-ui);
     font-size: var(--fz-sm);
     height: var(--ctl-sm);
     padding: 0 var(--s-2);
@@ -1034,7 +1054,7 @@ html:not([data-role-level="4"]) .admin-only { display: none !important; }
     padding: 0 52px 0 46px;
     font-size: var(--fz-lg);
     background: var(--input); border: 1px solid var(--border); border-radius: 6px;
-    color: var(--text); box-sizing: border-box; font-family: monospace;
+    color: var(--text); box-sizing: border-box; font-family: var(--font-ui);
     transition: border-color 0.15s, box-shadow 0.15s;
 }
 .global-search input[type="search"]:focus {
@@ -1049,7 +1069,7 @@ html:not([data-role-level="4"]) .admin-only { display: none !important; }
 .global-search:focus-within .global-search-icon { color: var(--accent); }
 .global-search-key {
     position: absolute; right: 14px; top: 50%; transform: translateY(-50%);
-    font-family: monospace; font-size: var(--fz-xs); color: var(--text-dim);
+    font-family: var(--font-mono); font-size: var(--fz-xs); color: var(--text-dim);
     border: 1px solid var(--border); border-radius: 4px; padding: 1px 7px; line-height: 1.5;
     pointer-events: none;
 }
@@ -1187,8 +1207,8 @@ html:not([data-role-level="4"]) .admin-only { display: none !important; }
     height: 28px; padding: 0 var(--s-3, 14px);
     background: rgba(20,24,38,0.72); color: var(--text, #e0e0e0);
     border: 1px solid var(--border, #333); border-top: 0;
-    border-radius: 0 0 var(--radius, 2px) var(--radius, 2px);
-    font-family: monospace; font-size: var(--fz-sm, 16px); cursor: pointer;
+    border-radius: 0 0 var(--radius-sm, var(--radius, 2px)) var(--radius-sm, var(--radius, 2px));
+    font-family: var(--font-ui, monospace); font-size: var(--fz-sm, 16px); cursor: pointer;
     opacity: 0.35; transition: opacity 0.15s;
 }
 .rg-session-btn:hover { opacity: 1; background: var(--surface, #16213e); border-color: var(--primary, #e94560); color: var(--text, #e0e0e0); }

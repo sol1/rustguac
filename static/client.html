@@ -33,7 +33,7 @@
             padding: 8px 16px;
             background: rgba(0, 0, 0, 0.8);
             color: var(--text-muted);
-            font-family: monospace;
+            font-family: var(--font-mono, monospace);
             font-size: 12px;
             z-index: 1000;
             transition: opacity 0.5s;
@@ -52,11 +52,11 @@
         #banner-box {
             background: var(--bg);
             border: 1px solid var(--border);
-            border-radius: 8px;
+            border-radius: var(--radius-lg, 8px);
             padding: 2em 3em;
             max-width: 600px;
             text-align: center;
-            font-family: monospace;
+            font-family: var(--font-ui, monospace);
             color: var(--text);
         }
         #banner-text {
@@ -70,9 +70,9 @@
             background: var(--primary);
             color: var(--text-on-primary);
             border: none;
-            font-family: monospace;
+            font-family: var(--font-ui, monospace);
             font-size: 1em;
-            border-radius: 4px;
+            border-radius: var(--radius-sm, 4px);
             cursor: pointer;
         }
         #banner-continue:hover { background: var(--primary-hover); }
@@ -92,7 +92,7 @@
         #fs-gate.visible { display: flex; }
         #fs-gate-box {
             text-align: center;
-            font-family: monospace;
+            font-family: var(--font-ui, monospace);
             color: var(--text);
             max-width: 600px;
             padding: 2em 3em;
@@ -121,11 +121,11 @@
         #disconnected-box {
             background: var(--bg);
             border: 1px solid var(--border);
-            border-radius: 8px;
+            border-radius: var(--radius-lg, 8px);
             padding: 2em 3em;
             max-width: 500px;
             text-align: center;
-            font-family: monospace;
+            font-family: var(--font-ui, monospace);
             color: var(--text);
         }
         #disconnected-box h2 {
@@ -141,9 +141,9 @@
         #disconnected-box button {
             padding: 0.6em 2em;
             border: none;
-            font-family: monospace;
+            font-family: var(--font-ui, monospace);
             font-size: 1em;
-            border-radius: 4px;
+            border-radius: var(--radius-sm, 4px);
             cursor: pointer;
             margin: 0 0.3em;
         }
@@ -177,7 +177,7 @@
             z-index: 1500;
             align-items: center;
             padding: 0 12px;
-            font-family: monospace;
+            font-family: var(--font-ui, monospace);
             font-size: 13px;
             transform: translateY(-100%);
             transition: transform 0.25s ease;
@@ -196,10 +196,10 @@
             background: none;
             border: 1px solid var(--border);
             color: var(--text);
-            border-radius: 3px;
+            border-radius: var(--radius-sm, 3px);
             padding: 3px 10px;
             margin-left: 6px;
-            font-family: monospace;
+            font-family: var(--font-ui, monospace);
             font-size: 12px;
             cursor: pointer;
         }
@@ -214,14 +214,14 @@
             background: rgba(0,0,0,0.88);
             color: var(--text-muted);
             border: 1px solid var(--border);
-            border-radius: 4px;
+            border-radius: var(--radius-sm, 4px);
             padding: 8px 12px;
-            font-family: monospace;
+            font-family: var(--font-ui, monospace);
             font-size: 12px;
             max-width: 320px;
         }
     </style>
-    <script>(function(){var c=localStorage.getItem('rustguac_theme_colors');if(c){try{var o=JSON.parse(c),r=document.documentElement.style;for(var k in o)r.setProperty('--'+k.replace(/_/g,'-'),o[k]);if(o.bg_pattern&&o.bg_pattern!=='none'){var s=document.createElement('style');s.id='bg-pattern-style';s.textContent='body{background-image:'+o.bg_pattern+';background-attachment:fixed}';document.head.appendChild(s)}}catch(e){}}})();</script>
+    <script src="/theme.js"></script>
 
     <!-- Guacamole common JS modules -->
     <script src="/guac/Namespace.js"></script>
@@ -299,9 +299,6 @@
     <div id="display"></div>
 
     <script>
-        function applyThemeColors(colors){var r=document.documentElement.style;for(var k in colors)r.setProperty('--'+k.replace(/_/g,'-'),colors[k]);var s=document.getElementById('bg-pattern-style');if(!s){s=document.createElement('style');s.id='bg-pattern-style';document.head.appendChild(s)}s.textContent=colors.bg_pattern&&colors.bg_pattern!=='none'?'body{background-image:'+colors.bg_pattern+';background-attachment:fixed}':'';localStorage.setItem('rustguac_theme_colors',JSON.stringify(colors))}
-        var _themePresets={},_adminPreset='aurora';
-        function initTheme(t){if(!t)return;_themePresets=t.presets||{};_adminPreset=t.admin_preset||'aurora';var u=localStorage.getItem('rustguac_theme'),active=u&&_themePresets[u]?u:_adminPreset,colors=(active===_adminPreset)?t.admin_colors:_themePresets[active];if(colors)applyThemeColors(colors);}
         var pathParts = window.location.pathname.split('/');
         var sessionId = pathParts[pathParts.length - 1];
 
@@ -466,7 +463,7 @@
                 if (keyMatch) {
                     var copyBtn = document.createElement('button');
                     copyBtn.textContent = 'Copy public key';
-                    copyBtn.style.cssText = 'margin-right:1em;padding:0.4em 1em;background:var(--accent);color:var(--bg);border:none;font-family:monospace;font-size:0.9em;border-radius:4px;cursor:pointer;';
+                    copyBtn.style.cssText = 'margin-right:1em;padding:0.4em 1em;background:var(--accent);color:var(--bg);border:none;font-family:var(--font-ui,monospace);font-size:0.9em;border-radius:var(--radius-sm,4px);cursor:pointer;';
                     copyBtn.addEventListener('click', function() {
                         var keyText = keyMatch[0];
                         if (navigator.clipboard && navigator.clipboard.writeText) {
@@ -713,22 +710,22 @@
                 if (clipboardPanel) return;
 
                 clipboardPanel = document.createElement('div');
-                clipboardPanel.style.cssText = 'display:none;position:fixed;top:0;left:0;bottom:0;width:380px;background:var(--bg);border-right:2px solid var(--primary);z-index:3000;font-family:monospace;color:var(--text);flex-direction:column;';
+                clipboardPanel.style.cssText = 'display:none;position:fixed;top:0;left:0;bottom:0;width:380px;background:var(--bg);border-right:2px solid var(--primary);z-index:3000;font-family:var(--font-ui,monospace);color:var(--text);flex-direction:column;';
 
                 clipboardPanel.innerHTML =
                     '<div style="display:flex;align-items:center;gap:0.6em;padding:0.8em 1em;border-bottom:1px solid var(--border);background:var(--surface);">' +
                         '<h3 style="margin:0;flex:1;color:var(--primary);font-size:1.1em;">Session</h3>' +
-                        '<button id="cp-home" style="background:var(--input);border:1px solid var(--border);color:var(--accent);font-family:monospace;font-size:0.9em;padding:0.35em 0.8em;border-radius:3px;cursor:pointer;" title="Return to the Connections page">&#127968; Home</button>' +
-                        '<button id="cp-fullscreen" style="background:var(--input);border:1px solid var(--border);color:var(--accent);font-family:monospace;font-size:0.9em;padding:0.35em 0.8em;border-radius:3px;cursor:pointer;" title="Enter fullscreen">&#9974; Fullscreen</button>' +
-                        '<button id="cp-close" style="background:none;border:none;color:var(--text-dim);font-size:1.6em;cursor:pointer;font-family:monospace;padding:0 0.3em;">&times;</button>' +
+                        '<button id="cp-home" style="background:var(--input);border:1px solid var(--border);color:var(--accent);font-family:var(--font-ui,monospace);font-size:0.9em;padding:0.35em 0.8em;border-radius:var(--radius-sm,3px);cursor:pointer;" title="Return to the Connections page">&#127968; Home</button>' +
+                        '<button id="cp-fullscreen" style="background:var(--input);border:1px solid var(--border);color:var(--accent);font-family:var(--font-ui,monospace);font-size:0.9em;padding:0.35em 0.8em;border-radius:var(--radius-sm,3px);cursor:pointer;" title="Enter fullscreen">&#9974; Fullscreen</button>' +
+                        '<button id="cp-close" style="background:none;border:none;color:var(--text-dim);font-size:1.6em;cursor:pointer;font-family:var(--font-ui,monospace);padding:0 0.3em;">&times;</button>' +
                     '</div>' +
                     '<div style="flex:1;display:flex;flex-direction:column;padding:1em;gap:0.8em;overflow-y:auto;min-height:0;">' +
                         '<div style="color:var(--text-muted);font-size:0.95em;">Shared clipboard. Paste text below and click Send, or copy text received from the remote session.</div>' +
-                        '<textarea id="cp-text" style="flex:1;min-height:150px;width:100%;background:var(--input);border:1px solid var(--border);color:var(--text);font-family:monospace;font-size:1em;padding:0.6em;resize:none;border-radius:3px;box-sizing:border-box;" placeholder="Paste text here..."></textarea>' +
+                        '<textarea id="cp-text" style="flex:1;min-height:150px;width:100%;background:var(--input);border:1px solid var(--border);color:var(--text);font-family:var(--font-mono,monospace);font-size:1em;padding:0.6em;resize:none;border-radius:var(--radius-sm,3px);box-sizing:border-box;" placeholder="Paste text here..."></textarea>' +
                         '<div style="display:flex;gap:0.6em;flex-wrap:wrap;">' +
-                            '<button id="cp-send" style="padding:0.4em 0.8em;background:var(--accent);color:var(--bg);font-weight:bold;border:none;font-family:monospace;font-size:0.95em;border-radius:3px;cursor:pointer;">Send to session</button>' +
-                            '<button id="cp-copy" style="padding:0.4em 0.8em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:monospace;font-size:0.95em;border-radius:3px;cursor:pointer;">Copy to clipboard</button>' +
-                            '<button id="cp-clear" style="padding:0.4em 0.8em;background:var(--border);color:var(--text-muted);border:none;font-family:monospace;font-size:0.95em;border-radius:3px;cursor:pointer;">Clear</button>' +
+                            '<button id="cp-send" style="padding:0.4em 0.8em;background:var(--accent);color:var(--bg);font-weight:bold;border:none;font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">Send to session</button>' +
+                            '<button id="cp-copy" style="padding:0.4em 0.8em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">Copy to clipboard</button>' +
+                            '<button id="cp-clear" style="padding:0.4em 0.8em;background:var(--border);color:var(--text-muted);border:none;font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">Clear</button>' +
                         '</div>' +
                         '<div id="cp-status" style="color:var(--accent);font-size:0.9em;min-height:1.2em;"></div>' +
                         '<div style="color:var(--text-dim);font-size:0.85em;line-height:1.4;">Press <b>Ctrl+Alt+Shift</b> to toggle this panel.<br>Text copied in the remote session appears here automatically.</div>' +
@@ -783,7 +780,7 @@
             var toggleTab = document.createElement('div');
             toggleTab.textContent = '📋 Clipboard';
             toggleTab.title = 'Toggle clipboard panel (Ctrl+Alt+Shift)';
-            toggleTab.style.cssText = 'position:fixed;left:-1px;top:50%;transform:translateY(-50%);writing-mode:vertical-rl;background:var(--primary);color:var(--text-on-primary);padding:0.6em 0.3em;font-family:monospace;font-size:0.75em;cursor:pointer;z-index:3001;border-radius:0 4px 4px 0;opacity:0.6;letter-spacing:0.1em;';
+            toggleTab.style.cssText = 'position:fixed;left:-1px;top:50%;transform:translateY(-50%);writing-mode:vertical-rl;background:var(--primary);color:var(--text-on-primary);padding:0.6em 0.3em;font-family:var(--font-ui,monospace);font-size:0.75em;cursor:pointer;z-index:3001;border-radius:0 var(--radius-sm,4px) var(--radius-sm,4px) 0;opacity:0.6;letter-spacing:0.1em;';
             toggleTab.addEventListener('mouseenter', function() { toggleTab.style.opacity = '1'; });
             toggleTab.addEventListener('mouseleave', function() { toggleTab.style.opacity = '0.6'; });
             toggleTab.addEventListener('click', function() { toggleClipboardPanel(); });
@@ -910,7 +907,7 @@
             var fileTab = document.createElement('div');
             fileTab.textContent = 'Files';
             fileTab.title = 'Toggle file manager';
-            fileTab.style.cssText = 'display:none;position:fixed;left:-1px;top:calc(50% + 60px);transform:translateY(-50%);writing-mode:vertical-rl;background:var(--accent);color:var(--text-on-primary);padding:0.6em 0.3em;font-family:monospace;font-size:0.75em;cursor:pointer;z-index:3001;border-radius:0 4px 4px 0;opacity:0.6;letter-spacing:0.1em;font-weight:bold;';
+            fileTab.style.cssText = 'display:none;position:fixed;left:-1px;top:calc(50% + 60px);transform:translateY(-50%);writing-mode:vertical-rl;background:var(--accent);color:var(--text-on-primary);padding:0.6em 0.3em;font-family:var(--font-ui,monospace);font-size:0.75em;cursor:pointer;z-index:3001;border-radius:0 var(--radius-sm,4px) var(--radius-sm,4px) 0;opacity:0.6;letter-spacing:0.1em;font-weight:bold;';
             fileTab.addEventListener('mouseenter', function() { fileTab.style.opacity = '1'; });
             fileTab.addEventListener('mouseleave', function() { fileTab.style.opacity = '0.6'; });
             fileTab.addEventListener('click', function() { toggleFilePanel(); });
@@ -920,7 +917,7 @@
             var controlsTab = document.createElement('div');
             controlsTab.textContent = '⌨ Controls';
             controlsTab.title = 'Send key combinations and select monitors';
-            controlsTab.style.cssText = 'position:fixed;left:-1px;top:calc(50% + 120px);transform:translateY(-50%);writing-mode:vertical-rl;background:var(--primary);color:var(--text-on-primary);padding:0.6em 0.3em;font-family:monospace;font-size:0.75em;cursor:pointer;z-index:3001;border-radius:0 4px 4px 0;opacity:0.6;letter-spacing:0.1em;';
+            controlsTab.style.cssText = 'position:fixed;left:-1px;top:calc(50% + 120px);transform:translateY(-50%);writing-mode:vertical-rl;background:var(--primary);color:var(--text-on-primary);padding:0.6em 0.3em;font-family:var(--font-ui,monospace);font-size:0.75em;cursor:pointer;z-index:3001;border-radius:0 var(--radius-sm,4px) var(--radius-sm,4px) 0;opacity:0.6;letter-spacing:0.1em;';
             controlsTab.addEventListener('mouseenter', function() { controlsTab.style.opacity = '1'; });
             controlsTab.addEventListener('mouseleave', function() { controlsTab.style.opacity = '0.6'; });
             controlsTab.addEventListener('click', function() { toggleControlsPanel(); });
@@ -960,11 +957,11 @@
             function buildControlsPanel() {
                 if (controlsPanel) return;
                 controlsPanel = document.createElement('div');
-                controlsPanel.style.cssText = 'display:none;position:fixed;top:0;left:0;bottom:0;width:300px;background:var(--bg);border-right:2px solid var(--primary);z-index:3000;font-family:monospace;color:var(--text);flex-direction:column;overflow-y:auto;';
+                controlsPanel.style.cssText = 'display:none;position:fixed;top:0;left:0;bottom:0;width:300px;background:var(--bg);border-right:2px solid var(--primary);z-index:3000;font-family:var(--font-ui,monospace);color:var(--text);flex-direction:column;overflow-y:auto;';
                 controlsPanel.innerHTML =
                     '<div style="display:flex;align-items:center;padding:0.8em 1em;border-bottom:1px solid var(--border);background:var(--surface);">' +
                         '<h3 style="margin:0;flex:1;color:var(--primary);font-size:1.1em;">Controls</h3>' +
-                        '<button id="ctrl-close" style="background:none;border:none;color:var(--text-dim);font-size:1.6em;cursor:pointer;font-family:monospace;padding:0 0.3em;">&times;</button>' +
+                        '<button id="ctrl-close" style="background:none;border:none;color:var(--text-dim);font-size:1.6em;cursor:pointer;font-family:var(--font-ui,monospace);padding:0 0.3em;">&times;</button>' +
                     '</div>' +
                     '<div style="padding:0.8em 1em;">' +
                         '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">SEND KEYS</div>' +
@@ -988,7 +985,7 @@
                     (canEndWebSession ?
                     '<div style="padding:0.8em 1em;border-top:1px solid var(--border);">' +
                         '<div style="color:var(--text-muted);font-size:0.85em;margin-bottom:0.5em;letter-spacing:0.05em;">SESSION</div>' +
-                        '<button id="ctrl-end-session" style="padding:0.4em 1em;background:var(--input);color:var(--text);border:1px solid var(--border);border-radius:4px;font-family:monospace;cursor:pointer;">End session</button>' +
+                        '<button id="ctrl-end-session" style="padding:0.4em 1em;background:var(--input);color:var(--text);border:1px solid var(--border);border-radius:var(--radius-sm,4px);font-family:var(--font-ui,monospace);cursor:pointer;">End session</button>' +
                         '<div style="color:var(--text-dim);font-size:0.75em;margin-top:0.4em;">Closes the browser and everything open in it. Closing this tab instead keeps the browser for a few minutes, so you can reconnect where you left off.</div>' +
                     '</div>' : '');
                 document.body.appendChild(controlsPanel);
@@ -1002,7 +999,7 @@
                 SEND_KEYS.forEach(function(k) {
                     var b = document.createElement('button');
                     b.textContent = k.label;
-                    b.style.cssText = 'padding:0.4em 0.7em;background:var(--input);color:var(--primary);border:1px solid var(--border);font-family:monospace;font-size:0.85em;border-radius:3px;cursor:pointer;';
+                    b.style.cssText = 'padding:0.4em 0.7em;background:var(--input);color:var(--primary);border:1px solid var(--border);font-family:var(--font-ui,monospace);font-size:0.85em;border-radius:var(--radius-sm,3px);cursor:pointer;';
                     b.addEventListener('click', function() { sendKeyCombo(k.keys); });
                     keysEl.appendChild(b);
                 });
@@ -1273,16 +1270,16 @@
             function buildFilePanel() {
                 if (filePanel) return;
                 filePanel = document.createElement('div');
-                filePanel.style.cssText = 'display:none;position:fixed;top:0;left:0;bottom:0;width:380px;background:var(--bg);border-right:2px solid var(--accent);z-index:3000;font-family:monospace;color:var(--text);flex-direction:column;';
+                filePanel.style.cssText = 'display:none;position:fixed;top:0;left:0;bottom:0;width:380px;background:var(--bg);border-right:2px solid var(--accent);z-index:3000;font-family:var(--font-ui,monospace);color:var(--text);flex-direction:column;';
                 filePanel.innerHTML =
                     '<div style="display:flex;align-items:center;padding:0.8em 1em;border-bottom:1px solid var(--border);background:var(--surface);">' +
                         '<h3 style="margin:0;flex:1;color:var(--accent);font-size:1.1em;">File Manager</h3>' +
-                        '<button id="fp-close" style="background:none;border:none;color:var(--text-dim);font-size:1.6em;cursor:pointer;font-family:monospace;padding:0 0.3em;">&times;</button>' +
+                        '<button id="fp-close" style="background:none;border:none;color:var(--text-dim);font-size:1.6em;cursor:pointer;font-family:var(--font-ui,monospace);padding:0 0.3em;">&times;</button>' +
                     '</div>' +
                     '<div id="fp-breadcrumb" style="padding:0.5em 1em;color:var(--text-muted);font-size:0.95em;border-bottom:1px solid var(--border);background:var(--input);word-break:break-all;"></div>' +
                     '<div style="padding:0.5em 1em;display:flex;gap:0.5em;border-bottom:1px solid var(--border);">' +
-                        '<button id="fp-upload" style="padding:0.4em 0.8em;background:var(--accent);color:var(--bg);font-weight:bold;border:none;font-family:monospace;font-size:0.95em;border-radius:3px;cursor:pointer;">Upload</button>' +
-                        '<button id="fp-refresh" style="padding:0.4em 0.8em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:monospace;font-size:0.95em;border-radius:3px;cursor:pointer;">Refresh</button>' +
+                        '<button id="fp-upload" style="padding:0.4em 0.8em;background:var(--accent);color:var(--bg);font-weight:bold;border:none;font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">Upload</button>' +
+                        '<button id="fp-refresh" style="padding:0.4em 0.8em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:var(--font-ui,monospace);font-size:0.95em;border-radius:var(--radius-sm,3px);cursor:pointer;">Refresh</button>' +
                     '</div>' +
                     '<div id="fp-list" style="flex:1;overflow-y:auto;min-height:0;"></div>' +
                     '<div id="fp-status" style="padding:0.5em 1em;color:var(--accent);font-size:0.9em;min-height:1.5em;border-top:1px solid var(--border);"></div>' +
@@ -1485,7 +1482,7 @@
                     html += '<div class="fp-entry" data-path="' + escapeAttr(filePath) + '" data-type="file" style="padding:0.5em 1em;cursor:pointer;display:flex;align-items:center;gap:0.5em;border-bottom:1px solid var(--bg);">' +
                         '<span style="color:var(--text-muted);">&#x1F4C4;</span>' +
                         '<span style="flex:1;color:var(--text);font-size:0.95em;">' + escapeHtml(files[fi].displayName) + '</span>' +
-                        '<button class="fp-dl" data-path="' + escapeAttr(filePath) + '" data-name="' + escapeAttr(files[fi].displayName) + '" style="padding:0.3em 0.6em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:monospace;font-size:0.85em;border-radius:3px;cursor:pointer;">Download</button>' +
+                        '<button class="fp-dl" data-path="' + escapeAttr(filePath) + '" data-name="' + escapeAttr(files[fi].displayName) + '" style="padding:0.3em 0.6em;background:var(--input);color:var(--accent);border:1px solid var(--border);font-family:var(--font-ui,monospace);font-size:0.85em;border-radius:var(--radius-sm,3px);cursor:pointer;">Download</button>' +
                         '</div>';
                 }
                 fileListEl.innerHTML = html;
