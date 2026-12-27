@@ -333,6 +333,7 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
         CREATE INDEX IF NOT EXISTS idx_sh_created_by ON session_history(created_by);
         CREATE INDEX IF NOT EXISTS idx_sh_entry ON session_history(address_book_entry);
         CREATE INDEX IF NOT EXISTS idx_sh_started ON session_history(started_at);
+        CREATE INDEX IF NOT EXISTS idx_sh_type_creator ON session_history(session_type, created_by);
 
         CREATE TABLE IF NOT EXISTS addressbook_audit_log (
             id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -437,7 +438,78 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
         )?;
     }
 
+    // Migration: VDI account names recorded per user. Before this table a
+    // VDI account was derived from the email's local part alone, so two
+    // identities could share a desktop and a home directory. The users and
+    // VDI sessions known at upgrade keep their old name where it is theirs
+    // alone; see `backfill_vdi_accounts`.
+    let has_vdi_accounts: bool = conn
+        .prepare("SELECT account FROM vdi_accounts LIMIT 0")
+        .is_ok();
+    if !has_vdi_accounts {
+        let tx = conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE vdi_accounts (
+                 account    TEXT PRIMARY KEY,
+                 owner      TEXT NOT NULL UNIQUE,
+                 legacy     INTEGER NOT NULL DEFAULT 0,
+                 created_at TEXT NOT NULL DEFAULT (datetime('now'))
+             );",
+        )?;
+        backfill_vdi_accounts(&tx)?;
+        tx.commit()?;
+    }
+
     Ok(Arc::new(Mutex::new(conn)))
+}
+
+/// Give every identity known when `vdi_accounts` is created (users, and
+/// whoever started a VDI session in the kept history) the VDI account name
+/// older versions derived for them, when no other known identity derives
+/// the same name. Those rows are marked `legacy`, which lets their owner
+/// keep using a container made by an older version (it has no owner label).
+/// A name several identities derive is given to none of them: the home
+/// directory under it could be any of theirs, so an admin has to decide.
+fn backfill_vdi_accounts(conn: &Connection) -> rusqlite::Result<()> {
+    let mut by_name: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+    for owner in known_vdi_owners(conn)? {
+        let name = legacy_vdi_account(&owner);
+        if !name.is_empty() {
+            by_name.entry(name).or_default().push(owner);
+        }
+    }
+    for (name, owners) in by_name {
+        if let [owner] = owners.as_slice() {
+            conn.execute(
+                "INSERT INTO vdi_accounts (account, owner, legacy) VALUES (?1, ?2, 1)",
+                params![name, owner],
+            )?;
+        } else {
+            tracing::warn!(
+                account = %name,
+                owners = %owners.join(", "),
+                "Several users had the same VDI account name. None of them keeps it, so none \
+                 gets the home directory of that name under home_base; move it to the right \
+                 user's new account directory (see docs/vdi.md, Account names)"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Every identity the database knows that could own a VDI account, as
+/// owner keys (`vdi_owner_key`): users and VDI session creators.
+fn known_vdi_owners(conn: &Connection) -> rusqlite::Result<std::collections::BTreeSet<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT email FROM users
+         UNION SELECT created_by FROM session_history WHERE session_type = 'vdi'",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut owners = std::collections::BTreeSet::new();
+    for r in rows {
+        owners.insert(vdi_owner_key(&r?));
+    }
+    Ok(owners)
 }
 
 /// Fill `user_api_tokens.minted_by` from the "created" audit entries, whose
@@ -2074,6 +2146,163 @@ pub fn resolve_role_from_groups(db: &Db, groups: &[String]) -> rusqlite::Result<
     Ok(crate::roles::login_role_for(&matched))
 }
 
+// ── VDI accounts ──
+
+/// The key a VDI account is recorded under: the session creator's login
+/// email (or admin API key name), ignoring case.
+pub fn vdi_owner_key(created_by: &str) -> String {
+    created_by.trim().to_lowercase()
+}
+
+/// The VDI account name versions before `vdi_accounts` derived from an
+/// identity: the email's local part, lower case, with everything but ASCII
+/// letters and digits turned into `_`. Many identities map to one name.
+pub fn legacy_vdi_account(owner: &str) -> String {
+    let owner = vdi_owner_key(owner);
+    owner
+        .split('@')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect()
+}
+
+/// An account name for `owner` that does not depend on the other users:
+/// the old-style name cut short, `_`, and `hex_len` hex digits of the
+/// SHA-256 of the owner key. At most 32 characters, the Linux limit.
+pub fn hashed_vdi_account(owner: &str, hex_len: usize) -> String {
+    let key = vdi_owner_key(owner);
+    let digest = hex::encode(Sha256::digest(key.as_bytes()));
+    let mut base = legacy_vdi_account(&key);
+    if base.is_empty() {
+        base = "user".into();
+    }
+    base.truncate(32 - 1 - hex_len);
+    format!("{}_{}", base, &digest[..hex_len])
+}
+
+/// A user's VDI account (`vdi_account`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct VdiAccount {
+    /// The account name inside the container, which also names the
+    /// container and the home directory under `home_base`.
+    pub name: String,
+    /// Recorded on upgrade from an older version, under the name that
+    /// version used: a container that version made under this name (it has
+    /// no owner label) may be taken as this user's.
+    pub legacy: bool,
+    /// The old-style name this user was not given although a home directory
+    /// of that name exists: it may be theirs, and an admin has to decide.
+    pub legacy_home_left: Option<String>,
+}
+
+/// The VDI account of `created_by`, recorded the first time it is asked
+/// for and the same from then on.
+///
+/// A new account takes the old-style name (`legacy_vdi_account`) when no
+/// account has it, no other known identity derives it, and `home_taken`
+/// says no home directory of that name exists (one that does belongs to
+/// someone older: a deleted user, or an entry's fixed `container_username`).
+/// Otherwise it gets `hashed_vdi_account`, which is unique to the owner.
+/// Names and owners are unique, so two identities never get the same one,
+/// and a name once recorded is never given to anyone else.
+pub fn vdi_account(
+    db: &Db,
+    created_by: &str,
+    home_taken: impl Fn(&str) -> bool,
+) -> rusqlite::Result<VdiAccount> {
+    let owner = vdi_owner_key(created_by);
+    let conn = db.lock().unwrap();
+    if let Some(found) = recorded_vdi_account(&conn, &owner)? {
+        return Ok(found);
+    }
+    let taken = |name: &str| account_recorded(&conn, name);
+
+    let legacy = legacy_vdi_account(&owner);
+    let mut legacy_home_left = None;
+    if !legacy.is_empty() && !taken(&legacy)? {
+        let shared = known_vdi_owners(&conn)?
+            .iter()
+            .any(|o| *o != owner && legacy_vdi_account(o) == legacy);
+        let home = home_taken(&legacy);
+        if !shared && !home {
+            conn.execute(
+                "INSERT INTO vdi_accounts (account, owner) VALUES (?1, ?2)",
+                params![legacy, owner],
+            )?;
+            return Ok(VdiAccount {
+                name: legacy,
+                legacy: false,
+                legacy_home_left: None,
+            });
+        }
+        if home {
+            legacy_home_left = Some(legacy);
+        }
+    }
+    for hex_len in [8, 16] {
+        let name = hashed_vdi_account(&owner, hex_len);
+        if taken(&name)? || home_taken(&name) {
+            continue;
+        }
+        conn.execute(
+            "INSERT INTO vdi_accounts (account, owner) VALUES (?1, ?2)",
+            params![name, owner],
+        )?;
+        return Ok(VdiAccount {
+            name,
+            legacy: false,
+            legacy_home_left,
+        });
+    }
+    // Only reachable by someone made to collide on 64 bits of SHA-256.
+    Err(rusqlite::Error::QueryReturnedNoRows)
+}
+
+fn recorded_vdi_account(conn: &Connection, owner: &str) -> rusqlite::Result<Option<VdiAccount>> {
+    conn.query_row(
+        "SELECT account, legacy FROM vdi_accounts WHERE owner = ?1",
+        params![owner],
+        |row| {
+            Ok(VdiAccount {
+                name: row.get(0)?,
+                legacy: row.get::<_, i64>(1)? != 0,
+                legacy_home_left: None,
+            })
+        },
+    )
+    .optional()
+}
+
+fn account_recorded(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM vdi_accounts WHERE account = ?1",
+            params![name],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// The VDI account recorded for `created_by`, without recording one.
+pub fn find_vdi_account(db: &Db, created_by: &str) -> rusqlite::Result<Option<VdiAccount>> {
+    let conn = db.lock().unwrap();
+    recorded_vdi_account(&conn, &vdi_owner_key(created_by))
+}
+
+/// Whether a user may own a VDI account of this name: one is recorded
+/// under it, or a known identity derives it the old way (and may have a
+/// home directory and an older container under it).
+pub fn vdi_account_name_in_use(db: &Db, name: &str) -> rusqlite::Result<bool> {
+    let conn = db.lock().unwrap();
+    Ok(account_recorded(&conn, name)?
+        || known_vdi_owners(&conn)?
+            .iter()
+            .any(|o| legacy_vdi_account(o) == name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2918,6 +3147,116 @@ mod tests {
         assert!(allowed(lost_old));
         assert!(!allowed(by_gone));
         assert!(!allowed(lost_new));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn legacy_and_hashed_vdi_account_names() {
+        assert_eq!(legacy_vdi_account("Alice.Smith@Corp.com"), "alice_smith");
+        assert_eq!(legacy_vdi_account("a_smith@x"), "a_smith");
+        assert_eq!(legacy_vdi_account("ci-bot"), "ci_bot");
+        let h = hashed_vdi_account("alice@gmail.com", 8);
+        assert!(
+            h.starts_with("alice_") && h.len() == "alice_".len() + 8,
+            "{h}"
+        );
+        assert_eq!(h, hashed_vdi_account(" ALICE@gmail.com", 8));
+        assert_ne!(h, hashed_vdi_account("alice@corp.com", 8));
+        let long = hashed_vdi_account(&format!("{}@x", "a".repeat(60)), 16);
+        assert_eq!(long.len(), 32);
+        assert!(hashed_vdi_account("@x", 8).starts_with("user_"));
+        for name in [h, long] {
+            assert!(crate::session::valid_vdi_username(&name), "{name}");
+        }
+    }
+
+    #[test]
+    fn vdi_accounts_are_unique_and_stable() {
+        let db = test_db();
+        let none = |_: &str| false;
+        let a = vdi_account(&db, "alice@corp.com", none).unwrap();
+        assert_eq!(a.name, "alice");
+        assert!(!a.legacy);
+        let b = vdi_account(&db, "alice@gmail.com", none).unwrap();
+        assert_eq!(b.name, hashed_vdi_account("alice@gmail.com", 8));
+        // Asked again, the same answers, whatever else changed since.
+        assert_eq!(vdi_account(&db, "ALICE@corp.com", none).unwrap(), a);
+        assert_eq!(vdi_account(&db, "alice@gmail.com", |_| true).unwrap(), b);
+        assert_eq!(find_vdi_account(&db, "alice@corp.com").unwrap(), Some(a));
+        assert_eq!(find_vdi_account(&db, "nobody@corp.com").unwrap(), None);
+        assert!(vdi_account_name_in_use(&db, "alice").unwrap());
+        assert!(!vdi_account_name_in_use(&db, "svc").unwrap());
+    }
+
+    #[test]
+    fn a_vdi_name_another_user_derives_is_given_to_neither() {
+        let db = test_db();
+        create_user(&db, "a.smith@x.com", "", "viewer").unwrap();
+        create_user(&db, "a_smith@x.com", "", "viewer").unwrap();
+        let dot = vdi_account(&db, "a.smith@x.com", |_| false).unwrap();
+        let under = vdi_account(&db, "a_smith@x.com", |n| n == "a_smith").unwrap();
+        assert_eq!(dot.name, hashed_vdi_account("a.smith@x.com", 8));
+        assert_eq!(under.name, hashed_vdi_account("a_smith@x.com", 8));
+        assert_eq!(dot.legacy_home_left, None);
+        assert_eq!(under.legacy_home_left.as_deref(), Some("a_smith"));
+        // A deleted user's directory is not handed to a newcomer either.
+        let new = vdi_account(&db, "gone@y.com", |n| n == "gone").unwrap();
+        assert_eq!(new.name, hashed_vdi_account("gone@y.com", 8));
+        // Nor is a hashed name whose directory exists.
+        let h8 = hashed_vdi_account("bob@z.com", 8);
+        let bob = vdi_account(&db, "bob@z.com", |n| n == "bob" || n == h8).unwrap();
+        assert_eq!(bob.name, hashed_vdi_account("bob@z.com", 16));
+    }
+
+    /// On upgrade, every known identity whose old name is theirs alone keeps
+    /// it, before anyone signs in; an identity made later cannot take it.
+    #[test]
+    fn upgrade_records_old_vdi_names_and_keeps_them_from_newcomers() {
+        let path = std::env::temp_dir().join(format!("rustguac-vdi-{}.db", uuid::Uuid::new_v4()));
+        let db = init_db(&path).unwrap();
+        create_user(&db, "alice@corp.com", "", "operator").unwrap();
+        create_user(&db, "j.doe@corp.com", "", "operator").unwrap();
+        create_user(&db, "j_doe@corp.com", "", "operator").unwrap();
+        insert_session_history(
+            &db,
+            "s1",
+            "vdi",
+            "localhost",
+            None,
+            "ops_bot",
+            "ops-bot",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        db.lock()
+            .unwrap()
+            .execute_batch("DROP TABLE vdi_accounts")
+            .unwrap();
+        drop(db);
+        let db = init_db(&path).unwrap();
+
+        let alice = find_vdi_account(&db, "alice@corp.com").unwrap().unwrap();
+        assert_eq!((alice.name.as_str(), alice.legacy), ("alice", true));
+        let bot = find_vdi_account(&db, "ops-bot").unwrap().unwrap();
+        assert_eq!((bot.name.as_str(), bot.legacy), ("ops_bot", true));
+        assert_eq!(find_vdi_account(&db, "j.doe@corp.com").unwrap(), None);
+        assert_eq!(find_vdi_account(&db, "j_doe@corp.com").unwrap(), None);
+
+        // A newcomer with the same local part gets a name of their own.
+        create_user(&db, "alice@evil.example", "", "operator").unwrap();
+        let evil = vdi_account(&db, "alice@evil.example", |_| false).unwrap();
+        assert_ne!(evil.name, "alice");
+        assert!(!evil.legacy);
+        // The colliding pair keep neither the old name nor its directory.
+        let jd = vdi_account(&db, "j_doe@corp.com", |n| n == "j_doe").unwrap();
+        assert_eq!(jd.name, hashed_vdi_account("j_doe@corp.com", 8));
+        assert_eq!(jd.legacy_home_left.as_deref(), Some("j_doe"));
+        // Users come and go; the recorded name stays with its owner.
+        delete_user(&db, "alice@corp.com").unwrap();
+        let again = vdi_account(&db, "alice@corp.com", |_| false).unwrap();
+        assert_eq!(again.name, "alice");
         let _ = std::fs::remove_file(&path);
     }
 }

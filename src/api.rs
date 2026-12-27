@@ -590,6 +590,7 @@ pub async fn shadow_session(
 pub async fn list_vdi_containers(
     State(manager): State<AppState>,
     identity: Option<Extension<AuthIdentity>>,
+    Extension(database): Extension<Db>,
 ) -> impl IntoResponse {
     let id = match identity {
         Some(Extension(ref id)) if id.has_perm(Perm::ConnectionsConnect) => id,
@@ -614,18 +615,10 @@ pub async fn list_vdi_containers(
         }
     };
 
-    // Filter to current user's containers
-    let current_user = id
-        .display_name()
-        .split('@')
-        .next()
-        .unwrap_or("")
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect::<String>();
-
-    containers.retain(|c| c.username == current_user);
+    // Filter to the current user's containers, by owner rather than by
+    // name: account names are not unique to a user once sanitized.
+    let (owner, legacy_account) = vdi_caller(&database, id).await;
+    containers.retain(|c| c.belongs_to(&owner, legacy_account.as_deref()));
 
     // Populate thumbnail URLs and active session status
     for c in &mut containers {
@@ -642,14 +635,30 @@ pub async fn list_vdi_containers(
     Json(json!(containers)).into_response()
 }
 
+/// The VDI container owner label of the caller, and their account name if
+/// it was recorded on upgrade (older, unlabelled containers carry only it).
+async fn vdi_caller(database: &Db, id: &AuthIdentity) -> (String, Option<String>) {
+    let owner = crate::vdi::user_owner(id.display_name());
+    let (db, who) = (database.clone(), id.display_name().to_string());
+    let legacy = tokio::task::spawn_blocking(move || db::find_vdi_account(&db, &who))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .flatten()
+        .filter(|a| a.legacy)
+        .map(|a| a.name);
+    (owner, legacy)
+}
+
 /// GET /api/vdi/containers/:name/thumbnail — Serve a VDI container's thumbnail.
-/// Owner-or-admin only: a caller may only read the thumbnail of a container
-/// derived from their own username (admins may read any). Returns 404 for
+/// Owner-or-admin only: a caller may only read the thumbnail of a running
+/// container that belongs to them (admins may read any). Returns 404 for
 /// non-owners so container existence is not leaked.
 pub async fn get_vdi_container_thumbnail(
     State(manager): State<AppState>,
     Path(name): Path<String>,
     identity: Option<Extension<AuthIdentity>>,
+    Extension(database): Extension<Db>,
 ) -> impl IntoResponse {
     // Prevent path traversal: container names are alphanumeric + hyphens only
     if !name
@@ -659,27 +668,26 @@ pub async fn get_vdi_container_thumbnail(
         return StatusCode::BAD_REQUEST.into_response();
     }
 
-    // Ownership: container names are `rustguac-vdi-{username}` or
-    // `rustguac-vdi-{username}-{entry}`, where {username} is derived from the
-    // caller's identity exactly as in list_vdi_containers. A caller may only
-    // read their own container's thumbnail; admins may read any.
+    // Ownership: by the container's owner label, as in list_vdi_containers.
+    // A name says nothing about whose it is (user `bob` would otherwise read
+    // `rustguac-vdi-bob-smith`). Admins may read any.
     let Some(Extension(id)) = identity else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let current_user = id
-        .display_name()
-        .split('@')
-        .next()
-        .unwrap_or("")
-        .to_lowercase()
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect::<String>();
-    let owns = !current_user.is_empty()
-        && (name == format!("rustguac-vdi-{}", current_user)
-            || name.starts_with(&format!("rustguac-vdi-{}-", current_user)));
-    if !id.has_perm(Perm::SessionsViewAll) && !owns {
-        return StatusCode::NOT_FOUND.into_response();
+    if !id.has_perm(Perm::SessionsViewAll) {
+        let Some(vdi) = manager.vdi_driver() else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let Ok(containers) = vdi.list_managed_containers_detail().await else {
+            return StatusCode::NOT_FOUND.into_response();
+        };
+        let (owner, legacy_account) = vdi_caller(&database, &id).await;
+        if !containers
+            .iter()
+            .any(|c| c.container_name == name && c.belongs_to(&owner, legacy_account.as_deref()))
+        {
+            return StatusCode::NOT_FOUND.into_response();
+        }
     }
 
     let path = manager.vdi_thumbnail_path(&name);

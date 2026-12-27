@@ -514,7 +514,7 @@ Enables VDI (Virtual Desktop Infrastructure) sessions using Docker containers. E
 | `container_hook_timeout_secs` | integer | `10` | Seconds to wait for the VDI container hook script. |
 | `idle_timeout_mins` | integer | `60` | Minutes a container persists after last session disconnect. 0 = remove immediately. |
 | `allowed_images` | list | `[]` | Allowed Docker images (exact match). Empty = allow all. |
-| `home_base` | string | *(none)* | Base directory for persistent user home dirs. Each user gets `{home_base}/{username}` mounted into the container. |
+| `home_base` | string | *(none)* | Base directory for persistent user home dirs. Each user gets `{home_base}/{username}` mounted into the container, named by their [VDI account name](vdi.md#account-names). |
 
 ```toml
 [vdi]
