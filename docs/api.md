@@ -1052,7 +1052,7 @@ Returns an array of audit events with fields: `created_at`, `user_email`, `token
 
 ### `GET /api/auth/status`
 
-No authentication required. Returns whether OIDC is enabled, the site title, and available `i18n` locale metadata (`default_locale`, `detect_browser`, and `locales` entries).
+No authentication required. Returns whether OIDC is enabled, the site title, theme configuration (`theme.admin_preset`, `theme.admin_colors`, `theme.presets`, `theme.preset_order`, and optional `theme.logo_url`, `theme.preset_meta`, and `theme.hide_title`), and available `i18n` locale metadata (`default_locale`, `detect_browser`, and `locales` entries).
 
 ```json
 {
@@ -1075,6 +1075,10 @@ No authentication required. Serves the preloaded JSON catalog for a registered l
 ### `GET /api/docs`
 
 Requires `docs.view`. Accepts optional `?lang=<code>` and returns documentation sections in canonical order as JSON objects with `slug`, `title`, `html`, `lang`, and `outdated`. Missing articles and unknown or invalid `lang` values fall back per article to embedded English (`lang: "en"`, `outdated: false`). See [i18n.md](i18n.md#localized-built-in-documentation).
+
+### `GET /theme-assets/{theme_id}/{*path}`
+
+No authentication required. Serves allowlisted declarative assets (`.css`, `.svg`, `.png`, `.webp`, `.ico`, `.woff2`, `.woff`) from registered directory theme plugins. Sets `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'` for `.svg`, `Cache-Control: public, max-age=31536000, immutable` when `?v=` matches the startup hash, and `Cache-Control: no-cache` otherwise. Returns `404` for disallowed extensions, unknown themes, path traversal, or symlink escapes. See [themes.md](themes.md).
 
 ### `GET /api/me`
 

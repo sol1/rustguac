@@ -254,6 +254,9 @@ web_allowed_networks = ["127.0.0.0/8", "::1/128"]
 # [theme]
 # preset = "aurora"                 # built-in preset to use as the base
 # logo_url = "/logo.svg"            # custom logo URL (shown on login + nav)
+# themes_dir = "/etc/rustguac/themes" # optional external directory for themes/plugins
+# allowed_presets = ["aurora", "dark", "light"] # restrict Settings picker to these ids
+# hide_title = false                # visually hide header h1 (for SVG wordmark logos)
 #
 # # Override individual colors on top of the preset:
 # # primary_color = "#e94560"
