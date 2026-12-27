@@ -355,7 +355,11 @@ mod tests {
                 "poweruser",
                 Perm::TokensSelf,
             ),
-            ("put_my_credentials", "operator", Perm::CredentialsSelf),
+            (
+                "get_my_credentials / put_my_credentials",
+                "operator",
+                Perm::CredentialsSelf,
+            ),
             (
                 "list_credential_variables",
                 "operator",

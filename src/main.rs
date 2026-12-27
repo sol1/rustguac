@@ -954,6 +954,19 @@ fn cmd_delete_user(database: &Db, email: &str) {
     match db::delete_user(database, email) {
         Ok(true) => {
             println!("User '{}' deleted.", email);
+            // The CLI has no Vault connection, so it cannot remove them.
+            let key = vault::user_key(email);
+            let legacy = vault::legacy_user_key(email);
+            let keys = if legacy == key {
+                format!("users/{key}")
+            } else {
+                format!("users/{key} (and maybe users/{legacy}, if no other user shares it)")
+            };
+            println!(
+                "Any credential variables they saved are still in Vault under {keys}. \
+                 The CLI does not connect to Vault; deleting a user from the Admin page \
+                 or the API removes them too."
+            );
             audit_cli(database, "delete_user", email, None);
         }
         Ok(false) => {
@@ -1356,6 +1369,7 @@ async fn run_server(config: Config, database: Db) {
         default: default_cell,
         shared: shared_cell,
         local: local_cell,
+        user_db: Some(database.clone()),
     });
 
     let oidc_enabled = OidcEnabled(oidc_state.is_some());
