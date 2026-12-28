@@ -1072,6 +1072,10 @@ No authentication required. Returns whether OIDC is enabled, the site title, and
 
 No authentication required. Serves the preloaded JSON catalog for a registered locale code (`Content-Type: application/json`, `X-Content-Type-Options: nosniff`). Sends `Cache-Control: public, max-age=31536000, immutable` when `?v=` matches the locale's startup hash, `Cache-Control: no-cache` otherwise, and `404` for unknown or invalid codes. See [i18n.md](i18n.md).
 
+### `GET /api/docs`
+
+Requires `docs.view`. Accepts optional `?lang=<code>` and returns documentation sections in canonical order as JSON objects with `slug`, `title`, `html`, `lang`, and `outdated`. Missing articles and unknown or invalid `lang` values fall back per article to embedded English (`lang: "en"`, `outdated: false`). See [i18n.md](i18n.md#localized-built-in-documentation).
+
 ### `GET /api/me`
 
 Returns current user info. Requires authentication. `permissions` lists what the caller may do (see [Roles and permissions](roles-and-access-control.md#roles-and-permissions)); an admin API key holds every permission, or its role's if it was created with `--role`. `roles` are the roles in effect. `role` is one role to show: the user's own role, or while group mappings apply the highest mapped built-in role (or the first mapped custom role by name); for a user API token, the lower of that and the token's cap.

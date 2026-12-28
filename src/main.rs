@@ -3346,4 +3346,139 @@ mod tests {
 
         std::fs::remove_dir_all(&tmp).ok();
     }
+
+    #[tokio::test]
+    async fn docs_route_serves_localized_articles_with_auth_fallback_and_outdated() {
+        use axum::http::StatusCode;
+        use axum::routing::get;
+        use tower::ServiceExt;
+
+        let tmp =
+            std::env::temp_dir().join(format!("rustguac-i18n-docs-http-{}", uuid::Uuid::new_v4()));
+        let ru_docs = tmp.join("locales/ru/docs");
+        std::fs::create_dir_all(&ru_docs).unwrap();
+        std::fs::write(
+            tmp.join("locales/ru/locale.json"),
+            r#"{"_meta":{"code":"ru","name":"Русский"},"strings":{}}"#,
+        )
+        .unwrap();
+
+        let (fresh_slug, _, _, fresh_hash) = i18n::DOCS[0];
+        let (stale_slug, _, _, _) = i18n::DOCS[1];
+        let (fallback_slug, _, _, _) = i18n::DOCS[2];
+        std::fs::write(
+            ru_docs.join(format!("{fresh_slug}.md")),
+            format!("---\nsource_sha256: {fresh_hash}\n---\n# Обзор\nАктуально\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            ru_docs.join(format!("{stale_slug}.md")),
+            format!(
+                "---\nsource_sha256: {}\n---\n# Установка\nУстарело\n",
+                "1".repeat(64)
+            ),
+        )
+        .unwrap();
+
+        let i18n_data = i18n::I18nData::from_config(None, &tmp);
+        let base_app = axum::Router::new()
+            .route("/api/docs", get(api::get_docs))
+            .layer(Extension(i18n_data));
+
+        // Unauthenticated -> 401
+        let unauth = base_app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/docs?lang=ru")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
+
+        // Missing docs.view -> 403
+        let no_perm = auth::AuthIdentity::User {
+            email: "viewer@example.com".to_string(),
+            role: "custom".to_string(),
+            groups: vec![],
+            roles: vec!["custom".to_string()],
+            perms: perms::PermSet::EMPTY,
+        };
+        let forbidden = base_app
+            .clone()
+            .layer(Extension(no_perm))
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/docs?lang=ru")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(forbidden.status(), StatusCode::FORBIDDEN);
+
+        // With docs.view -> 200 with fresh, stale, and English fallback
+        let reader = auth::AuthIdentity::User {
+            email: "reader@example.com".to_string(),
+            role: "viewer".to_string(),
+            groups: vec![],
+            roles: vec!["viewer".to_string()],
+            perms: perms::PermSet::of(&[perms::Perm::DocsView]),
+        };
+        let app = base_app.layer(Extension(reader));
+        let ok = app
+            .clone()
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/api/docs?lang=ru")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(ok.into_body(), 4 * 1024 * 1024)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let items = json.as_array().unwrap();
+        assert_eq!(items.len(), i18n::DOCS.len());
+        assert_eq!(items[0]["slug"], fresh_slug);
+        assert_eq!(items[0]["lang"], "ru");
+        assert_eq!(items[0]["outdated"], false);
+        assert_eq!(items[1]["slug"], stale_slug);
+        assert_eq!(items[1]["lang"], "ru");
+        assert_eq!(items[1]["outdated"], true);
+        assert_eq!(items[2]["slug"], fallback_slug);
+        assert_eq!(items[2]["lang"], "en");
+        assert_eq!(items[2]["outdated"], false);
+
+        // Invalid / unknown lang falls back to English
+        for uri in ["/api/docs?lang=..%2Fru", "/api/docs?lang=xx"] {
+            let resp = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(uri)
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+            let bytes = axum::body::to_bytes(resp.into_body(), 4 * 1024 * 1024)
+                .await
+                .unwrap();
+            let arr: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert!(arr
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|s| s["lang"] == "en" && s["outdated"] == false));
+        }
+
+        std::fs::remove_dir_all(&tmp).ok();
+    }
 }
