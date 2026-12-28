@@ -1031,7 +1031,7 @@ Response is the same as `POST /api/me/tokens`.
 
 ### `GET /api/admin/user-tokens`
 
-List user tokens across all users. Requires `admin.users`. Tokens of users holding a permission the caller doesn't are left out. `minted_by` is the email or admin API key name of whoever made a token for someone else, `(unknown)` for one made from v1.14.0 on whose maker could not be found when upgrading to this version (it is refused; make it again), or `null` when its owner made it.
+List user tokens across all users. Requires `admin.users`. Tokens of users holding a permission the caller doesn't are left out. `minted_by` is the email or admin API key name of whoever made a token for someone else, `(unknown)` for one made from v1.14.0 on whose maker could not be found when upgrading to this version (it is refused; make it again), or `null` when its owner made it. `minted_by_kind` says which: `user`, `key`, `unknown` or `null`. `maker_ok` is `false` when the token is refused because of its maker (the maker no longer holds everything the owner holds, or is disabled, expired or deleted), the same check each request makes; it is `true` for a token its owner made.
 
 ### `DELETE /api/admin/user-tokens/:id`
 

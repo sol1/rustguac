@@ -86,7 +86,8 @@
         </tr></thead>
         <tbody id="mappings-body"></tbody>
     </table>
-    <div class="add-form">
+    <p id="mappings-readonly" style="display:none;color:var(--text-muted);font-size:0.85em;margin:0.3em 0;" data-i18n="admin.mappings.full_admin_only">Only a full admin, holding every permission, can add, change or delete group mappings.</p>
+    <div class="add-form" id="mapping-form">
         <input type="text" id="new-group" placeholder="OIDC group name" data-i18n-placeholder="admin.mappings.group_placeholder">
         <select id="new-role"></select>
         <button class="btn-primary" id="add-mapping-btn" data-i18n="admin.mappings.add">Add Mapping</button>
@@ -121,12 +122,12 @@
     <section data-perm="admin.users">
     <h2 data-i18n="admin.tokens.title">User API Tokens</h2>
     <p style="color:#888;font-size:0.85em;margin:0.3em 0;" data-i18n="admin.tokens.intro">Tokens issued to OIDC users for API access. Admins can create tokens for operators and revoke any token.</p>
-    <table id="tokens-table">
+    <div class="table-scroll"><table id="tokens-table">
         <thead><tr>
-            <th data-i18n="admin.tokens.col.user">User</th><th data-i18n="admin.tokens.col.name">Name</th><th data-i18n="admin.tokens.col.max_role">Max Role</th><th data-i18n="admin.tokens.col.expires">Expires</th><th data-i18n="admin.tokens.col.created">Created</th><th data-i18n="admin.tokens.col.last_used">Last Used</th><th data-i18n="admin.tokens.col.status">Status</th><th></th>
+            <th data-i18n="admin.tokens.col.user">User</th><th data-i18n="admin.tokens.col.name">Name</th><th data-i18n="admin.tokens.col.made_by">Made by</th><th data-i18n="admin.tokens.col.max_role">Max Role</th><th data-i18n="admin.tokens.col.expires">Expires</th><th data-i18n="admin.tokens.col.created">Created</th><th data-i18n="admin.tokens.col.last_used">Last Used</th><th data-i18n="admin.tokens.col.status">Status</th><th></th>
         </tr></thead>
         <tbody id="tokens-body"></tbody>
-    </table>
+    </table></div>
     <div id="no-tokens" style="display:none;color:var(--text-muted);margin-top:0.5em;font-size:0.9em;" data-i18n="admin.tokens.empty">No user tokens.</div>
     <h2 style="font-size:0.9em;" data-i18n="admin.tokens.create.title">Create Token for User</h2>
     <div class="add-form" id="admin-token-form">
@@ -232,6 +233,12 @@
                 allRoles.forEach(function(r) { cap.appendChild(roleOption(r, false)); });
                 if (done) done();
             });
+        }
+
+        // A full admin holds every permission. Only a full admin changes group
+        // mappings; the server refuses anyone else.
+        function fullAdmin() {
+            return allPermissions.length > 0 && allPermissions.every(function(p) { return can(p.name); });
         }
 
         function roleLabel(name) {
@@ -474,6 +481,17 @@
                 ? rgT('admin.roles.in_use_detail_keys', used, 'Used by {users} user(s), {mappings} group mapping(s) and {caps} token cap(s), {keys} API key(s). Move them to another role, then delete it:')
                 : rgT('admin.roles.in_use_detail', used, 'Used by {users} user(s), {mappings} group mapping(s) and {caps} token cap(s). Move them to another role, then delete it:');
             box.appendChild(p);
+            if (usage.mappings.length && !fullAdmin()) {
+                // Moving it rewrites those mappings, which needs a full admin.
+                p.textContent = rgT('admin.roles.in_use_mapped', used, 'Used by {mappings} group mapping(s), and only a full admin can change those. Ask a full admin to move it to another role and delete it.');
+                document.getElementById('rf-save').style.display = 'none';
+                ['rf-name', 'rf-display', 'rf-desc'].forEach(function(id) { document.getElementById(id).parentNode.style.display = 'none'; });
+                document.getElementById('rf-cancel').addEventListener('click', function() {
+                    ['rf-name', 'rf-display', 'rf-desc'].forEach(function(id) { document.getElementById(id).parentNode.style.display = ''; });
+                    document.getElementById('rf-save').style.display = '';
+                }, { once: true });
+                return;
+            }
             var sel = document.createElement('select');
             allRoles.forEach(function(x) { if (x.name !== r.name) sel.appendChild(roleOption(x, x.name === 'viewer')); });
             box.appendChild(sel);
@@ -868,9 +886,19 @@
             .then(function(mappings) {
                 var tbody = document.getElementById('mappings-body');
                 tbody.innerHTML = '';
+                var editable = fullAdmin();
+                document.getElementById('mapping-form').style.display = editable ? '' : 'none';
+                document.getElementById('mappings-readonly').style.display = editable ? 'none' : '';
                 mappings.forEach(function(m) {
                     var tr = document.createElement('tr');
                     tr.appendChild(td(m.oidc_group));
+                    if (!editable) {
+                        tr.appendChild(td(roleLabel(m.role)));
+                        tr.appendChild(td(localTime(m.created_at)));
+                        tr.appendChild(td(''));
+                        tbody.appendChild(tr);
+                        return;
+                    }
 
                     var roleTd = document.createElement('td');
                     var sel = document.createElement('select');
@@ -954,10 +982,21 @@
                     var tr = document.createElement('tr');
                     var now = new Date().toISOString();
                     var expired = t.expires_at && t.expires_at < now;
-                    if (t.disabled || expired) tr.className = 'disabled-row';
+                    // A token made for someone else works only while its
+                    // maker holds everything its owner holds (the server
+                    // checks on every request; maker_ok is that check now).
+                    var refused = !t.disabled && !expired && t.maker_ok === false;
+                    if (t.disabled || expired || refused) tr.className = 'disabled-row';
 
                     tr.appendChild(td(t.email || ''));
                     tr.appendChild(td(t.name));
+                    var madeBy = td(
+                        t.minted_by_kind === 'key' ? rgT('admin.tokens.made_by_key', { name: t.minted_by }, 'API key: {name}')
+                        : t.minted_by_kind === 'unknown' ? rgT('admin.tokens.made_by_unknown', null, 'unknown')
+                        : t.minted_by_kind === 'user' ? t.minted_by
+                        : rgT('admin.tokens.made_by_owner', null, 'owner'));
+                    if (!t.minted_by_kind) madeBy.style.color = 'var(--text-muted)';
+                    tr.appendChild(madeBy);
                     tr.appendChild(td(t.max_role || rgT('admin.tokens.no_cap', null, 'none')));
                     tr.appendChild(td(t.expires_at ? t.expires_at.substring(0, 10) : rgT('admin.tokens.never_expires', null, 'never')));
                     tr.appendChild(td(t.created_at ? t.created_at.substring(0, 10) : ''));
@@ -970,6 +1009,10 @@
                     } else if (expired) {
                         statusTd.textContent = rgT('admin.tokens.status_expired', null, 'expired');
                         statusTd.className = 'status-expired';
+                    } else if (refused) {
+                        statusTd.textContent = rgT('admin.tokens.status_refused', null, 'refused');
+                        statusTd.className = 'status-disabled';
+                        statusTd.title = rgT('admin.tokens.refused_tip', null, 'Refused: whoever made it no longer holds everything its owner holds, or was disabled or deleted. Make it again if it is still needed.');
                     } else {
                         statusTd.textContent = rgT('admin.tokens.status_active', null, 'active');
                         statusTd.className = 'status-active';
