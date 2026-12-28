@@ -44,6 +44,8 @@ test('moving a folder under a new parent shows the access change, then moves it'
     await page.locator('.folder-row').filter({ hasText: /software/ }).first().click();
     await page.locator('#btn-move-folder').click();
 
+    const modal = page.locator('#fmove-modal .modal');
+    const initialBox = await modal.boundingBox();
     const list = page.locator('#fmove-list');
     await expect(list).toContainText('(top level)');
     await expect(list).toContainText('devops');
@@ -58,6 +60,14 @@ test('moving a folder under a new parent shows the access change, then moves it'
     await list.locator('label').filter({ hasText: 'devops' }).locator('input').check();
     await expect(page.locator('#fmove-preview')).toContainText('will move to devops/software');
     await expect(page.locator('#fmove-preview .bulk-warn')).toContainText('groups devops, software');
+    const previewBox = await modal.boundingBox();
+    expect(Math.abs(previewBox.width - initialBox.width)).toBeLessThanOrEqual(1);
+    await page.locator('#fmove-name').fill('software-renamed');
+    await expect(page.locator('#fmove-preview')).toContainText('will move to devops/software-renamed');
+    const renamedBox = await modal.boundingBox();
+    expect(Math.abs(renamedBox.width - initialBox.width)).toBeLessThanOrEqual(1);
+    await page.locator('#fmove-name').fill('software');
+    await expect(page.locator('#fmove-preview')).toContainText('will move to devops/software');
     await expect(page.locator('#fmove-confirm')).toBeEnabled();
     await page.locator('#fmove-confirm').click();
 

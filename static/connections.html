@@ -1676,7 +1676,7 @@
     <!-- Share session modal -->
     <!-- Bulk move / copy / delete -->
     <div class="modal-overlay" id="bulk-modal">
-        <div class="modal" style="max-width:560px;min-width:380px">
+        <div class="modal" style="max-width:560px">
             <h3 id="bulk-title"></h3>
             <div id="bulk-pick">
                 <label for="bulk-folder-filter" data-i18n="connections.bulk.target_folder">Target folder</label>
@@ -1699,7 +1699,7 @@
 
     <!-- Move a folder (#372) -->
     <div class="modal-overlay" id="fmove-modal">
-        <div class="modal" style="max-width:600px;min-width:380px">
+        <div class="modal" style="max-width:600px">
             <h3 id="fmove-title">Move folder</h3>
             <label for="fmove-name" data-i18n="connections.fmove.name">Name</label>
             <input type="text" id="fmove-name" autocomplete="off" spellcheck="false">
@@ -1743,7 +1743,7 @@
 
     <!-- Onboarding wizard -->
     <div class="modal-overlay" id="onboarding-modal">
-        <div class="modal" style="max-width:520px;min-width:380px;position:relative">
+        <div class="modal" style="max-width:520px;position:relative">
             <button id="onboard-close" title="Skip the tour" data-i18n-title="connections.tour.skip_the_tour_tip" style="position:absolute;top:0.4em;right:0.5em;background:none;border:none;color:var(--text-dim);font-size:1.7em;line-height:1;cursor:pointer;font-family:monospace;padding:0 0.2em;z-index:1">&times;</button>
             <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.3em;gap:0.6em;padding-right:1.6em">
                 <h3 id="onboard-title" style="margin:0;flex:1"></h3>
@@ -1762,7 +1762,7 @@
     </div>
 
     <div class="modal-overlay" id="cred-modal">
-        <div class="modal">
+        <div class="modal" style="max-width:460px">
             <h3 id="cred-modal-title">Enter Credentials</h3>
             <p style="color:var(--text-muted);font-size:0.9em;margin-top:0" id="cred-modal-desc" data-i18n="connections.cred_prompt.this_entry_requires_credentials_to">This entry requires credentials to connect.</p>
             <div id="cred-username-row">
