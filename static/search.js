@@ -680,9 +680,15 @@
                 // gets everything, a user token only its user's (capped)
                 // permissions.
                 if (me && apiKey()) {
-                    var level = { admin: 4, poweruser: 3, operator: 2, viewer: 1 }[me.role] || 0;
-                    document.documentElement.setAttribute('data-role-level', String(level));
-                    document.documentElement.setAttribute('data-perms', perms.join(' '));
+                    if (window.rgSaveNavAccess) {
+                        window.rgSaveNavAccess(me.role, perms);
+                    } else {
+                        var level = { admin: 4, poweruser: 3, operator: 2, viewer: 1 }[me.role] || 0;
+                        document.documentElement.setAttribute('data-role-level', String(level));
+                        document.documentElement.setAttribute('data-perms', perms.join(' '));
+                    }
+                } else if (!me && apiKey() && window.rgClearNavAccess) {
+                    window.rgClearNavAccess();
                 }
                 if (!me || perms.indexOf(SEARCH_PERM) < 0) return null;
                 confirmedPerms = perms;
@@ -695,7 +701,10 @@
         // Logout from any page: forget the index before the login page shows.
         document.addEventListener('click', function (e) {
             var t = e.target && e.target.closest ? e.target.closest('#logout-item') : null;
-            if (t) dropCache();
+            if (t) {
+                if (window.rgClearNavAccess) window.rgClearNavAccess();
+                dropCache();
+            }
         }, true);
 
         var served = servedPerms();

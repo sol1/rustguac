@@ -160,8 +160,26 @@ function makeEnv(options = {}) {
         localStorage.setItem = () => { throw new Error('quota'); };
     }
     const location = { reloads: 0, reload() { this.reloads++; } };
+    const observers = [];
+    class FakeMutationObserver {
+        constructor(cb) {
+            this.cb = cb;
+            this.disconnected = false;
+            this.observed = null;
+            observers.push(this);
+        }
+        observe(target, opts) { this.observed = { target, opts }; }
+        disconnect() { this.disconnected = true; }
+        trigger() { if (!this.disconnected) this.cb(); }
+    }
+    if (options.readyState) document.readyState = options.readyState;
+    if (options.querySelector) document.querySelector = options.querySelector;
     const window = { document, localStorage, sessionStorage, location, navigator, fetch, CustomEvent, console: consoleProxy, Intl };
     const ctx = vm.createContext({ window, document, localStorage, navigator, fetch, CustomEvent, console: consoleProxy, Intl });
+    if (options.withMutationObserver) {
+        window.MutationObserver = FakeMutationObserver;
+        ctx.MutationObserver = FakeMutationObserver;
+    }
     vm.runInContext(i18nSrc, ctx, { filename: 'static/i18n.js' });
 
     return {
@@ -175,6 +193,7 @@ function makeEnv(options = {}) {
         warnings,
         location,
         session,
+        observers,
         getInnerHtmlWrites: () => innerHtmlWrites,
         fireDomReady() {
             const list = docListeners.get('DOMContentLoaded') || [];
@@ -522,6 +541,69 @@ function makeEnv(options = {}) {
     await live.window.rgInitI18n(meta, { reload: false });
     assert.equal(live.window.rgT('hello'), 'Привет');
     assert.equal(live.location.reloads, 0);
+}
+
+// 10. Early header translation fires once nav is closed during parsing and skips without cached strings.
+{
+    let navClosed = false;
+    const brandLink = {
+        getAttribute(k) { return k === 'data-i18n' ? 'brand.title' : null; },
+        setAttribute() {},
+        textContent: 'Brand'
+    };
+    const navLink = {
+        getAttribute(k) { return k === 'data-i18n' ? 'nav.connections' : null; },
+        setAttribute() {},
+        textContent: 'Connections'
+    };
+    const brand = {
+        nextElementSibling: null,
+        querySelectorAll(sel) { return sel === '[data-i18n]' ? [brandLink] : []; }
+    };
+    const nav = {
+        nextElementSibling: null,
+        querySelectorAll(sel) { return sel === '[data-i18n]' ? [navLink] : []; }
+    };
+    const env = makeEnv({
+        storage: {
+            rustguac_locale_cache: JSON.stringify({
+                code: 'ru',
+                hash: 'r3',
+                dir: 'ltr',
+                strings: { 'brand.title': 'Бренд', 'nav.connections': 'Подключения' }
+            })
+        },
+        readyState: 'loading',
+        withMutationObserver: true,
+        querySelector(sel) {
+            if (sel === '.brand-row') return brand;
+            if (sel === 'nav') return navClosed ? nav : null;
+            return null;
+        }
+    });
+    assert.equal(env.observers.length, 1);
+    brand.nextElementSibling = nav;
+    env.observers[0].trigger();
+    assert.equal(brandLink.textContent, 'Бренд');
+    assert.equal(navLink.textContent, 'Connections');
+    assert.equal(env.observers[0].disconnected, false);
+
+    navClosed = true;
+    env.observers[0].trigger();
+    assert.equal(navLink.textContent, 'Connections', 'must wait until nav has a following sibling');
+    assert.equal(env.observers[0].disconnected, false);
+
+    nav.nextElementSibling = {};
+    env.observers[0].trigger();
+    assert.equal(navLink.textContent, 'Подключения');
+    assert.equal(env.observers[0].disconnected, true);
+
+    const noCache = makeEnv({
+        readyState: 'loading',
+        withMutationObserver: true,
+        querySelector() { return null; }
+    });
+    assert.equal(noCache.observers.length, 0, 'must not attach observer without cached strings');
 }
 
 console.log('i18n-runtime.mjs: all checks passed');

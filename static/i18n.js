@@ -211,7 +211,7 @@
             if (isText && el.__rgI18nSlots) {
                 if (translated !== slotTemplate(el)) fillSlots(el, translated, el.__rgI18nSlots);
             } else if (isText) {
-                el.textContent = translated;
+                if (el.textContent !== translated) el.textContent = translated;
             } else {
                 el.setAttribute(propName, translated);
             }
@@ -524,9 +524,52 @@
         setDocumentLocale('en', 'ltr');
     }
 
+    var _earlyObserver = null;
+    var _earlyBrandDone = false;
+    var _earlyNavDone = false;
+
+    function disconnectEarlyObserver() {
+        if (_earlyObserver) {
+            _earlyObserver.disconnect();
+            _earlyObserver = null;
+        }
+    }
+
+    function translateHeaderAsParsed() {
+        var doc = global.document;
+        if (!doc || typeof doc.querySelector !== 'function') return;
+        if (!_earlyBrandDone) {
+            var brand = doc.querySelector('.brand-row');
+            if (brand && brand.nextElementSibling) {
+                _earlyBrandDone = true;
+                applyTranslations(brand);
+            }
+        }
+        if (!_earlyNavDone) {
+            var nav = doc.querySelector('nav');
+            if (nav && nav.nextElementSibling) {
+                _earlyNavDone = true;
+                applyTranslations(nav);
+                disconnectEarlyObserver();
+            }
+        }
+    }
+
+    if (
+        Object.keys(_strings).length > 0 &&
+        global.document &&
+        global.document.readyState === 'loading' &&
+        global.document.documentElement &&
+        typeof global.MutationObserver === 'function'
+    ) {
+        _earlyObserver = new global.MutationObserver(translateHeaderAsParsed);
+        _earlyObserver.observe(global.document.documentElement, { childList: true, subtree: true });
+    }
+
     if (global.document && typeof global.document.addEventListener === 'function' && !_hasDomReady) {
         _hasDomReady = true;
         global.document.addEventListener('DOMContentLoaded', function () {
+            disconnectEarlyObserver();
             if (Object.keys(_strings).length > 0) {
                 applyTranslations(global.document);
             }
