@@ -1224,4 +1224,81 @@ Inline <b>raw</b> tag.
         std::fs::remove_dir_all(&tmp).ok();
         std::fs::remove_dir_all(&ext_dir).ok();
     }
+
+    #[test]
+    fn shipped_locale_docs_parse_and_render() {
+        let data = I18nData::from_config(None, Path::new("static"));
+        let known_slugs: std::collections::HashSet<&str> =
+            DOCS.iter().map(|(slug, _, _, _)| *slug).collect();
+        let locales_dir = Path::new("static/locales");
+        let mut checked_docs = 0usize;
+
+        for entry in std::fs::read_dir(locales_dir).expect("read static/locales") {
+            let entry = entry.expect("dir entry");
+            let lang_dir = entry.path();
+            if !lang_dir.is_dir() {
+                continue;
+            }
+            let docs_dir = lang_dir.join("docs");
+            if !docs_dir.is_dir() {
+                continue;
+            }
+            let lang = entry
+                .file_name()
+                .into_string()
+                .expect("utf-8 locale directory name");
+            let sections = data.render_docs(Some(&lang));
+            assert_eq!(sections.len(), DOCS.len());
+            let by_slug: HashMap<&str, &DocSection> =
+                sections.iter().map(|s| (s.slug.as_str(), s)).collect();
+
+            for doc_entry in std::fs::read_dir(&docs_dir).expect("read locale docs dir") {
+                let doc_entry = doc_entry.expect("doc dir entry");
+                let path = doc_entry.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("md") {
+                    continue;
+                }
+                let slug = path
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .expect("utf-8 doc filename");
+                assert!(
+                    known_slugs.contains(slug),
+                    "unknown doc slug {slug} in {}",
+                    path.display()
+                );
+
+                let raw = std::fs::read_to_string(&path)
+                    .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+                let (hash, body) = parse_doc_front_matter(&raw);
+                if raw.starts_with("---") {
+                    assert!(
+                        body.len() < raw.len(),
+                        "unclosed front matter in {}",
+                        path.display()
+                    );
+                    assert!(
+                        hash.is_some(),
+                        "invalid or missing source_sha256 in {}",
+                        path.display()
+                    );
+                }
+                assert!(
+                    body.lines().any(|l| l.starts_with("# ")),
+                    "missing '# ' title heading in {}",
+                    path.display()
+                );
+
+                let section = by_slug
+                    .get(slug)
+                    .unwrap_or_else(|| panic!("missing rendered section {slug} for {lang}"));
+                assert_eq!(section.lang, lang, "doc {slug} did not load for {lang}");
+                assert!(!section.title.is_empty(), "empty title for {lang}/{slug}");
+                assert!(!section.html.is_empty(), "empty html for {lang}/{slug}");
+                checked_docs += 1;
+            }
+        }
+
+        assert!(checked_docs > 0, "expected at least one shipped locale doc");
+    }
 }
