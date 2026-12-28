@@ -25,6 +25,7 @@
     </style>
     <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
+    <script src="/nav.js"></script>
 </head>
 <body>
     <div class="brand-row">
@@ -39,7 +40,7 @@
         <a href="/docs.html" data-i18n="nav.docs">Docs</a>
         <a href="/tokens.html" id="tokens-link" data-perm="tokens.self" data-i18n="nav.tokens">Tokens</a>
         <a href="/admin.html" class="active" id="admin-link" data-perm="admin.users" data-i18n="nav.admin">Admin</a>
-        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
+        <a href="/connections.html#my-credentials" id="my-creds-nav" data-perm="credentials.self" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
         <span id="user-menu-wrapper"><a href="#" id="logout-item" data-i18n="nav.logout">Logout</a><span id="user-menu-btn" title="Preferences" data-i18n-title="nav.settings_tip">&#9881; <span data-i18n="nav.settings">Settings</span></span><div id="user-menu"><div class="um-section-label" data-i18n="settings.theme">Theme</div><div id="um-theme-list"></div></div></span>
     </nav>
 
@@ -565,13 +566,19 @@
         function checkAdmin() {
             fetch('/api/me', { headers: apiHeaders(), credentials: 'same-origin' })
             .then(function(res) {
-                if (res.status === 401 || res.status === 403) { window.location.href = '/'; return; }
+                if (res.status === 401 || res.status === 403) { if (window.rgClearNavAccess) window.rgClearNavAccess(); window.location.href = '/'; return; }
                 if (!res.ok) return;
                 return res.json();
             })
             .then(function(data) {
-                if (data && data.role) document.documentElement.setAttribute('data-role-level', String({admin:4,poweruser:3,operator:2,viewer:1}[data.role] || 0));
-                if (data && data.permissions) document.documentElement.setAttribute('data-perms', data.permissions.join(' '));
+                if (data) {
+                    if (window.rgSaveNavAccess) {
+                        window.rgSaveNavAccess(data.role, data.permissions || []);
+                    } else {
+                        if (data.role) document.documentElement.setAttribute('data-role-level', String({admin:4,poweruser:3,operator:2,viewer:1}[data.role] || 0));
+                        if (data.permissions) document.documentElement.setAttribute('data-perms', data.permissions.join(' '));
+                    }
+                }
                 // The page shows what the caller's admin.* permissions cover
                 // (#294); anyone holding none of them goes back to Connections.
                 myPerms = (data && data.permissions) || [];
@@ -689,6 +696,7 @@
         }
 
         document.getElementById('logout-item').addEventListener('click', function() {
+            if (window.rgClearNavAccess) window.rgClearNavAccess();
             sessionStorage.removeItem('rustguac_api_key');
             fetch('/auth/logout', { credentials: 'same-origin' })
             .finally(function() { window.location.href = '/login'; });

@@ -23,6 +23,7 @@
     </style>
     <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
+    <script src="/nav.js"></script>
 </head>
 <body>
     <div class="brand-row">
@@ -37,7 +38,7 @@
         <a href="/docs.html" data-i18n="nav.docs">Docs</a>
         <a href="/tokens.html" id="tokens-link" data-perm="tokens.self" data-i18n="nav.tokens">Tokens</a>
         <a href="/admin.html" id="admin-link" data-perm="admin.users" data-i18n="nav.admin">Admin</a>
-        <a href="/connections.html#my-credentials" id="my-creds-nav" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
+        <a href="/connections.html#my-credentials" id="my-creds-nav" data-perm="credentials.self" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
         <span id="user-menu-wrapper"><a href="#" id="logout-item" data-i18n="nav.logout">Logout</a><span id="user-menu-btn" title="Preferences" data-i18n-title="nav.settings_tip">&#9881; <span data-i18n="nav.settings">Settings</span></span><div id="user-menu"><div class="um-section-label" data-i18n="settings.theme">Theme</div><div id="um-theme-list"></div></div></span>
     </nav>
 
@@ -97,7 +98,7 @@
             sessionIdentityLoading = true;
             fetch('/api/me', { headers: apiHeaders(), credentials: 'same-origin' })
             .then(function(res) {
-                if (res.status === 401 || res.status === 403) { window.location.href = '/'; return; }
+                if (res.status === 401 || res.status === 403) { if (window.rgClearNavAccess) window.rgClearNavAccess(); window.location.href = '/'; return; }
                 if (!res.ok) throw new Error('identity request failed');
                 return res.json();
             })
@@ -106,8 +107,12 @@
                 myName = data.name || null;
                 myPerms = data.permissions || [];
                 var level = roleLevel[data.role] || 0;
-                document.documentElement.setAttribute('data-role-level', String(apiKey ? 4 : level));
-                document.documentElement.setAttribute('data-perms', myPerms.join(' '));
+                if (window.rgSaveNavAccess) {
+                    window.rgSaveNavAccess(data.role, myPerms);
+                } else {
+                    document.documentElement.setAttribute('data-role-level', String(level));
+                    document.documentElement.setAttribute('data-perms', myPerms.join(' '));
+                }
                 if (!can('connections.adhoc') && !can('sessions.view_all')) {
                     window.location.href = '/connections.html';
                     return;
@@ -123,6 +128,7 @@
         checkRole();
 
         document.getElementById('logout-item').addEventListener('click', function() {
+            if (window.rgClearNavAccess) window.rgClearNavAccess();
             sessionStorage.removeItem('rustguac_api_key');
             // Also clear server session cookie via logout endpoint
             fetch('/auth/logout', { credentials: 'same-origin' })

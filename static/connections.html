@@ -752,6 +752,7 @@
     </style>
     <script src="/i18n.js"></script>
     <script src="/theme.js"></script>
+    <script src="/nav.js"></script>
 </head>
 <body>
     <div class="brand-row">
@@ -1844,6 +1845,7 @@
         }
 
         document.getElementById('logout-item').addEventListener('click', function() {
+            if (window.rgClearNavAccess) window.rgClearNavAccess();
             sessionStorage.removeItem('rustguac_api_key');
             fetch('/auth/logout', { credentials: 'same-origin' })
             .finally(function() { window.location.href = '/login'; });
@@ -2240,7 +2242,7 @@
         function init() {
             fetch('/api/me', { headers: apiHeaders(), credentials: 'same-origin' })
             .then(function(res) {
-                if (res.status === 401 || res.status === 403) { window.location.href = '/'; return; }
+                if (res.status === 401 || res.status === 403) { if (window.rgClearNavAccess) window.rgClearNavAccess(); window.location.href = '/'; return; }
                 if (!res.ok) throw new Error(rgT('connections.server_returned', { status: res.status }, 'server returned {status}'));
                 return res.json();
             })
@@ -2252,8 +2254,12 @@
                 var level = roleLevel[data.role] || 0;
                 // Reconcile the server-written nav gate (see rustguac.css): the page
                 // GET carried no API key, so key users arrive on the anonymous variant.
-                document.documentElement.setAttribute('data-role-level', String(level));
-                if (data && data.permissions) document.documentElement.setAttribute('data-perms', data.permissions.join(' '));
+                if (window.rgSaveNavAccess) {
+                    window.rgSaveNavAccess(data.role, data.permissions || []);
+                } else {
+                    document.documentElement.setAttribute('data-role-level', String(level));
+                    if (data && data.permissions) document.documentElement.setAttribute('data-perms', data.permissions.join(' '));
+                }
                 // Navigation links follow data-perms (rustguac.css). The
                 // editing controls start hidden and show for connections.edit.
                 if (canEdit) {

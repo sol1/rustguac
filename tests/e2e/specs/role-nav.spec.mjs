@@ -40,6 +40,9 @@ test('a viewer sees no gated links, Recordings and Credentials included', async 
     expect(links).toContain('Docs');
     // Saving credentials needs credentials.self (operator).
     await expect(page.locator('#my-creds-nav')).toBeHidden();
+    await page.goto('/docs.html');
+    await settle(page);
+    await expect(page.locator('#my-creds-nav')).toBeHidden();
 });
 
 test('an operator sees Credentials but not Tokens, Recordings, Sessions, Reports or Admin', async ({ page }) => {
