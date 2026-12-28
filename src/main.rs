@@ -2098,18 +2098,7 @@ async fn run_server(config: Config, database: Db) {
         // freshness directive, so Chrome caches them heuristically and never
         // revalidates -- a rebuild stays invisible until the cache ages out.
         // asset_cache_control supplies the directive, per request.
-        .fallback_service(axum::middleware::from_fn(asset_cache_control).layer(
-            // ServeDir answers with its own body type; from_fn needs an
-            // axum Response, and the turbofish is what pins down which
-            // request type the mapped service is being taken over.
-            ServiceExt::<axum::http::Request<axum::body::Body>>::map_response(
-                ServeDir::new(&static_path),
-                |r| {
-                    use axum::response::IntoResponse;
-                    r.into_response()
-                },
-            ),
-        ));
+        .fallback_service(static_files(&static_path));
 
     let scheme = if server_tls.is_some() {
         "https"
@@ -2434,6 +2423,56 @@ const IMMUTABLE_CACHE: &str = "public, max-age=31536000, immutable";
 /// never come to mean different bytes and the browser need never ask again.
 /// A bare URL keeps the revalidating default -- an HTML page cached from
 /// before this change still asks for one, as does anything linked by hand.
+/// The files under `static_path`, for any path no route claims.
+fn static_files(static_path: &std::path::Path) -> Router {
+    Router::new().fallback_service(axum::middleware::from_fn(asset_cache_control).layer(
+        axum::middleware::from_fn(refuse_pack_dirs).layer(
+            // ServeDir answers with its own body type; from_fn needs an
+            // axum Response, and the turbofish is what pins down which
+            // request type the mapped service is being taken over.
+            ServiceExt::<axum::http::Request<axum::body::Body>>::map_response(
+                ServeDir::new(static_path),
+                |r| {
+                    use axum::response::IntoResponse;
+                    r.into_response()
+                },
+            ),
+        ),
+    ))
+}
+
+/// Directories under `static_path` holding theme and locale packs. The
+/// server reads them and hands out only what their own routes allow
+/// (`/theme-assets/`, `/api/locales/`, `/api/docs`), so the plain static
+/// route must not serve them: it would hand anyone a pack's other files,
+/// such as a theme's `.html` or `.js`, files a symlink points at, or a
+/// translated doc meant for `docs.view`.
+const PACK_DIRS: [&str; 2] = ["themes", "locales"];
+
+/// Whether a request path leads into one of [`PACK_DIRS`], judged the way
+/// ServeDir reads it: percent-decoded, with empty and `.` segments skipped.
+/// A path that doesn't decode is refused too.
+fn is_pack_path(path: &str) -> bool {
+    let Ok(decoded) = urlencoding::decode(path) else {
+        return true;
+    };
+    decoded
+        .split(['/', '\\'])
+        .find(|seg| !seg.is_empty() && *seg != ".")
+        .is_some_and(|first| PACK_DIRS.iter().any(|d| first.eq_ignore_ascii_case(d)))
+}
+
+async fn refuse_pack_dirs(
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    if is_pack_path(request.uri().path()) {
+        use axum::response::IntoResponse;
+        return axum::http::StatusCode::NOT_FOUND.into_response();
+    }
+    next.run(request).await
+}
+
 async fn asset_cache_control(
     request: axum::extract::Request,
     next: axum::middleware::Next,
@@ -2748,6 +2787,73 @@ mod tests {
             "an ad-hoc session cannot opt itself in"
         );
         assert!(!client_frameable(false, false));
+    }
+
+    #[tokio::test]
+    async fn static_files_refuse_theme_and_locale_packs() {
+        use axum::body::Body;
+        use axum::http::Request as HttpRequest;
+        let tmp = std::env::temp_dir().join(format!("rg-static-packs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        for dir in ["guac", "themes/acme", "locales/ru/docs"] {
+            std::fs::create_dir_all(tmp.join(dir)).unwrap();
+        }
+        for file in [
+            "guac/Client.js",
+            "rustguac.css",
+            "themes/dark.toml",
+            "themes/acme/theme.toml",
+            "themes/acme/evil.html",
+            "themes/acme/evil.js",
+            "locales/en.json",
+            "locales/ru/docs/security.md",
+        ] {
+            std::fs::write(tmp.join(file), b"x").unwrap();
+        }
+        let app = static_files(&tmp);
+        let status = |path: &'static str| {
+            let app = app.clone();
+            async move {
+                app.oneshot(HttpRequest::get(path).body(Body::empty()).unwrap())
+                    .await
+                    .unwrap()
+                    .status()
+            }
+        };
+        assert_eq!(status("/guac/Client.js").await, axum::http::StatusCode::OK);
+        assert_eq!(status("/rustguac.css").await, axum::http::StatusCode::OK);
+        for path in [
+            "/themes/dark.toml",
+            "/themes/acme/theme.toml",
+            "/themes/acme/evil.html",
+            "/themes/acme/evil.js",
+            "/locales/en.json",
+            "/locales/ru/docs/security.md",
+            "/%74hemes/acme/evil.html",
+            "//themes/acme/evil.js",
+            "/./locales/en.json",
+            "/locales%2Fen.json",
+        ] {
+            assert_eq!(
+                status(path).await,
+                axum::http::StatusCode::NOT_FOUND,
+                "{path}"
+            );
+        }
+        std::fs::remove_dir_all(&tmp).unwrap();
+    }
+
+    #[test]
+    fn pack_paths() {
+        assert!(is_pack_path("/themes"));
+        assert!(is_pack_path("/Themes/x.toml"));
+        assert!(is_pack_path("/%6Cocales/de.json"));
+        assert!(is_pack_path("/%FF"));
+        assert!(!is_pack_path("/"));
+        assert!(!is_pack_path("/theme.js"));
+        assert!(!is_pack_path("/i18n.js"));
+        assert!(!is_pack_path("/guac/themes/x"));
+        assert!(!is_pack_path("/themes.css"));
     }
 
     #[tokio::test]

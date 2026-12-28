@@ -177,8 +177,9 @@ patching the Rust source.
 
 ### Where the themes directory lives
 
-The themes directory is `<static_path>/themes/`. The `static_path` is
-set in `config.toml`; defaults are:
+The themes directory is `<static_path>/themes/`. rustguac reads it at startup
+but doesn't serve it as plain files, so a request for `/themes/...` returns
+`404`. The `static_path` is set in `config.toml`; defaults are:
 
 | Install method | Default static_path |
 |----------------|---------------------|
