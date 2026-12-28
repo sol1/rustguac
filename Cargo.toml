@@ -90,8 +90,13 @@ socket2 = "0.6"
 urlencoding = "2"
 serde_urlencoded = "0.7"
 
+# Safe runtime Markdown rendering for localized docs
+pulldown-cmark = "0.13"
+
 [build-dependencies]
 pulldown-cmark = "0.13"
+hex = "0.4"
+sha2 = "0.11"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"

@@ -81,6 +81,33 @@
         }
         .content hr { border: none; border-top: 1px solid var(--border); margin: var(--s-5) 0; }
         .loading { padding: var(--s-4); color: var(--text-muted); }
+        .docs-outdated-banner {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            flex-wrap: wrap;
+            gap: var(--s-3);
+            padding: var(--s-2) var(--s-3);
+            margin-bottom: var(--s-3);
+            border: 1px solid var(--status-pending, var(--border));
+            border-radius: var(--radius);
+            background: var(--surface);
+            font-size: var(--fz-sm);
+            color: var(--text);
+        }
+        .docs-outdated-banner button {
+            background: transparent;
+            color: var(--accent);
+            border: 1px solid var(--border);
+            border-radius: var(--radius);
+            padding: var(--s-1) var(--s-2);
+            font-size: var(--fz-sm);
+            cursor: pointer;
+            white-space: nowrap;
+        }
+        .docs-outdated-banner button:hover {
+            border-color: var(--accent);
+        }
         @media (max-width: 700px) {
             .sidebar { width: 180px; min-width: 180px; }
             .content { padding: var(--s-3); }
@@ -116,15 +143,79 @@
     <script>
         document.title = rgT('docs.page_title', { site: 'rustguac' }, '{site} - Docs');
         var docs = [];
+        var englishDocs = null;
+        var activeDocsLang = 'en';
+        var viewingEnglish = {};
         var sidebar = document.getElementById('sidebar');
         var content = document.getElementById('content');
+
+        function currentLang() {
+            return (typeof window.rgLocale === 'function' ? window.rgLocale() : '') || 'en';
+        }
+
+        function fetchDocsList(lang) {
+            var docsKey = null;
+            try { docsKey = sessionStorage.getItem('rustguac_api_key'); } catch (e) {}
+            var url = '/api/docs' + (lang && lang !== 'en' ? '?lang=' + encodeURIComponent(lang) : '');
+            return fetch(url, { credentials: 'same-origin', headers: docsKey ? { 'Authorization': 'Bearer ' + docsKey } : {} });
+        }
 
         function showSection(slug) {
             var doc = docs.find(function(d) { return d.slug === slug; });
             if (!doc && docs.length) doc = docs[0];
             if (!doc) return;
 
-            content.innerHTML = doc.html;
+            var showEn = !!(doc.outdated && doc.lang !== 'en' && viewingEnglish[doc.slug]);
+            var displayed = doc;
+            if (showEn && englishDocs) {
+                var enDoc = englishDocs.find(function(d) { return d.slug === doc.slug; });
+                if (enDoc) displayed = enDoc;
+            }
+
+            content.textContent = '';
+            if (doc.outdated && doc.lang !== 'en') {
+                var banner = document.createElement('div');
+                banner.className = 'docs-outdated-banner';
+                var note = document.createElement('span');
+                note.textContent = rgT('docs.outdated', null, 'This translation may be out of date.');
+                banner.appendChild(note);
+
+                var btn = document.createElement('button');
+                btn.type = 'button';
+                btn.textContent = showEn
+                    ? rgT('docs.view_translation', null, 'Back to translation')
+                    : rgT('docs.view_english', null, 'View English original');
+                btn.addEventListener('click', function() {
+                    if (showEn) {
+                        viewingEnglish[doc.slug] = false;
+                        showSection(doc.slug);
+                        return;
+                    }
+                    if (englishDocs) {
+                        viewingEnglish[doc.slug] = true;
+                        showSection(doc.slug);
+                        return;
+                    }
+                    btn.disabled = true;
+                    fetchDocsList('en')
+                        .then(function(r) { return r.ok ? r.json() : null; })
+                        .then(function(enList) {
+                            if (enList) {
+                                englishDocs = enList;
+                                viewingEnglish[doc.slug] = true;
+                            }
+                            showSection(doc.slug);
+                        })
+                        .catch(function() { btn.disabled = false; });
+                });
+                banner.appendChild(btn);
+                content.appendChild(banner);
+            }
+
+            var body = document.createElement('div');
+            body.className = 'docs-body';
+            body.innerHTML = displayed.html;
+            content.appendChild(body);
 
             // Update sidebar active state
             var links = sidebar.querySelectorAll('a');
@@ -144,47 +235,68 @@
             return location.hash ? location.hash.substring(1) : '';
         }
 
-        // Load docs from API. Reading them needs docs.view (#294).
-        var docsKey = null;
-        try { docsKey = sessionStorage.getItem('rustguac_api_key'); } catch (e) {}
-        fetch('/api/docs', { credentials: 'same-origin', headers: docsKey ? { 'Authorization': 'Bearer ' + docsKey } : {} })
-            .then(function(r) {
-                if (r.status === 401 || r.status === 403) {
-                    content.textContent = r.status === 401
-                        ? rgT('docs.sign_in', null, 'Sign in to read the documentation.')
-                        : rgT('docs.no_access', null, 'Your role does not include the documentation.');
-                    return null;
-                }
-                return r.json();
-            })
-            .then(function(data) {
-                if (!data) return;
-                docs = data;
+        sidebar.addEventListener('click', function(e) {
+            var a = e.target.closest('a');
+            if (!a) return;
+            e.preventDefault();
+            var slug = a.dataset.slug;
+            history.pushState(null, '', '#' + slug);
+            showSection(slug);
+        });
 
-                // Build sidebar
-                var html = '';
-                for (var i = 0; i < docs.length; i++) {
-                    html += '<a href="#' + docs[i].slug + '" data-slug="' + docs[i].slug + '">' + docs[i].title + '</a>';
-                }
-                sidebar.innerHTML = html;
+        function loadDocs(langOverride) {
+            var lang = langOverride || currentLang();
+            activeDocsLang = lang;
+            var preferredSlug = getSlugFromHash();
 
-                // Click handler for sidebar links
-                sidebar.addEventListener('click', function(e) {
-                    var a = e.target.closest('a');
-                    if (!a) return;
-                    e.preventDefault();
-                    var slug = a.dataset.slug;
-                    history.pushState(null, '', '#' + slug);
-                    showSection(slug);
+            // Load docs from API. Reading them needs docs.view (#294).
+            fetchDocsList(lang)
+                .then(function(r) {
+                    if (r.status === 401 || r.status === 403) {
+                        content.textContent = r.status === 401
+                            ? rgT('docs.sign_in', null, 'Sign in to read the documentation.')
+                            : rgT('docs.no_access', null, 'Your role does not include the documentation.');
+                        return null;
+                    }
+                    return r.json();
+                })
+                .then(function(data) {
+                    if (!data || !data.length) return;
+                    docs = data;
+                    if (lang === 'en') {
+                        englishDocs = data;
+                    }
+
+                    // Build sidebar using textContent so localized titles never inject markup.
+                    sidebar.textContent = '';
+                    for (var i = 0; i < docs.length; i++) {
+                        var link = document.createElement('a');
+                        link.href = '#' + docs[i].slug;
+                        link.dataset.slug = docs[i].slug;
+                        link.textContent = docs[i].title;
+                        sidebar.appendChild(link);
+                    }
+
+                    showSection(preferredSlug || docs[0].slug);
+                })
+                .catch(function() {
+                    content.textContent = '';
+                    var err = document.createElement('div');
+                    err.className = 'loading';
+                    err.textContent = rgT('docs.load_failed', null, 'Failed to load documentation.');
+                    content.appendChild(err);
                 });
+        }
 
-                // Show initial section from hash or first
-                showSection(getSlugFromHash() || docs[0].slug);
-            })
-            .catch(function() {
-                content.innerHTML = '<div class="loading"></div>';
-                content.firstChild.textContent = rgT('docs.load_failed', null, 'Failed to load documentation.');
-            });
+        loadDocs();
+
+        document.addEventListener('rg:localechange', function(e) {
+            var nextLang = (e && e.detail && e.detail.code) ? e.detail.code : currentLang();
+            if (nextLang !== activeDocsLang) {
+                viewingEnglish = {};
+                loadDocs(nextLang);
+            }
+        });
 
         // Handle browser back/forward
         window.addEventListener('popstate', function() {

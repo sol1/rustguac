@@ -3,8 +3,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+include!(concat!(env!("OUT_DIR"), "/docs-rendered.rs"));
+
 /// Maximum size of a single locale JSON file (4 MiB).
 const MAX_LOCALE_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Maximum size of a single localized Markdown documentation file (2 MiB).
+const MAX_DOC_FILE_BYTES: u64 = 2 * 1024 * 1024;
 
 /// Allowed CLDR plural category keys inside plural translation objects.
 const VALID_PLURAL_KEYS: &[&str] = &["zero", "one", "two", "few", "many", "other"];
@@ -37,11 +42,30 @@ pub struct LocaleMeta {
     pub hash: String,
 }
 
-/// A loaded locale definition with metadata and canonical JSON payload.
+/// A rendered localized documentation article.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalizedDoc {
+    pub title: String,
+    pub html: String,
+    pub outdated: bool,
+}
+
+/// Documentation section payload returned by `GET /api/docs`.
+#[derive(Debug, Serialize, Clone, PartialEq, Eq)]
+pub struct DocSection {
+    pub slug: String,
+    pub title: String,
+    pub html: String,
+    pub lang: String,
+    pub outdated: bool,
+}
+
+/// A loaded locale definition with metadata, canonical JSON payload, and optional docs.
 #[derive(Debug, Clone)]
 pub struct LocaleEntry {
     pub meta: LocaleMeta,
     pub catalog_json: String,
+    pub docs: HashMap<String, LocalizedDoc>,
 }
 
 /// Cached catalog JSON and content hash for a single registered locale.
@@ -51,13 +75,14 @@ pub struct LocaleCatalogEntry {
     pub json: String,
 }
 
-/// Loaded i18n configuration and locale catalogs shared via Extension.
+/// Loaded i18n configuration, locale catalogs, and pre-rendered localized docs.
 #[derive(Clone)]
 pub struct I18nData {
     pub default_locale: String,
     pub detect_browser: bool,
     pub locales: Vec<LocaleMeta>,
     pub catalogs: Arc<HashMap<String, LocaleCatalogEntry>>,
+    pub docs: Arc<HashMap<String, HashMap<String, LocalizedDoc>>>,
 }
 
 impl I18nData {
@@ -68,7 +93,11 @@ impl I18nData {
         let default_locale = resolve_default_locale(cfg.default_locale.as_deref(), &entries);
         let mut locales = Vec::with_capacity(entries.len());
         let mut catalogs = HashMap::with_capacity(entries.len());
+        let mut docs = HashMap::new();
         for entry in entries {
+            if !entry.docs.is_empty() {
+                docs.insert(entry.meta.code.clone(), entry.docs);
+            }
             catalogs.insert(
                 entry.meta.code.clone(),
                 LocaleCatalogEntry {
@@ -83,6 +112,7 @@ impl I18nData {
             detect_browser: cfg.detect_browser,
             locales,
             catalogs: Arc::new(catalogs),
+            docs: Arc::new(docs),
         }
     }
 
@@ -97,6 +127,37 @@ impl I18nData {
         let entry = self.catalogs.get(code)?;
         let immutable = version.is_some_and(|v| !entry.hash.is_empty() && v == entry.hash);
         Some((entry.json.as_str(), immutable))
+    }
+
+    /// Return documentation sections in canonical order for `lang`, falling back
+    /// per article to embedded English (`outdated: false`).
+    pub fn render_docs(&self, lang: Option<&str>) -> Vec<DocSection> {
+        let active = lang
+            .filter(|code| is_valid_locale_code(code))
+            .and_then(|code| self.docs.get(code).map(|map| (code, map)));
+
+        DOCS.iter()
+            .map(|(slug, en_title, en_html, _)| {
+                if let Some((code, loc_docs)) = active {
+                    if let Some(loc) = loc_docs.get(*slug) {
+                        return DocSection {
+                            slug: (*slug).to_string(),
+                            title: loc.title.clone(),
+                            html: loc.html.clone(),
+                            lang: code.to_string(),
+                            outdated: loc.outdated,
+                        };
+                    }
+                }
+                DocSection {
+                    slug: (*slug).to_string(),
+                    title: (*en_title).to_string(),
+                    html: (*en_html).to_string(),
+                    lang: "en".to_string(),
+                    outdated: false,
+                }
+            })
+            .collect()
     }
 }
 
@@ -190,6 +251,209 @@ fn validate_label(raw: Option<String>, fallback: &str) -> Result<String, &'stati
             Ok(trimmed.to_string())
         }
     }
+}
+
+/// Parse optional leading YAML front matter containing `source_sha256`.
+///
+/// Returns `(normalized_64_hex_hash, body_after_front_matter)`.
+fn parse_doc_front_matter(input: &str) -> (Option<String>, &str) {
+    let rest = if let Some(r) = input.strip_prefix("---\n") {
+        r
+    } else if let Some(r) = input.strip_prefix("---\r\n") {
+        r
+    } else {
+        return (None, input);
+    };
+
+    let mut pos = 0;
+    let mut closing = None;
+    for chunk in rest.split_inclusive('\n') {
+        let line = chunk.trim_end_matches('\n').trim_end_matches('\r');
+        if line == "---" {
+            closing = Some((pos, pos + chunk.len()));
+            break;
+        }
+        pos += chunk.len();
+    }
+    let (fm_end, body_start) = match closing {
+        Some(pair) => pair,
+        None => {
+            if rest[pos..].trim_end_matches('\r') == "---" {
+                (pos, rest.len())
+            } else {
+                return (None, input);
+            }
+        }
+    };
+
+    let fm = &rest[..fm_end];
+    let mut hash = None;
+    for line in fm.lines() {
+        if let Some((key, raw_val)) = line.split_once(':') {
+            if key.trim().eq_ignore_ascii_case("source_sha256") {
+                let mut val = raw_val.trim();
+                if ((val.starts_with('"') && val.ends_with('"'))
+                    || (val.starts_with('\'') && val.ends_with('\'')))
+                    && val.len() >= 2
+                {
+                    val = &val[1..val.len() - 1];
+                }
+                if val.len() == 64 && val.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    hash = Some(val.to_ascii_lowercase());
+                }
+                break;
+            }
+        }
+    }
+
+    (hash, &rest[body_start..])
+}
+
+/// Allow relative paths, anchors, `http://`, `https://`, and `mailto:` URLs only.
+fn is_safe_doc_url(url: &str) -> bool {
+    if url.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return false;
+    }
+    let trimmed = url.trim();
+    if trimmed.is_empty() || trimmed.starts_with("//") {
+        return false;
+    }
+    if trimmed.starts_with('#')
+        || trimmed.starts_with('/')
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+    {
+        return true;
+    }
+    let colon = trimmed.find(':');
+    let first_delim = trimmed.find(['/', '?', '#']);
+    match (colon, first_delim) {
+        (None, _) => true,
+        (Some(c), Some(d)) if c > d => true,
+        _ => {
+            let lower = trimmed.to_ascii_lowercase();
+            lower.starts_with("http://")
+                || lower.starts_with("https://")
+                || lower.starts_with("mailto:")
+        }
+    }
+}
+
+/// Render Markdown to HTML while dropping raw HTML events and unsafe link/image URLs.
+fn render_safe_markdown(md: &str, fallback_slug: &str) -> (String, String) {
+    use pulldown_cmark::{html, Event, Options, Parser, Tag, TagEnd};
+
+    let title = md
+        .lines()
+        .find(|l| l.starts_with("# "))
+        .map(|l| l.trim_start_matches("# ").trim())
+        .filter(|t| !t.is_empty())
+        .unwrap_or(fallback_slug)
+        .to_string();
+
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let parser = Parser::new_ext(md, opts);
+    let mut blocked_stack: Vec<bool> = Vec::new();
+    let filtered = parser.filter_map(|event| match event {
+        Event::Html(_) | Event::InlineHtml(_) => None,
+        Event::Start(Tag::Link { ref dest_url, .. })
+        | Event::Start(Tag::Image { ref dest_url, .. }) => {
+            let blocked = !is_safe_doc_url(dest_url.as_ref());
+            blocked_stack.push(blocked);
+            if blocked {
+                None
+            } else {
+                Some(event)
+            }
+        }
+        Event::End(TagEnd::Link) | Event::End(TagEnd::Image) => {
+            if blocked_stack.pop().unwrap_or(false) {
+                None
+            } else {
+                Some(event)
+            }
+        }
+        other => Some(other),
+    });
+
+    let mut html_output = String::new();
+    html::push_html(&mut html_output, filtered);
+    (title, html_output)
+}
+
+fn load_locale_docs(lang_dir: &Path, code: &str) -> HashMap<String, LocalizedDoc> {
+    let mut out = HashMap::new();
+    let docs_dir = lang_dir.join("docs");
+    if !docs_dir.is_dir() {
+        return out;
+    }
+    let canon_docs_dir = match std::fs::canonicalize(&docs_dir) {
+        Ok(p) => p,
+        Err(e) => {
+            tracing::warn!(locale = %code, path = %docs_dir.display(), error = %e, "skipping locale docs: canonicalize failed");
+            return out;
+        }
+    };
+
+    for (slug, _, _, en_sha256) in DOCS {
+        let candidate = docs_dir.join(format!("{slug}.md"));
+        if !candidate.exists() {
+            continue;
+        }
+        let canon_file = match std::fs::canonicalize(&candidate) {
+            Ok(p) => p,
+            Err(e) => {
+                tracing::warn!(locale = %code, slug = %slug, path = %candidate.display(), error = %e, "skipping localized doc: canonicalize failed");
+                continue;
+            }
+        };
+        if !canon_file.starts_with(&canon_docs_dir) {
+            tracing::warn!(locale = %code, slug = %slug, path = %candidate.display(), "skipping localized doc: symlink escapes docs directory");
+            continue;
+        }
+        let meta = match std::fs::metadata(&canon_file) {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!(locale = %code, slug = %slug, path = %canon_file.display(), error = %e, "skipping localized doc: stat failed");
+                continue;
+            }
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        if meta.len() > MAX_DOC_FILE_BYTES {
+            tracing::warn!(
+                locale = %code,
+                slug = %slug,
+                bytes = meta.len(),
+                max_bytes = MAX_DOC_FILE_BYTES,
+                "skipping localized doc: file exceeds maximum allowed size"
+            );
+            continue;
+        }
+        let raw = match std::fs::read_to_string(&canon_file) {
+            Ok(s) => s,
+            Err(e) => {
+                tracing::warn!(locale = %code, slug = %slug, path = %canon_file.display(), error = %e, "skipping localized doc: read failed");
+                continue;
+            }
+        };
+        let (front_hash, body) = parse_doc_front_matter(&raw);
+        let outdated = !front_hash
+            .as_deref()
+            .is_some_and(|h| h.eq_ignore_ascii_case(en_sha256));
+        let (title, html) = render_safe_markdown(body, slug);
+        out.insert(
+            (*slug).to_string(),
+            LocalizedDoc {
+                title,
+                html,
+                outdated,
+            },
+        );
+    }
+
+    out
 }
 
 fn load_locale_file(expected_code: &str, path: &Path) -> Option<LocaleEntry> {
@@ -309,16 +573,23 @@ fn load_locale_file(expected_code: &str, path: &Path) -> Option<LocaleEntry> {
             hash,
         },
         catalog_json,
+        docs: HashMap::new(),
     })
 }
 
 fn upsert_locale(
     locales: &mut Vec<LocaleEntry>,
     index: &mut HashMap<String, usize>,
-    entry: LocaleEntry,
+    mut entry: LocaleEntry,
 ) {
     match index.get(&entry.meta.code) {
-        Some(&i) => locales[i] = entry,
+        Some(&i) => {
+            // Preserve lower-precedence translated docs when overridden by a flat file or partial pack.
+            let mut merged_docs = std::mem::take(&mut locales[i].docs);
+            merged_docs.extend(entry.docs);
+            entry.docs = merged_docs;
+            locales[i] = entry;
+        }
         None => {
             index.insert(entry.meta.code.clone(), locales.len());
             locales.push(entry);
@@ -343,6 +614,7 @@ fn scan_locales_dir(
 
     let mut flat_files: Vec<(String, PathBuf)> = Vec::new();
     let mut pack_dirs: Vec<(String, PathBuf)> = Vec::new();
+    let mut doc_only_dirs: Vec<(String, PathBuf)> = Vec::new();
 
     for entry in entries.filter_map(|e| e.ok()) {
         let path = entry.path();
@@ -360,12 +632,15 @@ fn scan_locales_dir(
             let manifest = path.join("locale.json");
             if manifest.is_file() {
                 pack_dirs.push((file_name.to_string(), manifest));
+            } else if path.join("docs").is_dir() {
+                doc_only_dirs.push((file_name.to_string(), path));
             }
         }
     }
 
     flat_files.sort_by(|a, b| a.0.cmp(&b.0));
     pack_dirs.sort_by(|a, b| a.0.cmp(&b.0));
+    doc_only_dirs.sort_by(|a, b| a.0.cmp(&b.0));
 
     // Flat `<lang>.json` files load first; `<lang>/locale.json` packs override them.
     for (code, path) in flat_files.into_iter().chain(pack_dirs) {
@@ -380,9 +655,39 @@ fn scan_locales_dir(
             );
             continue;
         }
-        if let Some(loaded) = load_locale_file(&code, &path) {
+        if let Some(mut loaded) = load_locale_file(&code, &path) {
+            if path.file_name().and_then(|s| s.to_str()) == Some("locale.json") {
+                if let Some(lang_dir) = path.parent() {
+                    loaded.docs = load_locale_docs(lang_dir, &code);
+                }
+            }
             upsert_locale(locales, index, loaded);
         }
+    }
+
+    // Attach `<lang>/docs/*.md` directories to already-registered locales (e.g. flat packs).
+    for (code, lang_dir) in doc_only_dirs {
+        if skip_en && code == "en" {
+            continue;
+        }
+        if !is_valid_locale_code(&code) {
+            tracing::warn!(
+                locale = %code,
+                path = %lang_dir.display(),
+                "skipping locale docs: invalid locale code"
+            );
+            continue;
+        }
+        let Some(&i) = index.get(&code) else {
+            tracing::warn!(
+                locale = %code,
+                path = %lang_dir.display(),
+                "skipping locale docs: locale is not registered"
+            );
+            continue;
+        };
+        let docs = load_locale_docs(&lang_dir, &code);
+        locales[i].docs.extend(docs);
     }
 }
 
@@ -421,6 +726,7 @@ pub fn load_locales(static_path: &Path, locales_dir: Option<&Path>) -> Vec<Local
             hash: String::new(),
         },
         catalog_json: en_json,
+        docs: HashMap::new(),
     }];
     let mut index = HashMap::new();
     index.insert("en".to_string(), 0usize);
@@ -705,5 +1011,217 @@ mod tests {
         );
 
         std::fs::remove_dir_all(&tmp).ok();
+    }
+
+    #[test]
+    fn parse_doc_front_matter_extracts_hash_and_handles_missing() {
+        let valid_hash = "a".repeat(64);
+        let input = format!("---\nsource_sha256: \"{valid_hash}\"\n---\n# Title\nBody\n");
+        let (hash, body) = parse_doc_front_matter(&input);
+        assert_eq!(hash.as_deref(), Some(valid_hash.as_str()));
+        assert_eq!(body, "# Title\nBody\n");
+
+        let upper_hash = "B".repeat(64);
+        let crlf = format!("---\r\nsource_sha256: {upper_hash}\r\n---\r\n# Заголовок\r\n");
+        let (hash2, body2) = parse_doc_front_matter(&crlf);
+        assert_eq!(hash2, Some("b".repeat(64)));
+        assert_eq!(body2, "# Заголовок\r\n");
+
+        let plain = "# No front matter\nHello\n";
+        assert_eq!(parse_doc_front_matter(plain), (None, plain));
+
+        let unclosed = format!("---\nsource_sha256: {valid_hash}\n# Missing end\n");
+        assert_eq!(parse_doc_front_matter(&unclosed), (None, unclosed.as_str()));
+
+        let bad_hash = "---\nsource_sha256: not-a-sha256\n---\n# Body\n";
+        assert_eq!(parse_doc_front_matter(bad_hash), (None, "# Body\n"));
+    }
+
+    #[test]
+    fn render_safe_markdown_strips_html_and_blocks_unsafe_urls() {
+        let md = r#"# Обзор
+
+| Key | Value |
+|---|---|
+| a | b |
+
+```toml
+default_locale = "ru"
+```
+
+<script>alert(1)</script>
+Inline <b>raw</b> tag.
+
+- [Safe](https://example.com)
+- [Relative](api.md#auth)
+- [Mail](mailto:ops@example.com)
+- [Bad JS](javascript:alert(1))
+- [Bad VB](vbscript:msgbox(1))
+- [Bad Data](data:text/html,<script>alert(1)</script>)
+- [ProtoRel](//evil.example/x)
+![Bad Img](data:image/svg+xml,<svg/>)
+"#;
+        let (title, html) = render_safe_markdown(md, "overview");
+        assert_eq!(title, "Обзор");
+        assert!(html.contains("<table>"));
+        assert!(html.contains("<code class=\"language-toml\">"));
+        assert!(html.contains("default_locale"));
+        assert!(html.contains("https://example.com"));
+        assert!(html.contains("api.md#auth"));
+        assert!(html.contains("mailto:ops@example.com"));
+        assert!(!html.contains("<script"));
+        assert!(!html.contains("<b>"));
+        assert!(!html.to_ascii_lowercase().contains("javascript:"));
+        assert!(!html.to_ascii_lowercase().contains("vbscript:"));
+        assert!(!html.to_ascii_lowercase().contains("data:"));
+        assert!(!html.contains("//evil.example"));
+        assert!(html.contains("Bad JS"));
+    }
+
+    #[test]
+    fn load_locales_loads_docs_detects_staleness_and_blocks_symlink_escape() {
+        let tmp = temp_test_dir("docs-pack");
+        let outside = temp_test_dir("docs-outside");
+        let ru_docs = tmp.join("locales/ru/docs");
+        let ext_ru_docs = outside.join("ext/ru/docs");
+        std::fs::create_dir_all(&ru_docs).unwrap();
+        std::fs::create_dir_all(&ext_ru_docs).unwrap();
+
+        std::fs::write(
+            tmp.join("locales/ru/locale.json"),
+            r#"{"_meta":{"code":"ru","name":"Русский"},"strings":{}}"#,
+        )
+        .unwrap();
+
+        let (fresh_slug, _, _, fresh_hash) = DOCS[0];
+        let (stale_slug, _, _, _) = DOCS[1];
+        let (escape_slug, _, _, _) = DOCS[2];
+
+        std::fs::write(
+            ru_docs.join(format!("{fresh_slug}.md")),
+            format!("---\nsource_sha256: {fresh_hash}\n---\n# Свежий\nТекст\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            ru_docs.join(format!("{stale_slug}.md")),
+            format!(
+                "---\nsource_sha256: {}\n---\n# Устаревший\nТекст\n",
+                "0".repeat(64)
+            ),
+        )
+        .unwrap();
+        // Unknown slug is ignored.
+        std::fs::write(ru_docs.join("unknown-slug.md"), "# Ignored\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            let secret = outside.join("secret.md");
+            std::fs::write(&secret, "# Secret\n").unwrap();
+            std::os::unix::fs::symlink(&secret, ru_docs.join(format!("{escape_slug}.md"))).unwrap();
+        }
+
+        // Higher-precedence flat override preserves translated docs from lower-precedence pack.
+        let ext_dir = outside.join("ext");
+        std::fs::write(
+            ext_dir.join("ru.json"),
+            r#"{"_meta":{"code":"ru","name":"Русский (ext)"},"strings":{"a":"b"}}"#,
+        )
+        .unwrap();
+
+        let data = I18nData::from_config(
+            Some(&I18nConfig {
+                default_locale: Some("ru".to_string()),
+                locales_dir: Some(ext_dir),
+                detect_browser: true,
+            }),
+            &tmp,
+        );
+        let sections = data.render_docs(Some("ru"));
+        assert_eq!(sections.len(), DOCS.len());
+        assert_eq!(sections[0].slug, fresh_slug);
+        assert_eq!(sections[0].lang, "ru");
+        assert!(!sections[0].outdated);
+        assert_eq!(sections[0].title, "Свежий");
+
+        assert_eq!(sections[1].slug, stale_slug);
+        assert_eq!(sections[1].lang, "ru");
+        assert!(sections[1].outdated);
+
+        // Escaped symlink falls back to English.
+        assert_eq!(sections[2].slug, escape_slug);
+        assert_eq!(sections[2].lang, "en");
+        assert!(!sections[2].outdated);
+
+        // Unknown / invalid lang falls back to English.
+        let en_sections = data.render_docs(Some("../ru"));
+        assert!(en_sections.iter().all(|s| s.lang == "en" && !s.outdated));
+
+        std::fs::remove_dir_all(&tmp).ok();
+        std::fs::remove_dir_all(&outside).ok();
+    }
+
+    #[test]
+    fn load_locales_attaches_docs_to_flat_pack_and_overrides_from_locales_dir() {
+        let tmp = temp_test_dir("flat-docs-static");
+        let ext_dir = temp_test_dir("flat-docs-ext");
+        let static_locales = tmp.join("locales");
+        let static_ru_docs = static_locales.join("ru/docs");
+        let static_zz_docs = static_locales.join("zz/docs");
+        let ext_ru_docs = ext_dir.join("ru/docs");
+        std::fs::create_dir_all(&static_ru_docs).unwrap();
+        std::fs::create_dir_all(&static_zz_docs).unwrap();
+        std::fs::create_dir_all(&ext_ru_docs).unwrap();
+
+        std::fs::write(
+            static_locales.join("ru.json"),
+            r#"{"_meta":{"code":"ru","name":"Русский"},"strings":{}}"#,
+        )
+        .unwrap();
+
+        let (slug0, _, _, hash0) = DOCS[0];
+        let (slug1, _, _, hash1) = DOCS[1];
+        std::fs::write(
+            static_ru_docs.join(format!("{slug0}.md")),
+            format!("---\nsource_sha256: {hash0}\n---\n# Базовый 0\nТекст\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            static_ru_docs.join(format!("{slug1}.md")),
+            format!("---\nsource_sha256: {hash1}\n---\n# Базовый 1\nТекст\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            ext_ru_docs.join(format!("{slug0}.md")),
+            format!("---\nsource_sha256: {hash0}\n---\n# Внешний 0\nТекст\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            static_zz_docs.join(format!("{slug0}.md")),
+            format!("---\nsource_sha256: {hash0}\n---\n# Лишний\nТекст\n"),
+        )
+        .unwrap();
+
+        let data = I18nData::from_config(
+            Some(&I18nConfig {
+                default_locale: Some("ru".to_string()),
+                locales_dir: Some(ext_dir.clone()),
+                detect_browser: true,
+            }),
+            &tmp,
+        );
+        // Unregistered zz/docs must not create a zz locale.
+        assert!(!data.locales.iter().any(|l| l.code == "zz"));
+        assert_eq!(data.locales.len(), 2);
+
+        let sections = data.render_docs(Some("ru"));
+        assert_eq!(sections[0].lang, "ru");
+        assert_eq!(sections[0].title, "Внешний 0");
+        assert!(!sections[0].outdated);
+        assert_eq!(sections[1].lang, "ru");
+        assert_eq!(sections[1].title, "Базовый 1");
+        assert!(!sections[1].outdated);
+
+        std::fs::remove_dir_all(&tmp).ok();
+        std::fs::remove_dir_all(&ext_dir).ok();
     }
 }

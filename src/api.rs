@@ -3354,10 +3354,19 @@ pub type VaultState = Arc<VaultBackends>;
 
 // ── Docs endpoint ──
 
-include!(concat!(env!("OUT_DIR"), "/docs-rendered.rs"));
+/// Query parameters for `GET /api/docs`.
+#[derive(Debug, Deserialize, Default)]
+pub struct DocsQuery {
+    #[serde(default)]
+    pub lang: Option<String>,
+}
 
-/// GET /api/docs — Return rendered documentation sections. No auth required.
-pub async fn get_docs(identity: Option<Extension<AuthIdentity>>) -> Response {
+/// GET /api/docs: return rendered documentation sections (requires `docs.view`).
+pub async fn get_docs(
+    identity: Option<Extension<AuthIdentity>>,
+    Query(query): Query<DocsQuery>,
+    Extension(i18n): Extension<crate::i18n::I18nData>,
+) -> Response {
     match identity {
         Some(Extension(id)) if id.has_perm(Perm::DocsView) => {}
         Some(_) => return forbidden("docs.view required"),
@@ -3369,11 +3378,7 @@ pub async fn get_docs(identity: Option<Extension<AuthIdentity>>) -> Response {
                 .into_response()
         }
     }
-    let sections: Vec<serde_json::Value> = DOCS
-        .iter()
-        .map(|(slug, title, html)| json!({ "slug": slug, "title": title, "html": html }))
-        .collect();
-    Json(json!(sections)).into_response()
+    Json(i18n.render_docs(query.lang.as_deref())).into_response()
 }
 
 /// Who is asking, for the entry and protocol access rules (#296): `None`

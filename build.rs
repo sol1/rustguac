@@ -1,4 +1,5 @@
 use pulldown_cmark::{html, Options, Parser};
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::path::Path;
@@ -30,7 +31,7 @@ fn main() {
     let out_path = Path::new(&out_dir).join("docs-rendered.rs");
     let mut out = fs::File::create(&out_path).expect("Failed to create docs-rendered.rs");
 
-    writeln!(out, "pub const DOCS: &[(&str, &str, &str)] = &[").unwrap();
+    writeln!(out, "pub const DOCS: &[(&str, &str, &str, &str)] = &[").unwrap();
 
     for filename in DOC_FILES {
         let path = Path::new("docs").join(filename);
@@ -67,8 +68,13 @@ fn main() {
             .replace('\r', "");
 
         let title_escaped = title.replace('\\', "\\\\").replace('"', "\\\"");
+        let source_sha256 = hex::encode(Sha256::digest(md.as_bytes()));
 
-        writeln!(out, "    (\"{slug}\", \"{title_escaped}\", \"{escaped}\"),").unwrap();
+        writeln!(
+            out,
+            "    (\"{slug}\", \"{title_escaped}\", \"{escaped}\", \"{source_sha256}\"),"
+        )
+        .unwrap();
     }
 
     writeln!(out, "];").unwrap();
