@@ -8749,17 +8749,22 @@ pub async fn admin_list_user_tokens(
     };
     let db_clone = database.clone();
     match tokio::task::spawn_blocking(move || -> rusqlite::Result<Vec<_>> {
-        let mut within = std::collections::HashMap::new();
+        let mut owners = std::collections::HashMap::new();
         let mut kept = Vec::new();
         for (token, email) in db::list_all_user_tokens(&db_clone)? {
-            let ok = *within.entry(email.clone()).or_insert_with(|| {
-                db::get_user_by_email(&db_clone, &email)
-                    .ok()
-                    .and_then(|u| crate::roles::user_access(&db_clone, &u).ok())
-                    .is_some_and(|a| a.permissions.is_subset(held))
-            });
-            if ok {
-                kept.push((token, email));
+            let owner = owners
+                .entry(email.clone())
+                .or_insert_with(|| {
+                    db::get_user_by_email(&db_clone, &email).ok().filter(|u| {
+                        crate::roles::user_access(&db_clone, u)
+                            .is_ok_and(|a| a.permissions.is_subset(held))
+                    })
+                })
+                .clone();
+            if let Some(owner) = owner {
+                // The same check every request makes (auth::minter_allows).
+                let maker_ok = crate::auth::minter_allows(&db_clone, &owner, &token);
+                kept.push((token, email, maker_ok));
             }
         }
         Ok(kept)
@@ -8769,7 +8774,8 @@ pub async fn admin_list_user_tokens(
         Ok(Ok(tokens)) => {
             let entries: Vec<_> = tokens
                 .into_iter()
-                .map(|(t, email)| {
+                .map(|(t, email, maker_ok)| {
+                    let minter = t.minted_by.as_deref().and_then(db::Minter::parse);
                     json!({
                         "id": t.id,
                         "user_id": t.user_id,
@@ -8780,7 +8786,13 @@ pub async fn admin_list_user_tokens(
                         "disabled": t.disabled,
                         "created_at": t.created_at,
                         "last_used_at": t.last_used_at,
-                        "minted_by": t.minted_by.as_deref().and_then(db::Minter::parse).map(|m| m.name().to_string()),
+                        "minted_by": minter.as_ref().map(|m| m.name().to_string()),
+                        "minted_by_kind": minter.as_ref().map(|m| match m {
+                            db::Minter::User(_) => "user",
+                            db::Minter::Key(_) => "key",
+                            db::Minter::Unknown => "unknown",
+                        }),
+                        "maker_ok": maker_ok,
                     })
                 })
                 .collect();
@@ -15087,15 +15099,18 @@ mod token_maker_tests {
             .map(|t| {
                 (
                     t["email"].as_str().unwrap().to_string(),
-                    t["minted_by"].clone(),
+                    json!([t["minted_by"], t["minted_by_kind"], t["maker_ok"]]),
                 )
             })
             .collect();
         assert_eq!(
             makers,
             vec![
-                ("boss@example.com".into(), json!(null)),
-                ("helpdesk@example.com".into(), json!("boss@example.com")),
+                ("boss@example.com".into(), json!([null, null, true])),
+                (
+                    "helpdesk@example.com".into(),
+                    json!(["boss@example.com", "user", true])
+                ),
             ]
         );
     }
@@ -15179,6 +15194,20 @@ mod token_maker_tests {
             .unwrap();
         assert!(db::disable_admin(&rig.db, "ops").unwrap());
         rig.refused_everywhere(&token).await;
+        // The Admin listing says so, and who made it.
+        let other = db::add_admin(&rig.db, "auditor", None, None).unwrap();
+        let (status, listed) = rig
+            .call("GET", "/api/admin/user-tokens", As::Bearer(&other), None)
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            json!([
+                listed[0]["minted_by"],
+                listed[0]["minted_by_kind"],
+                listed[0]["maker_ok"]
+            ]),
+            json!(["ops", "key", false])
+        );
         let low = db::get_user_by_email(&rig.db, "low@example.com").unwrap();
         assert_eq!(
             db::list_user_tokens(&rig.db, low.id).unwrap()[0].last_used_at,
