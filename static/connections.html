@@ -2358,9 +2358,16 @@
             var closeBtn = document.getElementById('share-modal-close');
             if (closeBtn) closeBtn.addEventListener('click', closeShareModal);
             var overlay = document.getElementById('share-modal');
-            if (overlay) overlay.addEventListener('click', function(ev) {
-                if (ev.target === overlay) closeShareModal();
-            });
+            if (overlay) {
+                var shareDownOnOverlay = false;
+                overlay.addEventListener('mousedown', function(ev) {
+                    shareDownOnOverlay = ev.target === overlay;
+                });
+                overlay.addEventListener('click', function(ev) {
+                    if (shareDownOnOverlay && ev.target === overlay) closeShareModal();
+                    shareDownOnOverlay = false;
+                });
+            }
         })();
 
         // ── Favourites (#335) ──
@@ -4243,9 +4250,6 @@
             loadEntries(st.source.scope, st.source.folder, true);
         }
         document.getElementById('bulk-cancel').addEventListener('click', closeBulk);
-        document.getElementById('bulk-modal').addEventListener('click', function(ev) {
-            if (ev.target === this) closeBulk();
-        });
 
         // Connect to an entry (with optional credential prompt)
         var pendingConnect = null; // { scope, folder, name, btn }
@@ -4378,14 +4382,15 @@
             }
         }
 
-        document.getElementById('cred-cancel').addEventListener('click', function() {
+        function closeCredModal() {
             document.getElementById('cred-modal').classList.remove('active');
             if (pendingConnect && pendingConnect.btn) {
                 pendingConnect.btn.disabled = false;
                 pendingConnect.btn.classList.remove('loading');
             }
             pendingConnect = null;
-        });
+        }
+        document.getElementById('cred-cancel').addEventListener('click', closeCredModal);
 
         document.getElementById('cred-connect').addEventListener('click', function() {
             if (!pendingConnect) return;
@@ -4625,9 +4630,11 @@
             document.getElementById('folder-modal').classList.add('active');
         });
 
-        document.getElementById('fm-cancel').addEventListener('click', function() {
+        function closeFolderModal() {
+            closeFmCombo();
             document.getElementById('folder-modal').classList.remove('active');
-        });
+        }
+        document.getElementById('fm-cancel').addEventListener('click', closeFolderModal);
 
         document.getElementById('fm-groups-add').addEventListener('click', addFmGroupFromInput);
         (function wireFmCombo() {
@@ -4653,8 +4660,12 @@
                         pickFmGroupFromCombo();
                     }
                 } else if (ev.key === 'Escape') {
-                    closeFmCombo();
-                    inp.blur();
+                    var combo = document.getElementById('fm-groups-combo');
+                    if (combo && combo.classList.contains('open')) {
+                        ev.stopPropagation();
+                        closeFmCombo();
+                        inp.blur();
+                    }
                 }
             });
             document.addEventListener('mousedown', function(ev) {
@@ -5003,6 +5014,8 @@
         }
 
         function closeFolderMove() {
+            clearTimeout(fmoveNameTimer);
+            fmoveNameTimer = null;
             fmoveState = null;
             document.getElementById('fmove-modal').classList.remove('active');
         }
@@ -6722,10 +6735,11 @@
             document.getElementById('entry-modal').classList.add('active');
         }
 
-        document.getElementById('em-cancel').addEventListener('click', function() {
+        function closeEntryModal() {
             document.getElementById('entry-modal').classList.remove('active');
             entryTypeSelect.disabled = false;
-        });
+        }
+        document.getElementById('em-cancel').addEventListener('click', closeEntryModal);
 
         document.getElementById('em-save').addEventListener('click', function() {
             var name = document.getElementById('em-name').value.trim();
@@ -7103,24 +7117,19 @@
             .finally(function() { btn.disabled = false; });
         });
 
-        // Close modals on overlay click
-        document.querySelectorAll('.modal-overlay').forEach(function(el) {
-            el.addEventListener('click', function(e) {
-                if (e.target === el) {
-                    el.classList.remove('active');
-                    entryTypeSelect.disabled = false;
-                }
-            });
-        });
-
-        // Close modals on Escape key
+        // Close open modals on Escape using each modal's cleanup handler.
+        // Backdrop clicks stay disabled on form modals so clicking outside
+        // never discards unsaved edits.
         document.addEventListener('keydown', function(e) {
-            if (e.key === 'Escape') {
-                document.querySelectorAll('.modal-overlay.active').forEach(function(el) {
-                    el.classList.remove('active');
-                    entryTypeSelect.disabled = false;
-                });
-            }
+            if (e.key !== 'Escape') return;
+            if (document.getElementById('folder-modal').classList.contains('active')) closeFolderModal();
+            if (document.getElementById('entry-modal').classList.contains('active')) closeEntryModal();
+            if (document.getElementById('my-creds-modal').classList.contains('active')) closeMyCredsModal();
+            if (document.getElementById('bulk-modal').classList.contains('active')) closeBulk();
+            if (document.getElementById('fmove-modal').classList.contains('active')) closeFolderMove();
+            if (document.getElementById('cred-modal').classList.contains('active')) closeCredModal();
+            if (document.getElementById('share-modal').classList.contains('active')) closeShareModal();
+            if (document.getElementById('onboarding-modal').classList.contains('active')) closeOnboarding();
         });
 
 
@@ -7150,11 +7159,12 @@
             try { localStorage.setItem(CREDS_DISMISS_KEY, currentUnsetCreds.join(',')); } catch (e) {}
             document.getElementById('creds-banner').style.display = 'none';
         });
-        document.getElementById('my-creds-close').addEventListener('click', function() {
+        function closeMyCredsModal() {
             document.getElementById('my-creds-modal').classList.remove('active');
             credsSavedCallback = null;
             credsOnlyVars = null;
-        });
+        }
+        document.getElementById('my-creds-close').addEventListener('click', closeMyCredsModal);
         document.getElementById('my-creds-save').addEventListener('click', saveMyCredentials);
         var _mcSearch = document.getElementById('my-creds-search');
         if (_mcSearch) _mcSearch.addEventListener('input', function() { filterMyCreds(this.value); });
@@ -7544,8 +7554,14 @@
             localStorage.setItem('rustguac_onboarding_dismissed', '1');
             closeOnboarding();
         });
-        document.getElementById('onboarding-modal').addEventListener('click', function(e) {
-            if (e.target === this) closeOnboarding();
+        var onboardOverlay = document.getElementById('onboarding-modal');
+        var onboardDownOnOverlay = false;
+        onboardOverlay.addEventListener('mousedown', function(e) {
+            onboardDownOnOverlay = e.target === this;
+        });
+        onboardOverlay.addEventListener('click', function(e) {
+            if (onboardDownOnOverlay && e.target === this) closeOnboarding();
+            onboardDownOnOverlay = false;
         });
 
         document.getElementById('show-tour-item').addEventListener('click', function() {
