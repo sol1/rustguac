@@ -177,7 +177,7 @@ Example `theme.toml`:
 name = "Acme Dark"
 description = "Corporate slate palette"
 color_scheme = "dark"          # "dark" or "light"
-extends = "dark"               # built-in or another theme id
+extends = "dark"               # built-in or another theme id, or this one (see below)
 hide_title = true              # visually hide .brand-row h1 for wordmark logos
 stylesheet = "override.css"    # relative .css path
 logo = "logo.svg"              # relative .svg, .png, or .webp path
@@ -213,7 +213,7 @@ Note on `launch.html`: since `static/theme.js` was extracted, `launch.html` also
 
 ### Asset security and caching
 
-Allowlisted plugin assets are indexed and hashed once at startup and streamed from disk on request via `/theme-assets/{theme_id}/{*path}` with:
+Allowlisted plugin assets (up to 4096 directory entries and 256 MiB per theme; files past that are not served and a warning is logged) are indexed and hashed once at startup and streamed from disk on request via `/theme-assets/{theme_id}/{*path}` with:
 
 - Extension allowlist: `.css`, `.svg`, `.png`, `.webp`, `.ico`, `.woff2`, `.woff` (`.js`, `.mjs`, `.html`, `.htm`, and unknown extensions return `404`).
 - Canonical path containment: `.`, `..`, backslashes, and symlinks pointing outside the theme root return `404`.
@@ -238,6 +238,11 @@ If you create a file named after a built-in (`aurora.toml`,
 `preset` resolution. This is the supported way to re-brand a built-in
 without forking rustguac: edit your own `aurora.toml` rather than
 patching the Rust source.
+
+A plugin directory named after a theme can also build on the theme it
+replaces: `themes_dir/dark/theme.toml` with `extends = "dark"` takes the
+built-in dark (or a lower layer from the precedence list above) and changes
+only what it sets, such as a logo and a primary color.
 
 ### Loading rules
 

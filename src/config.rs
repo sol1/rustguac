@@ -1460,19 +1460,6 @@ impl ThemeConfig {
     }
 }
 
-/// Load all themes from disk, merged with the Rust-baked built-ins.
-///
-/// Built-ins (the eight `aurora`/`dark`/`light`/... presets in [`builtin_presets`])
-/// are always returned even if `<static_path>/themes/` is absent, so a fresh
-/// install or a misconfigured static_path can never leave rustguac without
-/// any themes. Operators add a new theme by dropping a `<name>.toml` file
-/// into `<static_path>/themes/`; the filename (minus extension) is the theme
-/// id. A disk theme with the same id as a built-in **overrides** the built-in,
-/// so operators can re-brand `aurora` simply by editing `aurora.toml`.
-///
-/// Malformed or unreadable `.toml` files are skipped with a warning. The
-/// returned vector preserves built-in order, with disk-only themes appended
-/// in filename order.
 /// Maximum size for a served theme asset file (16 MiB).
 pub const MAX_THEME_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -1850,6 +1837,43 @@ fn hash_file_short_sha256(path: &std::path::Path) -> std::io::Result<String> {
 
 const MAX_THEME_ASSET_SCAN_DEPTH: usize = 16;
 
+/// What one theme's asset scan may look at, so a theme directory with a huge
+/// tree (a mistakenly copied `node_modules`, say) cannot hold up startup.
+const MAX_THEME_ASSET_SCAN_ENTRIES: usize = 4096;
+/// Bytes hashed per theme at startup.
+const MAX_THEME_ASSET_SCAN_BYTES: u64 = 256 * 1024 * 1024;
+
+struct ScanBudget {
+    entries: usize,
+    bytes: u64,
+    warned: bool,
+}
+
+impl ScanBudget {
+    fn new() -> Self {
+        Self {
+            entries: MAX_THEME_ASSET_SCAN_ENTRIES,
+            bytes: MAX_THEME_ASSET_SCAN_BYTES,
+            warned: false,
+        }
+    }
+
+    fn exhausted(&mut self, theme_id: &str) -> bool {
+        let out = self.entries == 0;
+        if out && !self.warned {
+            self.warned = true;
+            tracing::warn!(
+                theme = %theme_id,
+                max_entries = MAX_THEME_ASSET_SCAN_ENTRIES,
+                max_bytes = MAX_THEME_ASSET_SCAN_BYTES,
+                "theme asset scan stopped: theme directory too large, remaining files are not served"
+            );
+        }
+        out
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn scan_theme_assets_recursive(
     theme_id: &str,
     canonical_root: &std::path::Path,
@@ -1857,6 +1881,7 @@ fn scan_theme_assets_recursive(
     rel_prefix: &str,
     depth: usize,
     visited_dirs: &mut std::collections::HashSet<PathBuf>,
+    budget: &mut ScanBudget,
     out: &mut std::collections::HashMap<String, RegisteredThemeAsset>,
 ) {
     if depth > MAX_THEME_ASSET_SCAN_DEPTH {
@@ -1882,6 +1907,10 @@ fn scan_theme_assets_recursive(
     };
 
     for entry in entries.filter_map(|e| e.ok()) {
+        if budget.exhausted(theme_id) {
+            return;
+        }
+        budget.entries -= 1;
         let path = entry.path();
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
@@ -1924,6 +1953,7 @@ fn scan_theme_assets_recursive(
                 &rel,
                 depth + 1,
                 visited_dirs,
+                budget,
                 out,
             );
         } else if meta.is_file() {
@@ -1939,6 +1969,12 @@ fn scan_theme_assets_recursive(
                 );
                 continue;
             }
+            if meta.len() > budget.bytes {
+                budget.entries = 0;
+                budget.exhausted(theme_id);
+                return;
+            }
+            budget.bytes -= meta.len();
             match hash_file_short_sha256(&canon) {
                 Ok(hash) => {
                     out.insert(
@@ -1971,6 +2007,7 @@ fn scan_theme_assets(
         "",
         0,
         &mut visited_dirs,
+        &mut ScanBudget::new(),
         &mut out,
     );
     out
@@ -2191,10 +2228,29 @@ fn resolve_candidate(
     if let Some(done) = resolved.get(id) {
         return Some(done.clone());
     }
+    let depth = candidates.get(id)?.len();
+    let def = resolve_stack(id, depth, candidates, builtins, resolved, visiting)?;
+    resolved.insert(def.id.clone(), def.clone());
+    Some(def)
+}
+
+/// Resolve `id` from the lowest `depth` candidates of its stack. A theme
+/// that extends its own id (`dark/theme.toml` with `extends = "dark"`) builds
+/// on the next candidate down, such as the built-in it replaces. `visiting`
+/// holds `id#depth` so that is not taken for a cycle.
+fn resolve_stack(
+    id: &str,
+    depth: usize,
+    candidates: &std::collections::HashMap<String, Vec<ThemeCandidate>>,
+    builtins: &std::collections::HashMap<String, ThemeColors>,
+    resolved: &mut std::collections::HashMap<String, ThemeDefinition>,
+    visiting: &mut std::collections::HashSet<String>,
+) -> Option<ThemeDefinition> {
     let stack = candidates.get(id)?;
+    let full = |name: &str| format!("{name}#{}", candidates.get(name).map_or(0, Vec::len));
 
     // Try highest-precedence candidate first; fall back down the stack on resolution failure.
-    for candidate in stack.iter().rev() {
+    for (index, candidate) in stack[..depth.min(stack.len())].iter().enumerate().rev() {
         let def = match candidate {
             ThemeCandidate::Flat { id, colors } => {
                 ThemeDefinition::from_builtin(id, (**colors).clone())
@@ -2215,33 +2271,40 @@ fn resolve_candidate(
                     favicon,
                     assets,
                 } = dir.as_ref();
-                if !visiting.insert(id.clone()) {
+                let key = format!("{id}#{}", index + 1);
+                if !visiting.insert(key.clone()) {
                     tracing::warn!(theme = %id, "skipping theme plugin: cyclic extends");
                     continue;
                 }
                 let base = if let Some(ref base_id) = extends {
                     if !is_valid_theme_name(base_id) {
                         tracing::warn!(theme = %id, extends = %base_id, "skipping theme plugin: invalid extends name");
-                        visiting.remove(id);
+                        visiting.remove(&key);
                         continue;
                     }
-                    if visiting.contains(base_id) {
+                    let own = base_id == id;
+                    if !own && visiting.contains(&full(base_id)) {
                         tracing::warn!(theme = %id, extends = %base_id, "skipping theme plugin: cyclic extends");
-                        visiting.remove(id);
+                        visiting.remove(&key);
                         continue;
                     }
-                    match resolve_candidate(base_id, candidates, builtins, resolved, visiting) {
+                    let found = if own {
+                        resolve_stack(id, index, candidates, builtins, resolved, visiting)
+                    } else {
+                        resolve_candidate(base_id, candidates, builtins, resolved, visiting)
+                    };
+                    match found {
                         Some(b) => Some(b),
                         None => {
                             tracing::warn!(theme = %id, extends = %base_id, "skipping theme plugin: unknown or invalid base theme");
-                            visiting.remove(id);
+                            visiting.remove(&key);
                             continue;
                         }
                     }
                 } else {
                     None
                 };
-                visiting.remove(id);
+                visiting.remove(&key);
 
                 let base_colors = if let Some(ref b) = base {
                     b.colors.clone()
@@ -2284,7 +2347,6 @@ fn resolve_candidate(
                 }
             }
         };
-        resolved.insert(def.id.clone(), def.clone());
         return Some(def);
     }
 
@@ -3523,6 +3585,64 @@ mod tests {
 
         std::fs::remove_dir_all(&tmp).ok();
         std::fs::remove_dir_all(&outside).ok();
+    }
+
+    /// A plugin may extend the built-in it replaces: `dark/theme.toml` with
+    /// `extends = "dark"` builds on the built-in dark, and a second layer in
+    /// `themes_dir` builds on that one.
+    #[test]
+    fn a_theme_plugin_can_extend_the_theme_it_replaces() {
+        let tmp = temp_theme_dir("self-extend");
+        let extra = temp_theme_dir("self-extend-extra");
+        let builtin_dark = builtin_presets()
+            .into_iter()
+            .find(|(n, _)| *n == "dark")
+            .unwrap()
+            .1;
+        std::fs::create_dir_all(tmp.join("themes/dark")).unwrap();
+        std::fs::write(
+            tmp.join("themes/dark/theme.toml"),
+            "extends = \"dark\"\nname = \"Brand dark\"\n[colors]\nprimary = \"#123456\"\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(extra.join("dark")).unwrap();
+        std::fs::write(
+            extra.join("dark/theme.toml"),
+            "extends = \"dark\"\n[colors]\naccent = \"#654321\"\n",
+        )
+        .unwrap();
+
+        let defs = load_theme_definitions(&tmp, None);
+        let dark = defs.iter().find(|t| t.id == "dark").unwrap();
+        assert_eq!(dark.colors.primary, "#123456");
+        assert_eq!(
+            dark.colors.bg, builtin_dark.bg,
+            "the rest comes from the built-in"
+        );
+        assert_eq!(dark.name.as_deref(), Some("Brand dark"));
+
+        let defs = load_theme_definitions(&tmp, Some(&extra));
+        let dark = defs.iter().find(|t| t.id == "dark").unwrap();
+        assert_eq!(dark.colors.accent, "#654321");
+        assert_eq!(dark.colors.primary, "#123456", "builds on the layer below");
+        assert_eq!(dark.colors.bg, builtin_dark.bg);
+
+        std::fs::remove_dir_all(&tmp).ok();
+        std::fs::remove_dir_all(&extra).ok();
+    }
+
+    #[test]
+    fn theme_asset_scan_stops_at_its_entry_budget() {
+        let tmp = temp_theme_dir("budget");
+        let root = tmp.join("big");
+        std::fs::create_dir_all(&root).unwrap();
+        for i in 0..MAX_THEME_ASSET_SCAN_ENTRIES + 50 {
+            std::fs::write(root.join(format!("f{i}.css")), "a{}").unwrap();
+        }
+        let canon = std::fs::canonicalize(&root).unwrap();
+        let assets = scan_theme_assets("big", &canon);
+        assert_eq!(assets.len(), MAX_THEME_ASSET_SCAN_ENTRIES);
+        std::fs::remove_dir_all(&tmp).ok();
     }
 
     #[test]
