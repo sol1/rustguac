@@ -716,7 +716,7 @@ The session page supports a small set of browser-side shortcuts:
 | Shortcut | Action | Notes |
 |----------|--------|-------|
 | `Ctrl+Alt+Shift` | Toggle the clipboard side panel | Works globally on the session page (capture phase), including when the remote display is focused. |
-| `Ctrl+V` (Windows/Linux) or `Cmd+V` (macOS) | Sync browser clipboard text to the remote session, then send paste | If clipboard API access is available, rustguac reads local clipboard text and sends it to the remote before forwarding the paste key event. |
+| `Ctrl+V` (Windows/Linux) or `Cmd+V` (macOS); in SSH `Ctrl+Shift+V` or `Cmd+V` | Send the local clipboard text to the remote session, then paste | rustguac takes the text from the browser's own paste, which needs no permission. For a shortcut that isn't a paste on this computer, such as `Ctrl+V` on a Mac, it reads the clipboard, and the browser may ask first. |
 | `Esc` (browser fullscreen) | Exit fullscreen | Browser-native fullscreen key. rustguac may request keyboard lock while in fullscreen; if lock is unavailable, an on-screen notice reminds users to press Esc. |
 
 Additional behavior:
