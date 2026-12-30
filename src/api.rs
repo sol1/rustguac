@@ -9303,7 +9303,8 @@ pub async fn quick_connect(
         let needs_prompt = ab_entry.session_type != "web"
             && (ab_entry.prompt_credentials == Some(true)
                 || (ab_entry.password.as_ref().is_none_or(|p| p.is_empty())
-                    && ab_entry.private_key.as_ref().is_none_or(|k| k.is_empty())));
+                    && ab_entry.private_key.as_ref().is_none_or(|k| k.is_empty())
+                    && !crate::vault::entry_connects_without_password(&ab_entry)));
 
         if needs_prompt {
             return quick_connect_credential_form(

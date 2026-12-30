@@ -1,5 +1,5 @@
 ---
-source_sha256: dd13431ccdeb2f742e203a51e9dc68b933b2d18eb3d7710bf11a151ffa9b18be
+source_sha256: 65f2a50e4a6422376ba6589fd3ea767bfc6e7e564135abb1ca361ffc052c9428
 ---
 
 # Integrationen
@@ -703,6 +703,7 @@ Einträge in den Verbindungen können SSH-, RDP-, VNC-, SPICE-, Proxmox-VE-Konso
 - Protokollspezifische Einstellungen (Domäne, Sicherheitsmodus, Zertifikat ignorieren, Laufwerk überschreiben)
 - **Mehrstufige SSH-Tunnelkette**: optionale geordnete Liste von SSH-Bastion-Hosts, über die geroutet wird (alle Sitzungstypen außer VDI)
 - **Nach Anmeldedaten fragen**: Wenn aktiviert, werden Benutzer beim Verbinden nach Benutzername/Passwort gefragt, auch wenn gespeicherte Anmeldedaten vorhanden sind
+- **Ohne Passwort verbinden** (RDP und VNC): verbindet ohne Passwort und ohne Nachfrage, für ein Konto oder einen Server ohne Passwort, etwa eine gemeinsame Kiosk- oder Gastanmeldung
 - **NLA-Authentifizierungspaket** (nur RDP): erzwingt Kerberos oder NTLM für die NLA-Authentifizierung
 - **KDC-URL** (nur RDP): Proxy-URL des Kerberos Key Distribution Center
 - **Kopieren deaktivieren / Einfügen deaktivieren**: deaktiviert pro Eintrag unabhängig voneinander das Kopieren aus der Zwischenablage (Server → Client) und das Einfügen (Client → Server) (alle Sitzungstypen)
@@ -723,7 +724,7 @@ Einträge in den Verbindungen können so konfiguriert werden, dass Benutzer beim
 
 Die Abfrage der Anmeldedaten erscheint automatisch, wenn:
 1. beim Eintrag **Nach Anmeldedaten fragen** aktiviert ist, ODER
-2. der Eintrag kein gespeichertes Passwort und keinen privaten Schlüssel hat
+2. der Eintrag kein gespeichertes Passwort und keinen privaten Schlüssel hat und nicht auf **Ohne Passwort verbinden** gesetzt ist
 
 Abgefragte Anmeldedaten werden **nie gespeichert**: Sie werden nur für die aktuelle Sitzung verwendet und danach verworfen.
 
@@ -782,11 +783,9 @@ Pro Hop sollte mindestens `password` oder `private_key` angegeben werden.
 | SSH | Ja | Der Tunnel leitet zum SSH-Ziel weiter |
 | RDP | Ja | Der Tunnel leitet zum RDP-Ziel weiter |
 | VNC | Ja | Der Tunnel leitet zum VNC-Ziel weiter |
-| SPICE | Ja | Der Tunnel leitet bei aktiviertem TLS zum TLS-Port des SPICE-Servers weiter, sonst zu seinem unverschlüsselten Port. Siehe [SPICE und Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
-| Proxmox VE | Ja | Zwei Tunnel: einer zur PVE-API, einer zum SPICE-Proxy, den Proxmox zurückgibt. Siehe [SPICE und Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | Web | Ja | Der Tunnel leitet zu Host:Port der URL weiter; die URL wird in `127.0.0.1:{tunnel_port}` umgeschrieben |
-| SPICE | Ja | Der Tunnel leitet zum SPICE-Host weiter; bei aktiviertem TLS zu `tls_port` (oder `port`, wenn kein TLS-Port gesetzt ist), sonst zu `port` |
-| Proxmox VE | Ja | Die PVE-API und der SPICE-Proxy, den Proxmox zurückgibt, werden jeweils durch die Kette getunnelt |
+| SPICE | Ja | Der Tunnel leitet zum SPICE-Host weiter; bei aktiviertem TLS zu `tls_port` (oder `port`, wenn kein TLS-Port gesetzt ist), sonst zu `port`. Siehe [SPICE und Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
+| Proxmox VE | Ja | Zwei Tunnel: einer zur PVE-API, einer zum SPICE-Proxy, den Proxmox zurückgibt, jeweils durch die Kette. Siehe [SPICE und Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | VDI | Nicht zutreffend | Der Container läuft auf dem rustguac-Host, daher blenden der Verbindungseditor und die Seite Sitzungen den Jump-Host-Abschnitt für VDI aus |
 
 **Umschreiben der URL bei Websitzungen:** Wenn für eine Webbrowser-Sitzung Jump-Hosts konfiguriert sind, leitet der SSH-Tunnel zu Host und Port der URL weiter (abgeleitet aus dem Schema: 80 für HTTP, 443 für HTTPS, oder ein expliziter Port). Die an Chromium übergebene URL wird in `{scheme}://127.0.0.1:{tunnel_port}{path}` umgeschrieben. Daher zeigen HTTPS-Ziele Zertifikatswarnungen an, da der Hostname nicht mehr zum Zertifikat passt. In der Sitzungsliste wird weiterhin die ursprüngliche URL angezeigt.
@@ -889,6 +888,7 @@ Diese Einstellungen werden pro Verbindungseintrag in der Administrationsoberflä
 | **NLA-Authentifizierungspaket** | `(default)`, `ntlm`, `kerberos` | Erzwingt eine bestimmte NLA-Authentifizierungsmethode. Der Standard lässt Client und Server aushandeln. |
 | **KDC-URL** | URL | URL des KDC oder KDC-Proxys. Überschreibt DNS-SRV und krb5.conf für die KDC-Ermittlung. |
 | **Nach Anmeldedaten fragen** | Kontrollkästchen | Fragt Benutzer beim Verbinden nach Benutzername/Passwort/Domäne. |
+| **Ohne Passwort verbinden** | Kontrollkästchen | Verbindet mit dem Benutzernamen des Eintrags ohne Passwort und ohne Nachfrage, für ein Konto ohne Passwort, etwa eine gemeinsame Kiosk- oder Gastanmeldung. Windows lehnt Netzwerkanmeldungen an Konten mit leerem Passwort ab, sofern die Richtlinie "Konten: Lokale Kontenverwendung von leeren Kennwörtern auf Konsolenanmeldung beschränken" nicht deaktiviert ist. |
 
 ### Systemvoraussetzungen
 

@@ -1179,6 +1179,10 @@
                     <input type="checkbox" id="em-rdp-prompt-creds" style="display:inline;width:auto;margin-right:0.4em"> <span data-i18n="connections.editor.prompt_for_credentials_at_connect">Prompt for credentials at connect time</span>
                 </label>
                 <div class="field-hint" data-i18n="connections.editor.prompt_creds_hint">When enabled, users will be asked for username/password even if credentials are stored.</div>
+                <label style="margin-top:0.8em">
+                    <input type="checkbox" id="em-rdp-no-password" style="display:inline;width:auto;margin-right:0.4em"> <span data-i18n="connections.editor.no_password">Connect without a password</span>
+                </label>
+                <div class="field-hint" data-i18n="connections.editor.no_password_hint">For an account that has no password, such as a shared kiosk or guest login: connects with the username above and asks for nothing. Windows refuses blank-password logons over the network unless its policy allows them.</div>
                 </div>
             </div>
             <div id="em-vnc-fields" style="display:none">
@@ -1222,6 +1226,10 @@
                     <input type="checkbox" id="em-vnc-prompt-creds" style="display:inline;width:auto;margin-right:0.4em"> <span data-i18n="connections.editor.prompt_for_credentials_at_connect">Prompt for credentials at connect time</span>
                 </label>
                 <div class="field-hint" data-i18n="connections.editor.prompt_creds_hint_vnc">When enabled, users will be asked for credentials even if they are stored.</div>
+                <label style="margin-top:0.8em">
+                    <input type="checkbox" id="em-vnc-no-password" style="display:inline;width:auto;margin-right:0.4em"> <span data-i18n="connections.editor.no_password">Connect without a password</span>
+                </label>
+                <div class="field-hint" data-i18n="connections.editor.no_password_hint_vnc">For a VNC server that has no password: connects without asking.</div>
                 </div>
             </div>
             <div id="em-spice-fields" style="display:none">
@@ -6133,6 +6141,7 @@
                 var rmon = parseInt(document.getElementById('em-rdp-monitors').value);
                 if (rmon > 1) entry.max_monitors = rmon;
                 if (document.getElementById('em-rdp-prompt-creds').checked) entry.prompt_credentials = true;
+                if (document.getElementById('em-rdp-no-password').checked) entry.no_password = true;
                 if (document.getElementById('em-enable-printing').checked) {
                     entry.enable_printing = true;
                     entry.printer_name = document.getElementById('em-printer-name').value.trim() || 'rustguac';
@@ -6152,6 +6161,7 @@
                 var net = document.getElementById('em-vnc-network').value;
                 if (net) entry.vnc_network = net;
                 if (document.getElementById('em-vnc-prompt-creds').checked) entry.prompt_credentials = true;
+                if (document.getElementById('em-vnc-no-password').checked) entry.no_password = true;
             } else if (type === 'spice') {
                 var h = document.getElementById('em-spice-hostname').value.trim();
                 if (h) entry.hostname = h;
@@ -6371,6 +6381,7 @@
                     document.getElementById('em-rdp-kdc-url').value = entryData.kdc_url || '';
                     document.getElementById('em-rdp-monitors').value = entryData.max_monitors || 1;
                     document.getElementById('em-rdp-prompt-creds').checked = !!entryData.prompt_credentials;
+                    document.getElementById('em-rdp-no-password').checked = !!entryData.no_password;
                 } else if (type === 'vnc') {
                     document.getElementById('em-vnc-hostname').value = entryData.hostname || '';
                     document.getElementById('em-vnc-port').value = entryData.port || '5900';
@@ -6379,6 +6390,7 @@
                     document.getElementById('em-vnc-resize').checked = !!entryData.vnc_resize;
                     document.getElementById('em-vnc-network').value = entryData.vnc_network || '';
                     document.getElementById('em-vnc-prompt-creds').checked = !!entryData.prompt_credentials;
+                    document.getElementById('em-vnc-no-password').checked = !!entryData.no_password;
                 } else if (type === 'spice') {
                     document.getElementById('em-spice-hostname').value = entryData.hostname || '';
                     document.getElementById('em-spice-port').value = entryData.port || '5900';
@@ -6593,6 +6605,7 @@
             document.getElementById('em-rdp-auth-pkg').value = '';
             document.getElementById('em-rdp-kdc-url').value = '';
             document.getElementById('em-rdp-prompt-creds').checked = false;
+            document.getElementById('em-rdp-no-password').checked = false;
             document.getElementById('em-ssh-prompt-creds').checked = false;
             document.getElementById('em-vnc-hostname').value = '';
             document.getElementById('em-vnc-port').value = '5900';
@@ -6602,6 +6615,7 @@
             document.getElementById('em-vnc-resize').checked = false;
             document.getElementById('em-vnc-network').value = '';
             document.getElementById('em-vnc-prompt-creds').checked = false;
+            document.getElementById('em-vnc-no-password').checked = false;
             document.getElementById('em-spice-hostname').value = '';
             document.getElementById('em-spice-port').value = '5900';
             document.getElementById('em-spice-password').value = '';

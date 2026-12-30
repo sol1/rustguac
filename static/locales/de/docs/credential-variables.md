@@ -1,5 +1,5 @@
 ---
-source_sha256: 456af9998555c50218bb4c1bff4146228905426c938f1324d750ea4161562ca2
+source_sha256: dd1e8aa225dce1e4fd0eb59affb87a7d87cbc9d2eae678753dcffb3962821277
 ---
 
 # Anmeldedaten-Variablen
@@ -197,7 +197,7 @@ Jeder Typ kann `username`, `password`, `private_key` und `domain` enthalten. Ein
 
 ### Wie sie angewendet werden
 
-Beim Verbinden übernimmt ein Eintrag ohne eigenes Passwort oder eigenen privaten Schlüssel, der nicht auf `prompt_credentials` gesetzt ist, die Standardwerte für seinen Sitzungstyp. `username` und `domain` des Eintrags haben Vorrang, wenn sie gesetzt sind; andernfalls füllen die Werte der Standard-Anmeldedaten sie. Ein Eintrag mit eigenem Secret wird nie verändert, und ein Eintrag, der zur Abfrage eingestellt ist, fragt weiterhin. Das geschieht auf beiden Verbindungswegen, der Seite Verbindungen (`POST .../entries/:entry/connect`) und Schnellverbindungslinks (`GET /api/connect?scope=...&folder=...&entry=...`), über denselben Resolver, sodass ein Eintrag, der von der Seite aus funktioniert, auch über einen Link funktioniert.
+Beim Verbinden übernimmt ein Eintrag ohne eigenes Passwort oder eigenen privaten Schlüssel, der weder auf `prompt_credentials` noch auf `no_password` gesetzt ist, die Standardwerte für seinen Sitzungstyp. `username` und `domain` des Eintrags haben Vorrang, wenn sie gesetzt sind; andernfalls füllen die Werte der Standard-Anmeldedaten sie. Ein Eintrag mit eigenem Secret wird nie verändert, und ein Eintrag, der zur Abfrage eingestellt ist, fragt weiterhin. Das geschieht auf beiden Verbindungswegen, der Seite Verbindungen (`POST .../entries/:entry/connect`) und Schnellverbindungslinks (`GET /api/connect?scope=...&folder=...&entry=...`), über denselben Resolver, sodass ein Eintrag, der von der Seite aus funktioniert, auch über einen Link funktioniert.
 
 Einträge, die durch Standardwerte abgedeckt sind, werden mit `has_credentials: true` und `inherited_credentials: true` aufgelistet und zeigen in Verbindungen eine Markierung `[folder]`.
 

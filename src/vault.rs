@@ -134,9 +134,22 @@ pub fn entry_has_own_credentials(e: &AddressBookEntry) -> bool {
 
 /// Whether an entry is a candidate for folder defaults: it has no password
 /// or private key of its own and is not set to prompt at connect time (a
-/// prompting entry keeps prompting, defaults or not).
+/// prompting entry keeps prompting, defaults or not) or to connect without
+/// a password.
 pub fn entry_takes_folder_defaults(e: &AddressBookEntry) -> bool {
-    !entry_has_own_credentials(e) && e.prompt_credentials != Some(true)
+    !entry_has_own_credentials(e)
+        && e.prompt_credentials != Some(true)
+        && !entry_connects_without_password(e)
+}
+
+/// Whether an RDP or VNC entry is set to connect with no password and no
+/// prompt (#425): a shared kiosk or guest account, or a VNC server without
+/// one. Prompting wins when both are set. Such an entry is never lent the
+/// folder's default credentials.
+pub fn entry_connects_without_password(e: &AddressBookEntry) -> bool {
+    e.no_password == Some(true)
+        && e.prompt_credentials != Some(true)
+        && matches!(e.session_type.as_str(), "rdp" | "vnc")
 }
 
 /// Give an entry without credentials of its own the folder defaults for its
@@ -387,6 +400,10 @@ pub struct AddressBookEntry {
     pub kdc_url: Option<String>,
     /// Whether to prompt for credentials at connect time (even if stored creds exist).
     pub prompt_credentials: Option<bool>,
+    /// RDP or VNC: connect with no password and no prompt, for an account or
+    /// server that takes none, such as a shared kiosk login (#425).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub no_password: Option<bool>,
     /// VNC color depth (8, 16, 24, 32). Default: 24.
     pub color_depth: Option<u8>,
     /// Multi-hop SSH tunnel jump hosts (ordered).
@@ -714,6 +731,9 @@ pub struct EntryInfo {
     pub kdc_url: Option<String>,
     /// Whether to prompt for credentials at connect time.
     pub prompt_credentials: Option<bool>,
+    /// RDP or VNC: connect with no password and no prompt (#425).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub no_password: Option<bool>,
     /// Whether the entry can authenticate without prompting: a stored
     /// password or private key of its own, or folder defaults for its type.
     pub has_credentials: bool,
@@ -989,7 +1009,8 @@ impl From<(&str, &AddressBookEntry)> for EntryInfo {
             auth_pkg: e.auth_pkg.clone(),
             kdc_url: e.kdc_url.clone(),
             prompt_credentials: e.prompt_credentials,
-            has_credentials: entry_has_own_credentials(e),
+            no_password: e.no_password,
+            has_credentials: entry_has_own_credentials(e) || entry_connects_without_password(e),
             inherited_credentials: false,
             variables_fallback: false,
             color_depth: e.color_depth,
@@ -3821,6 +3842,65 @@ mod tests {
         assert!(!entry_takes_folder_defaults(&e));
         assert!(!apply_folder_defaults(&mut e, &defaults));
         assert!(e.private_key.is_none());
+    }
+
+    /// #425: an RDP or VNC entry set to `no_password` connects with no
+    /// prompt and is never lent the folder's password; prompting wins, and
+    /// other types ignore the flag.
+    #[test]
+    fn no_password_entries_connect_without_prompt_or_defaults() {
+        let mut defaults = FolderDefaults::new();
+        for t in ["rdp", "vnc", "ssh"] {
+            defaults.insert(
+                t.into(),
+                DefaultCredentials {
+                    password: Some("folder-pw".into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let kiosk = |t: &str| AddressBookEntry {
+            session_type: t.into(),
+            username: Some("KIOSK\\guest".into()),
+            no_password: Some(true),
+            ..Default::default()
+        };
+        for t in ["rdp", "vnc"] {
+            let mut e = kiosk(t);
+            assert!(entry_connects_without_password(&e), "{t}");
+            assert!(!entry_takes_folder_defaults(&e), "{t}");
+            assert!(!apply_folder_defaults(&mut e, &defaults), "{t}");
+            assert!(e.password.is_none(), "{t}: no folder password lent");
+            let mut info = EntryInfo::from(("kiosk", &e));
+            assert!(
+                info.has_credentials,
+                "{t}: listed as connectable, so no prompt"
+            );
+            assert_eq!(info.no_password, Some(true));
+            info.apply_inherited(&e, Some(&defaults));
+            assert!(!info.inherited_credentials, "{t}");
+        }
+
+        // prompting wins over no_password
+        let mut e = kiosk("rdp");
+        e.prompt_credentials = Some(true);
+        assert!(!entry_connects_without_password(&e));
+        assert!(!EntryInfo::from(("kiosk", &e)).has_credentials);
+
+        // other types ignore it: an SSH entry still takes the defaults
+        let mut e = kiosk("ssh");
+        assert!(!entry_connects_without_password(&e));
+        assert!(apply_folder_defaults(&mut e, &defaults));
+        assert_eq!(e.password.as_deref(), Some("folder-pw"));
+
+        // unset, an RDP entry with only a username still prompts
+        let e = AddressBookEntry {
+            session_type: "rdp".into(),
+            username: Some("guest".into()),
+            ..Default::default()
+        };
+        assert!(!entry_connects_without_password(&e));
+        assert!(!EntryInfo::from(("plain", &e)).has_credentials);
     }
 
     /// In-memory stand-in for the two per-folder reads the defaults walk

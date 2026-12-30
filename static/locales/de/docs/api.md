@@ -1,5 +1,5 @@
 ---
-source_sha256: f8d381398da964fa1f7cd76954e1487f205140b75b130ce74ac5ec3a565dbd64
+source_sha256: 039affeac8f19f6d387f07da69b56651ebae40eac2a4397781800eb3f7fe59be
 ---
 
 # API-Referenz
@@ -45,7 +45,7 @@ Sind `scope`, `folder` und `entry` alle angegeben, verbindet der Endpunkt über 
 
 Im Verbindungsmodus öffnet `&protocol=ssh` das SSH-Protokoll des Eintrags; Links ohne diesen Parameter öffnen das primäre, sodass Links aus der Zeit vor Einträgen mit mehreren Protokollen weiter funktionieren. Ein Protokoll, das der Benutzer nicht verwenden darf, wird wie ein nicht vorhandenes beantwortet (`404`).
 
-Hat der Verbindungseintrag `prompt_credentials: true` oder kein gespeichertes Passwort bzw. keinen gespeicherten Schlüssel, liefert der Endpunkt ein eingebettetes Formular für Anmeldedaten, statt die Sitzung sofort anzulegen. Der Benutzer gibt die Anmeldedaten ein; sie werden per POST an den Connect-Endpunkt gesendet und nur für diese Sitzung verwendet (niemals gespeichert). Ein Eintrag ohne eigenes Geheimnis, der durch [Standard-Anmeldedaten des Ordners](credential-variables.md#folder-default-credentials) abgedeckt ist, verbindet sich mit diesen, genau wie von der Seite Verbindungen aus.
+Hat der Verbindungseintrag `prompt_credentials: true`, oder hat er kein gespeichertes Passwort bzw. keinen gespeicherten Schlüssel und ist nicht auf `no_password` gesetzt, liefert der Endpunkt ein eingebettetes Formular für Anmeldedaten, statt die Sitzung sofort anzulegen. Der Benutzer gibt die Anmeldedaten ein; sie werden per POST an den Connect-Endpunkt gesendet und nur für diese Sitzung verwendet (niemals gespeichert). Ein Eintrag ohne eigenes Geheimnis, der durch [Standard-Anmeldedaten des Ordners](credential-variables.md#folder-default-credentials) abgedeckt ist, verbindet sich mit diesen, genau wie von der Seite Verbindungen aus.
 
 Siehe [NetBox-Integration](netbox.md) für die Verwendung mit NetBox Custom Links.
 
@@ -786,6 +786,7 @@ Legt einen Verbindungseintrag an. Der Body enthält ein Feld `name` sowie alle E
 | `login_script` | string | Web | Dateiname des Anmeldeskripts |
 | `display_name` | string | Alle | Anzeigename (wird als Banner angezeigt) |
 | `prompt_credentials` | boolean | Alle | Den Benutzer beim Verbinden nach Anmeldedaten fragen |
+| `no_password` | boolean | RDP, VNC | Ohne Passwort und ohne Nachfrage verbinden, für ein Konto oder einen Server ohne Passwort, etwa eine gemeinsame Kiosk- oder Gastanmeldung. Ein gespeichertes Passwort wird trotzdem verwendet; `prompt_credentials` hat Vorrang. Standard-Anmeldedaten des Ordners werden einem solchen Eintrag nicht geliehen |
 | `ssh_command` | string | SSH | Ein Befehl, der statt der Login-Shell ausgeführt wird; die Sitzung endet, wenn er sich beendet. Wird allen angezeigt, die den Eintrag sehen können, tragen Sie daher nie ein Passwort darin ein (ein Datenbank-Client kann danach fragen oder es vom Host lesen, zum Beispiel aus `~/.pgpass`) |
 | `pre_connect_script` | string | Alle außer VDI | Dateiname eines [Pre-Connect-Skripts](integrations.md#pre-connect-scripts), das vor dem Verbinden ausgeführt wird, zum Beispiel um eine VM einzuschalten. Nur Skripte in `pre_connect_scripts_dir` können ausgeführt werden; ein Pfad wird mit `400` abgelehnt. `GET /api/pre-connect-scripts` (mit `connections.edit`) listet sie auf |
 | `jump_hosts` | array | Alle | Mehrstufige SSH-Tunnelkette (gleiches Format wie beim Anlegen einer Sitzung) |

@@ -155,6 +155,7 @@ pub async fn cmd_import_guacamole(
             auth_pkg: None,
             kdc_url: None,
             prompt_credentials: None,
+            no_password: None,
             color_depth: param_map.get("color-depth").and_then(|s| s.parse().ok()),
             jump_hosts: None,
             jump_host: None,

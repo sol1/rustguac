@@ -699,6 +699,7 @@ Connections entries can be SSH, RDP, VNC, SPICE, Proxmox VE console, Web, or VDI
 - Protocol-specific settings (domain, security mode, certificate ignore, drive override)
 - **Multi-hop SSH tunnel chain** — optional ordered list of SSH bastion hosts to route through (all session types except VDI)
 - **Prompt for credentials** — when enabled, users are asked for username/password at connect time, even if stored credentials exist
+- **Connect without a password** (RDP and VNC): connect with no password and no prompt, for an account or server that takes none, such as a shared kiosk or guest login
 - **NLA auth package** (RDP only) — force Kerberos or NTLM for NLA authentication
 - **KDC URL** (RDP only) — Kerberos Key Distribution Center proxy URL
 - **Disable copy / Disable paste** — independently disable clipboard copy (server → client) and paste (client → server) per entry (all session types)
@@ -719,7 +720,7 @@ Connections entries can be configured to prompt users for credentials at connect
 
 The credential prompt appears automatically when:
 1. The entry has **Prompt for credentials** enabled, OR
-2. The entry has no stored password or private key
+2. The entry has no stored password or private key, and is not set to **Connect without a password**
 
 Prompted credentials are **never stored** — they're used for the current session only and discarded.
 
@@ -778,11 +779,9 @@ At least one of `password` or `private_key` should be provided per hop.
 | SSH | Yes | Tunnel forwards to SSH target |
 | RDP | Yes | Tunnel forwards to RDP target |
 | VNC | Yes | Tunnel forwards to VNC target |
-| SPICE | Yes | Tunnel forwards to the SPICE server's TLS port with TLS on, otherwise its plain port. See [SPICE and Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
-| Proxmox VE | Yes | Two tunnels: one to the PVE API, one to the SPICE proxy Proxmox returns. See [SPICE and Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | Web | Yes | Tunnel forwards to URL host:port; URL is rewritten to `127.0.0.1:{tunnel_port}` |
-| SPICE | Yes | Tunnel forwards to the SPICE host; with TLS on, to `tls_port` (or `port` if no TLS port is set), otherwise to `port` |
-| Proxmox VE | Yes | The PVE API and the SPICE proxy that Proxmox returns are each tunnelled through the chain |
+| SPICE | Yes | Tunnel forwards to the SPICE host; with TLS on, to `tls_port` (or `port` if no TLS port is set), otherwise to `port`. See [SPICE and Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
+| Proxmox VE | Yes | Two tunnels: one to the PVE API, one to the SPICE proxy Proxmox returns, each through the chain. See [SPICE and Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | VDI | Not applicable | The container runs on the rustguac host, so the connections editor and the Sessions page hide the jump host section for VDI |
 
 **Web session URL rewriting:** When jump hosts are configured for a web browser session, the SSH tunnel forwards to the URL's host and port (inferred from the scheme: 80 for HTTP, 443 for HTTPS, or explicit port). The URL passed to Chromium is rewritten to `{scheme}://127.0.0.1:{tunnel_port}{path}`. This means HTTPS targets will show certificate warnings since the hostname no longer matches the certificate. The original URL is still displayed in the session list.
@@ -885,6 +884,7 @@ These settings are configured per connections entry in the admin UI:
 | **NLA Auth Package** | `(default)`, `ntlm`, `kerberos` | Force a specific NLA authentication method. Default lets the client and server negotiate. |
 | **KDC URL** | URL | KDC or KDC Proxy URL. Overrides DNS SRV and krb5.conf for KDC discovery. |
 | **Prompt for credentials** | checkbox | Prompt users for username/password/domain at connect time. |
+| **Connect without a password** | checkbox | Connect with the entry's username and no password, without prompting, for an account that has none, such as a shared kiosk or guest login. Windows refuses network logons to accounts with a blank password unless the policy "Accounts: Limit local account use of blank passwords to console logon only" is disabled. |
 
 ### System prerequisites
 

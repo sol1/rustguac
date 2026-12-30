@@ -41,7 +41,7 @@ When `scope`, `folder`, and `entry` are all provided, the endpoint connects via 
 
 In connections mode, `&protocol=ssh` opens the entry's SSH protocol; links without it open the primary, so links made before multi-protocol entries keep working. A protocol the user may not use is answered like one that does not exist (`404`).
 
-If the connections entry has `prompt_credentials: true` or has no stored password/key, the endpoint returns an inline credential form instead of creating the session immediately. The user enters credentials, which are POSTed to the connect endpoint and used for that session only (never stored). An entry without its own secret that is covered by [folder default credentials](credential-variables.md#folder-default-credentials) connects with those, exactly as it does from the Connections page.
+If the connections entry has `prompt_credentials: true`, or has no stored password/key and is not set to `no_password`, the endpoint returns an inline credential form instead of creating the session immediately. The user enters credentials, which are POSTed to the connect endpoint and used for that session only (never stored). An entry without its own secret that is covered by [folder default credentials](credential-variables.md#folder-default-credentials) connects with those, exactly as it does from the Connections page.
 
 See [NetBox Integration](netbox.md) for usage with NetBox Custom Links.
 
@@ -782,6 +782,7 @@ Create a connection entry. The body includes a `name` field plus all entry field
 | `login_script` | string | Web | Login script filename |
 | `display_name` | string | All | Friendly display name (shown as banner) |
 | `prompt_credentials` | boolean | All | Prompt user for credentials at connect time |
+| `no_password` | boolean | RDP, VNC | Connect with no password and no prompt, for an account or server that takes none, such as a shared kiosk or guest login. A stored password is still used; `prompt_credentials` overrides it. Folder default credentials are not lent to such an entry |
 | `ssh_command` | string | SSH | A command to run instead of the login shell; the session ends when it exits. Shown to everyone who can see the entry, so never put a password in it (a database client can prompt for one, or read it from the host, for example `~/.pgpass`) |
 | `pre_connect_script` | string | All but VDI | File name of a [pre-connect script](integrations.md#pre-connect-scripts) to run before connecting, for example to power on a VM. Only scripts in `pre_connect_scripts_dir` can run; a path is refused with `400`. `GET /api/pre-connect-scripts` (with `connections.edit`) lists them |
 | `jump_hosts` | array | All | Multi-hop SSH tunnel chain (same format as session creation) |
