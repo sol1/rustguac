@@ -257,33 +257,24 @@ fn validate_label(raw: Option<String>, fallback: &str) -> Result<String, &'stati
 ///
 /// Returns `(normalized_64_hex_hash, body_after_front_matter)`.
 fn parse_doc_front_matter(input: &str) -> (Option<String>, &str) {
-    let rest = if let Some(r) = input.strip_prefix("---\n") {
-        r
-    } else if let Some(r) = input.strip_prefix("---\r\n") {
-        r
-    } else {
+    // An editor may save a BOM or leave spaces after a `---` line.
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
+    let (first, rest) = input.split_once('\n').unwrap_or((input, ""));
+    if first.trim_end() != "---" {
         return (None, input);
-    };
+    }
 
     let mut pos = 0;
     let mut closing = None;
     for chunk in rest.split_inclusive('\n') {
-        let line = chunk.trim_end_matches('\n').trim_end_matches('\r');
-        if line == "---" {
+        if chunk.trim_end() == "---" {
             closing = Some((pos, pos + chunk.len()));
             break;
         }
         pos += chunk.len();
     }
-    let (fm_end, body_start) = match closing {
-        Some(pair) => pair,
-        None => {
-            if rest[pos..].trim_end_matches('\r') == "---" {
-                (pos, rest.len())
-            } else {
-                return (None, input);
-            }
-        }
+    let Some((fm_end, body_start)) = closing else {
+        return (None, input);
     };
 
     let fm = &rest[..fm_end];
@@ -750,6 +741,7 @@ pub fn load_locales(static_path: &Path, locales_dir: Option<&Path>) -> Vec<Local
 #[cfg(test)]
 mod tests {
     use super::*;
+
     use crate::config::I18nConfig;
 
     fn temp_test_dir(label: &str) -> PathBuf {
@@ -1035,6 +1027,21 @@ mod tests {
 
         let bad_hash = "---\nsource_sha256: not-a-sha256\n---\n# Body\n";
         assert_eq!(parse_doc_front_matter(bad_hash), (None, "# Body\n"));
+
+        let bom = format!("\u{feff}---  \nsource_sha256: {valid_hash}\n--- \t\n# Title\n");
+        assert_eq!(
+            parse_doc_front_matter(&bom),
+            (Some(valid_hash.clone()), "# Title\n")
+        );
+        let no_body = format!("---\nsource_sha256: {valid_hash}\n---");
+        assert_eq!(
+            parse_doc_front_matter(&no_body),
+            (Some(valid_hash.clone()), "")
+        );
+        assert_eq!(
+            parse_doc_front_matter("\u{feff}# Plain\n"),
+            (None, "# Plain\n")
+        );
     }
 
     #[test]
