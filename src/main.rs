@@ -3,6 +3,7 @@ mod auth;
 mod browser;
 mod config;
 mod db;
+mod doc_anchors;
 mod drive;
 mod entry_protocols;
 mod folder_move;

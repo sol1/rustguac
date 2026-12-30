@@ -4,6 +4,9 @@ use std::fs;
 use std::io::Write;
 use std::path::Path;
 
+#[path = "src/doc_anchors.rs"]
+mod doc_anchors;
+
 /// Ordered list of doc files to render.
 const DOC_FILES: &[&str] = &[
     "overview.md",
@@ -57,8 +60,10 @@ fn main() {
         let opts =
             Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
         let parser = Parser::new_ext(&md, opts);
+        // Headings get ids so links within and between docs work.
+        let (events, _) = doc_anchors::with_heading_ids(parser.collect(), None);
         let mut html_output = String::new();
-        html::push_html(&mut html_output, parser);
+        html::push_html(&mut html_output, events.into_iter());
 
         // Escape for Rust string literal
         let escaped = html_output

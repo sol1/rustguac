@@ -256,6 +256,21 @@ fn validate_label(raw: Option<String>, fallback: &str) -> Result<String, &'stati
 /// Parse optional leading YAML front matter containing `source_sha256`.
 ///
 /// Returns `(normalized_64_hex_hash, body_after_front_matter)`.
+/// Read a UTF-8 file of at most `max` bytes: `Ok(None)` when it is larger.
+fn read_capped(path: &Path, max: u64) -> std::io::Result<Option<String>> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    std::fs::File::open(path)?
+        .take(max + 1)
+        .read_to_end(&mut buf)?;
+    if buf.len() as u64 > max {
+        return Ok(None);
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
+
 fn parse_doc_front_matter(input: &str) -> (Option<String>, &str) {
     // An editor may save a BOM or leave spaces after a `---` line.
     let input = input.strip_prefix('\u{feff}').unwrap_or(input);
@@ -300,6 +315,18 @@ fn parse_doc_front_matter(input: &str) -> (Option<String>, &str) {
     (hash, &rest[body_start..])
 }
 
+/// `<a id="name">` with a name of lowercase letters, digits and `-` only.
+fn is_bare_anchor(html: &str) -> bool {
+    html.strip_prefix("<a id=\"")
+        .and_then(|r| r.strip_suffix("\">"))
+        .is_some_and(|id| {
+            !id.is_empty()
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+}
+
 /// Allow relative paths, anchors, `http://`, `https://`, and `mailto:` URLs only.
 fn is_safe_doc_url(url: &str) -> bool {
     if url.bytes().any(|b| b < 0x20 || b == 0x7f) {
@@ -331,7 +358,13 @@ fn is_safe_doc_url(url: &str) -> bool {
 }
 
 /// Render Markdown to HTML while dropping raw HTML events and unsafe link/image URLs.
-fn render_safe_markdown(md: &str, fallback_slug: &str) -> (String, String) {
+/// Headings take `english_anchors` by position (see src/doc_anchors.rs), so
+/// links written against the English doc land on the same section.
+fn render_safe_markdown(
+    md: &str,
+    fallback_slug: &str,
+    english_anchors: Option<&[String]>,
+) -> (String, String) {
     use pulldown_cmark::{html, Event, Options, Parser, Tag, TagEnd};
 
     let title = md
@@ -345,7 +378,18 @@ fn render_safe_markdown(md: &str, fallback_slug: &str) -> (String, String) {
     let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     let parser = Parser::new_ext(md, opts);
     let mut blocked_stack: Vec<bool> = Vec::new();
+    // A bare link target, `<a id="time-zone"></a>`, is the one piece of raw
+    // HTML kept (the English docs use it for a section without a heading).
+    let mut open_anchor = false;
     let filtered = parser.filter_map(|event| match event {
+        Event::InlineHtml(ref h) if is_bare_anchor(h) => {
+            open_anchor = true;
+            Some(event)
+        }
+        Event::InlineHtml(ref h) if open_anchor && h.as_ref() == "</a>" => {
+            open_anchor = false;
+            Some(event)
+        }
         Event::Html(_) | Event::InlineHtml(_) => None,
         Event::Start(Tag::Link { ref dest_url, .. })
         | Event::Start(Tag::Image { ref dest_url, .. }) => {
@@ -367,8 +411,9 @@ fn render_safe_markdown(md: &str, fallback_slug: &str) -> (String, String) {
         other => Some(other),
     });
 
+    let (events, _) = crate::doc_anchors::with_heading_ids(filtered.collect(), english_anchors);
     let mut html_output = String::new();
-    html::push_html(&mut html_output, filtered);
+    html::push_html(&mut html_output, events.into_iter());
     (title, html_output)
 }
 
@@ -386,7 +431,7 @@ fn load_locale_docs(lang_dir: &Path, code: &str) -> HashMap<String, LocalizedDoc
         }
     };
 
-    for (slug, _, _, en_sha256) in DOCS {
+    for (slug, _, en_html, en_sha256) in DOCS {
         let candidate = docs_dir.join(format!("{slug}.md"));
         if !candidate.exists() {
             continue;
@@ -422,8 +467,14 @@ fn load_locale_docs(lang_dir: &Path, code: &str) -> HashMap<String, LocalizedDoc
             );
             continue;
         }
-        let raw = match std::fs::read_to_string(&canon_file) {
-            Ok(s) => s,
+        // The size check above can race a file growing; reading through
+        // take() holds the limit whatever happens in between.
+        let raw = match read_capped(&canon_file, MAX_DOC_FILE_BYTES) {
+            Ok(Some(s)) => s,
+            Ok(None) => {
+                tracing::warn!(locale = %code, slug = %slug, max_bytes = MAX_DOC_FILE_BYTES, "skipping localized doc: file exceeds maximum allowed size");
+                continue;
+            }
             Err(e) => {
                 tracing::warn!(locale = %code, slug = %slug, path = %canon_file.display(), error = %e, "skipping localized doc: read failed");
                 continue;
@@ -433,7 +484,8 @@ fn load_locale_docs(lang_dir: &Path, code: &str) -> HashMap<String, LocalizedDoc
         let outdated = !front_hash
             .as_deref()
             .is_some_and(|h| h.eq_ignore_ascii_case(en_sha256));
-        let (title, html) = render_safe_markdown(body, slug);
+        let english = crate::doc_anchors::anchors_in_html(en_html);
+        let (title, html) = render_safe_markdown(body, slug, Some(&english));
         out.insert(
             (*slug).to_string(),
             LocalizedDoc {
@@ -1057,7 +1109,7 @@ default_locale = "ru"
 ```
 
 <script>alert(1)</script>
-Inline <b>raw</b> tag.
+Inline <b>raw</b> tag. <a id="kept-anchor"></a>Anchored <a id="x" onclick="y"></a>text.
 
 - [Safe](https://example.com)
 - [Relative](api.md#auth)
@@ -1068,8 +1120,13 @@ Inline <b>raw</b> tag.
 - [ProtoRel](//evil.example/x)
 ![Bad Img](data:image/svg+xml,<svg/>)
 "#;
-        let (title, html) = render_safe_markdown(md, "overview");
+        let (title, html) = render_safe_markdown(md, "overview", None);
         assert_eq!(title, "Обзор");
+        assert!(
+            html.contains(r#"<a id="kept-anchor"></a>Anchored"#),
+            "{html}"
+        );
+        assert!(!html.contains("onclick"), "{html}");
         assert!(html.contains("<table>"));
         assert!(html.contains("<code class=\"language-toml\">"));
         assert!(html.contains("default_locale"));
@@ -1230,6 +1287,74 @@ Inline <b>raw</b> tag.
 
         std::fs::remove_dir_all(&tmp).ok();
         std::fs::remove_dir_all(&ext_dir).ok();
+    }
+
+    /// Links in `docs` (slug, html) to a section of a doc that has no such
+    /// heading (or explicit `<a id>`), and how many section links there were.
+    fn broken_section_links(docs: &[(&str, &str)]) -> (Vec<String>, usize) {
+        let anchors: HashMap<&str, Vec<String>> = docs
+            .iter()
+            .map(|(slug, html)| (*slug, crate::doc_anchors::anchors_in_html(html)))
+            .collect();
+        let mut bad = Vec::new();
+        let mut checked = 0;
+        for (slug, html) in docs {
+            for part in html.split("href=\"").skip(1) {
+                let href = &part[..part.find('"').unwrap_or(0)];
+                let (target, anchor) = match href.split_once('#') {
+                    Some(("", a)) => (*slug, a),
+                    Some((file, a)) => match file.strip_suffix(".md") {
+                        Some(t) if anchors.contains_key(t) => (t, a),
+                        _ => continue,
+                    },
+                    None => continue,
+                };
+                checked += 1;
+                let target_html = docs.iter().find(|d| d.0 == target).map_or("", |d| d.1);
+                if !anchors[target].iter().any(|x| x == anchor)
+                    && !target_html.contains(&format!("id=\"{anchor}\""))
+                {
+                    bad.push(format!("{slug}: {href}"));
+                }
+            }
+        }
+        (bad, checked)
+    }
+
+    /// Every `other.md#section` and `#section` link in the English docs lands
+    /// on a heading (or an explicit `<a id>`), so the Docs page can follow it.
+    #[test]
+    fn english_doc_links_point_at_real_sections() {
+        let docs: Vec<(&str, &str)> = DOCS.iter().map(|(s, _, h, _)| (*s, *h)).collect();
+        let (bad, checked) = broken_section_links(&docs);
+        assert!(checked > 100, "only {checked} links found");
+        assert!(
+            bad.is_empty(),
+            "links to missing sections:\n{}",
+            bad.join("\n")
+        );
+    }
+
+    /// The same in each shipped translation: its headings take the English
+    /// anchors by position, so links kept in English still land.
+    #[test]
+    fn translated_doc_links_point_at_real_sections() {
+        let data = I18nData::from_config(None, Path::new("static"));
+        let mut failures = Vec::new();
+        for lang in ["de", "es", "pl", "ru"] {
+            let sections = data.render_docs(Some(lang));
+            let docs: Vec<(&str, &str)> = sections
+                .iter()
+                .map(|s| (s.slug.as_str(), s.html.as_str()))
+                .collect();
+            let (bad, _) = broken_section_links(&docs);
+            failures.extend(bad.into_iter().map(|b| format!("{lang}/{b}")));
+        }
+        assert!(
+            failures.is_empty(),
+            "links to missing sections:\n{}",
+            failures.join("\n")
+        );
     }
 
     #[test]

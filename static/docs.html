@@ -145,7 +145,12 @@
         document.title = rgT('docs.page_title', { site: 'rustguac' }, '{site} - Docs');
         var docs = [];
         var englishDocs = null;
-        var activeDocsLang = 'en';
+        // showSection scrolls to the doc or section in the address itself,
+        // also on back and forward.
+        try { history.scrollRestoration = 'manual'; } catch (e) {}
+        // Set by loadDocs; null until the reader's language is known.
+        var activeDocsLang = null;
+        var currentSlug = '';
         var viewingEnglish = {};
         var sidebar = document.getElementById('sidebar');
         var content = document.getElementById('content');
@@ -161,7 +166,9 @@
             return fetch(url, { credentials: 'same-origin', headers: docsKey ? { 'Authorization': 'Bearer ' + docsKey } : {} });
         }
 
-        function showSection(slug) {
+        // Show a doc, and scroll to one of its sections when `anchor` is given
+        // (a heading id without its `doc-` prefix, see src/doc_anchors.rs).
+        function showSection(slug, anchor) {
             var doc = docs.find(function(d) { return d.slug === slug; });
             if (!doc && docs.length) doc = docs[0];
             if (!doc) return;
@@ -224,17 +231,61 @@
                 links[i].classList.toggle('active', links[i].dataset.slug === doc.slug);
             }
 
-            // Update hash without triggering hashchange
-            if (location.hash !== '#' + doc.slug) {
-                history.replaceState(null, '', '#' + doc.slug);
+            currentSlug = doc.slug;
+            var target = anchor ? findSection(body, anchor) : null;
+            // Update hash without triggering hashchange: #slug or #slug/section.
+            var wanted = '#' + doc.slug + (target ? '/' + anchor : '');
+            if (location.hash !== wanted) {
+                history.replaceState(null, '', wanted);
             }
 
-            content.scrollTop = 0;
+            if (target) {
+                target.scrollIntoView();
+            } else {
+                content.scrollTop = 0;
+                window.scrollTo(0, 0);
+            }
+        }
+
+        function findSection(body, anchor) {
+            var all = body.querySelectorAll('[id]');
+            for (var i = 0; i < all.length; i++) {
+                if (all[i].id === 'doc-' + anchor) return all[i];
+            }
+            // An explicit <a id> in the English (api.md#time-zone).
+            for (var j = 0; j < all.length; j++) {
+                if (all[j].id === anchor) return all[j];
+            }
+            return null;
+        }
+
+        function hashParts() {
+            var h = location.hash ? location.hash.substring(1) : '';
+            var i = h.indexOf('/');
+            var anchor = i >= 0 ? h.substring(i + 1) : '';
+            try { anchor = decodeURIComponent(anchor); } catch (e) {}
+            return { slug: i >= 0 ? h.substring(0, i) : h, anchor: anchor };
         }
 
         function getSlugFromHash() {
-            return location.hash ? location.hash.substring(1) : '';
+            return hashParts().slug;
         }
+
+        // Links inside a doc: another doc (`vdi.md`, `vdi.md#section`) or a
+        // section of this one (`#section`). Anything else is left alone.
+        content.addEventListener('click', function(e) {
+            var a = e.target.closest ? e.target.closest('.docs-body a[href]') : null;
+            if (!a) return;
+            var m = /^(?:([a-z0-9-]+)\.md)?(?:#(.+))?$/.exec(a.getAttribute('href') || '');
+            if (!m || (!m[1] && !m[2])) return;
+            var slug = m[1] || currentSlug;
+            if (!docs.some(function(d) { return d.slug === slug; })) return;
+            e.preventDefault();
+            var anchor = m[2] || '';
+            try { anchor = decodeURIComponent(anchor); } catch (err) {}
+            history.pushState(null, '', '#' + slug + (anchor ? '/' + anchor : ''));
+            showSection(slug, anchor);
+        });
 
         sidebar.addEventListener('click', function(e) {
             var a = e.target.closest('a');
@@ -248,7 +299,7 @@
         function loadDocs(langOverride) {
             var lang = langOverride || currentLang();
             activeDocsLang = lang;
-            var preferredSlug = getSlugFromHash();
+            var preferred = hashParts();
 
             // Load docs from API. Reading them needs docs.view (#294).
             fetchDocsList(lang)
@@ -278,7 +329,7 @@
                         sidebar.appendChild(link);
                     }
 
-                    showSection(preferredSlug || docs[0].slug);
+                    showSection(preferred.slug || docs[0].slug, preferred.anchor);
                 })
                 .catch(function() {
                     content.textContent = '';
@@ -289,8 +340,9 @@
                 });
         }
 
-        loadDocs();
-
+        // The docs are fetched once the reader's language is known (below,
+        // after /api/auth/status), so a translated reader doesn't fetch the
+        // English first.
         document.addEventListener('rg:localechange', function(e) {
             var nextLang = (e && e.detail && e.detail.code) ? e.detail.code : currentLang();
             if (nextLang !== activeDocsLang) {
@@ -301,7 +353,8 @@
 
         // Handle browser back/forward
         window.addEventListener('popstate', function() {
-            showSection(getSlugFromHash());
+            var p = hashParts();
+            showSection(p.slug, p.anchor);
         });
 
         // Theme and auth
@@ -309,7 +362,11 @@
         fetch('/api/auth/status').then(function(r){return r.json()}).then(function(d){
             if(d.site_title){document.title=rgT('docs.page_title',{site:d.site_title},'{site} - Docs');document.querySelector('h1').textContent=d.site_title;}
             initTheme(d.theme);
-            rgInitI18n(d && d.i18n);
+            return rgInitI18n(d && d.i18n);
+        }).then(function(code) {
+            if (activeDocsLang === null || activeDocsLang !== (code || currentLang())) loadDocs(code || currentLang());
+        }, function() {
+            if (activeDocsLang === null) loadDocs();
         });
         var apiKey = sessionStorage.getItem('rustguac_api_key');
         var roleLevel = { admin: 4, poweruser: 3, operator: 2, viewer: 1 };
