@@ -1,5 +1,5 @@
 ---
-source_sha256: 5584e1d0e23d83a0a7987af860e4eda54747fcb877f4d515c6dc98555c2f051d
+source_sha256: 8298d95cf66454e1dd8c2cf8be9d9fc2c96fa479eef4598b82bc8b94ebe71c82
 ---
 
 # Webbrowser-Sitzungen
@@ -131,7 +131,7 @@ docker pull sol1/rustguac-web-chromium:<version>
 docker pull sol1/rustguac-web-firefox:<version>
 ```
 
-Die veröffentlichten Images werden neu gebaut, sobald Debian ein Update für Chromium oder Firefox ESR ausliefert (täglich geprüft), und unter demselben Tag erneut gepusht, daneben ein datiertes Tag (`<version>-<yyyymmdd>`), um zurückgehen zu können. rustguac prüft beim Start und danach alle `image_refresh_hours` (Standard 24), ob es von jedem bereits vorhandenen Image eine neuere Kopie gibt, sodass Sicherheitskorrekturen des Browsers neue Sitzungen ohne ein Upgrade von rustguac erreichen. Bereits laufende Sitzungen behalten die Kopie, mit der sie gestartet sind, und eine ersetzte Kopie wird entfernt, sobald kein Container sie mehr verwendet. Zur manuellen Prüfung: `docker pull sol1/rustguac-web-chromium:<version>`.
+Die veröffentlichten Images werden neu gebaut, sobald Debian ein Update für Chromium oder Firefox ESR ausliefert (täglich geprüft), und unter demselben Tag erneut gepusht, daneben ein datiertes Tag (`<version>-<yyyymmdd>`), um zurückgehen zu können. rustguac prüft beim Start und danach alle `image_refresh_hours` (Standard 24), ob es von jedem bereits vorhandenen Image eine neuere Kopie gibt, sodass Sicherheitskorrekturen des Browsers neue Sitzungen ohne ein Upgrade von rustguac erreichen. Bereits laufende Sitzungen behalten die Kopie, mit der sie gestartet sind, und eine ersetzte Kopie wird entfernt, sobald kein Container sie mehr verwendet. Browser-Images, die `[web.images]` nicht mehr nennt, etwa die der rustguac-Version vor einem Upgrade, werden auf dieselbe Weise entfernt: Jedes aus `contrib/web-images` gebaute Image zählt dazu (es trägt das Label `org.rustguac.web.browser`). Teilen sich zwei rustguac-Instanzen verschiedener Versionen eine Container-Laufzeit, setzen Sie bei einer von beiden `pull_images = false`. Zur manuellen Prüfung: `docker pull sol1/rustguac-web-chromium:<version>`.
 
 Setzen Sie `pull_images = false`, wenn der Rechner keine Registry erreichen kann, und `[web.images]`, um Images aus Ihrer eigenen Registry zu verwenden. Die Dockerfiles liegen in [`contrib/web-images`](../contrib/web-images). Ein Image muss nur den Vertrag in [`contrib/web-images/entrypoint.sh`](../contrib/web-images/entrypoint.sh) einhalten.
 

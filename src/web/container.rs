@@ -331,7 +331,8 @@ impl ContainerDriver {
             .map(|b| self.cfg.images.for_browser(b).to_string())
             .collect();
         images.dedup();
-        for image in images {
+        for image in &images {
+            let image = image.clone();
             let Ok(before) = client
                 .inspect_image(&image, None::<InspectImageOptions>)
                 .await
@@ -352,6 +353,7 @@ impl ContainerDriver {
                 tracing::info!(image = %image, "Updated web session image; new sessions use it");
             }
         }
+        remove_unconfigured_images(client, &images).await;
         remove_replaced_images(client).await;
     }
 
@@ -917,6 +919,63 @@ async fn pull(client: &Docker, image: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Remove browser images (those built from contrib/web-images, which carry
+/// the browser label) that `[web.images]` no longer names, such as the
+/// previous rustguac version's. They are removed by tag; an image a
+/// container still uses keeps its tag and goes on a later pass.
+async fn remove_unconfigured_images(client: &Docker, configured: &[String]) {
+    let mut keep = Vec::new();
+    for image in configured {
+        if let Ok(Some(id)) = client
+            .inspect_image(image, None::<InspectImageOptions>)
+            .await
+            .map(|i| i.id)
+        {
+            keep.push(id);
+        }
+    }
+    // Nothing to compare against (the runtime is failing, or no configured
+    // image is here yet): leave everything alone.
+    if keep.is_empty() {
+        return;
+    }
+    let mut filters = HashMap::new();
+    filters.insert("label".to_string(), vec![IMAGE_LABEL_BROWSER.to_string()]);
+    let opts = ListImagesOptions {
+        filters: Some(filters),
+        ..Default::default()
+    };
+    let Ok(list) = client.list_images(Some(opts)).await else {
+        return;
+    };
+    let images: Vec<(String, Vec<String>)> =
+        list.into_iter().map(|i| (i.id, i.repo_tags)).collect();
+    for tag in unconfigured_tags(&images, &keep) {
+        match client
+            .remove_image(&tag, None::<RemoveImageOptions>, None)
+            .await
+        {
+            Ok(_) => {
+                tracing::info!(image = %tag, "Removed a web session image [web.images] no longer names")
+            }
+            Err(e) => tracing::debug!(image = %tag, error = %e,
+                "Old web session image still in use; removing it later"),
+        }
+    }
+}
+
+/// The tags of the images whose id is not in `keep`. Untagged images are
+/// left to `remove_replaced_images`.
+fn unconfigured_tags(images: &[(String, Vec<String>)], keep: &[String]) -> Vec<String> {
+    images
+        .iter()
+        .filter(|(id, _)| !keep.contains(id))
+        .flat_map(|(_, tags)| tags.iter())
+        .filter(|t| !t.is_empty() && t.as_str() != "<none>:<none>")
+        .cloned()
+        .collect()
+}
+
 /// Remove browser images a pull left untagged. One a container still uses
 /// (a running or kept session) can't be removed yet and goes next time.
 async fn remove_replaced_images(client: &Docker) {
@@ -946,6 +1005,40 @@ async fn remove_replaced_images(client: &Docker) {
 mod tests {
     use super::*;
     use tokio::io::AsyncWriteExt;
+
+    #[test]
+    fn only_images_the_config_no_longer_names_are_removed() {
+        let images = vec![
+            (
+                "sha256:new".to_string(),
+                vec!["sol1/rustguac-web-chromium:1.17.1".to_string()],
+            ),
+            (
+                "sha256:old".to_string(),
+                vec![
+                    "sol1/rustguac-web-chromium:1.17.0".to_string(),
+                    "docker.io/sol1/rustguac-web-chromium:1.17.0-20261229".to_string(),
+                ],
+            ),
+            (
+                "sha256:ff".to_string(),
+                vec!["sol1/rustguac-web-firefox:1.17.1".to_string()],
+            ),
+            (
+                "sha256:dangling".to_string(),
+                vec!["<none>:<none>".to_string()],
+            ),
+            ("sha256:untagged".to_string(), vec![]),
+        ];
+        let keep = vec!["sha256:new".to_string(), "sha256:ff".to_string()];
+        assert_eq!(
+            unconfigured_tags(&images, &keep),
+            [
+                "sol1/rustguac-web-chromium:1.17.0",
+                "docker.io/sol1/rustguac-web-chromium:1.17.0-20261229"
+            ]
+        );
+    }
 
     /// Needs a container runtime and locally built images:
     ///   RG_WEB_TEST_CHROMIUM=zz-rgweb-chromium:dev RG_WEB_TEST_FIREFOX=zz-rgweb-firefox:dev \

@@ -1,5 +1,5 @@
 ---
-source_sha256: 86ea61a7719e92d8397c7c8c08cccf75584d50015782760650d518f0497bebb9
+source_sha256: 24d94c2a17c842b3eb65076181f4fc6a5c34e61fa1d98167b41b1c107afd0c91
 ---
 
 # Konfigurationsreferenz
@@ -465,7 +465,7 @@ Wie Websitzungen laufen. **Jeder Schlüssel ist optional, ebenso der Abschnitt s
 | `default_browser` | string | `"chromium"` | Browser, wenn ein Eintrag nichts festlegt: `"chromium"` oder `"firefox"`. Der Host-Modus führt nur Chromium aus. |
 | `docker_socket` | string | `"/var/run/docker.sock"` | API-Socket der Container-Laufzeitumgebung: der von Docker oder der von Podman (siehe [Podman](web-sessions.md#podman)). Rootless Docker wird nicht unterstützt. |
 | `pull_images` | bool | `true` | Ein fehlendes Browser-Image ziehen: das des Standardbrowsers beim Start im Hintergrund (wenn der Container-Modus der Standard ist), jedes andere beim ersten Bedarf. `false` = ein Administrator zieht die Images vorab. |
-| `image_refresh_hours` | integer | `24` | Wie oft nach einer neueren Version jedes bereits auf diesem Host vorhandenen Browser-Images gesucht wird, beginnend beim Start. Die veröffentlichten Images werden unter demselben Tag neu gebaut, wenn Debian Browser-Korrekturen ausliefert; so erreichen diese Korrekturen neue Sitzungen. Bereits laufende Sitzungen behalten ihre Version; eine ersetzte Version wird entfernt, sobald kein Container sie mehr verwendet. Benötigt `pull_images`. `0` = nie. |
+| `image_refresh_hours` | integer | `24` | Wie oft nach einer neueren Version jedes bereits auf diesem Host vorhandenen Browser-Images gesucht wird, beginnend beim Start. Die veröffentlichten Images werden unter demselben Tag neu gebaut, wenn Debian Browser-Korrekturen ausliefert; so erreichen diese Korrekturen neue Sitzungen. Bereits laufende Sitzungen behalten ihre Version; eine ersetzte Version wird entfernt, sobald kein Container sie mehr verwendet, ebenso Browser-Images, die `[web.images]` nicht mehr nennt, etwa die einer früheren rustguac-Version. Benötigt `pull_images`. `0` = nie. |
 | `socket_dir` | path | `"/run/rustguac/web"` | Verzeichnis für die Sockets jeder Sitzung. Höchstens 60 Bytes (Unix-Socket-Pfade sind auf 108 begrenzt). Die systemd-Unit legt `/run/rustguac` an. |
 | `memory_limit_mb` | integer | `2048` | Speicherlimit pro Browser-Container in MB. Eine Obergrenze, keine Reservierung. Eine aufwendige Website wie yahoo.com liegt im Leerlauf bei fast 1 GB; über dem Limit beendet der Kernel einen Seitenprozess, und Chromium zeigt „Aw, Snap“ mit Fehlercode 9. |
 | `cpu_limit` | float | `2.0` | CPU-Limit pro Browser-Container in Kernen. `0` = kein Limit. Browser zeichnen Seiten in Software, und aufwendige Websites (Werbung, Video) verbrauchen selbst im Leerlauf mehr als einen Kern. |
