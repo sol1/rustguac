@@ -694,8 +694,8 @@
                     ? rgT('admin.web.proxy', { proxy: w.default_proxy }, 'Proxy: {proxy}')
                     : rgT('admin.web.proxy_unfiltered', { proxy: w.default_proxy }, 'Proxy: {proxy} (unfiltered)'));
                 detail.push(w.idle_timeout_mins > 0
-                    ? rgT('admin.web.kept', { mins: w.idle_timeout_mins, kept: w.kept }, 'Kept after disconnect: {mins} min ({kept} now)')
-                    : rgT('admin.web.not_kept', null, 'Not kept after disconnect'));
+                    ? rgT('admin.web.kept', { mins: w.idle_timeout_mins, kept: w.kept }, 'Reconnect window: {mins} min, {kept} waiting')
+                    : rgT('admin.web.not_kept', null, 'Reconnect window: off'));
                 // One fact per line, in a flyout under the card, so the card
                 // stays as short as the others in its row.
                 var list = document.getElementById('ss-web-detail');

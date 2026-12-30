@@ -53,7 +53,7 @@ test('Details opens the facts one per line, and closes on a click elsewhere or E
     await expect(fly).toBeVisible();
     await expect(btn).toHaveAttribute('aria-expanded', 'true');
     await expect(fly.locator('li')).toHaveText([
-        'Containers: Docker 28.1.1', 'Host: available', 'Proxy: builtin', 'Kept after disconnect: 5 min (1 now)',
+        'Containers: Docker 28.1.1', 'Host: available', 'Proxy: builtin', 'Reconnect window: 5 min, 1 waiting',
     ]);
     const box = await fly.boundingBox();
     expect(box.x).toBeGreaterThanOrEqual(0);
