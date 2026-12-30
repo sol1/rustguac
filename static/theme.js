@@ -299,6 +299,20 @@
 
         var menu = document.getElementById('um-theme-list');
         if (!menu) return;
+        var current = document.getElementById('um-theme-current');
+        function themeName(id) {
+            var m = hasOwn(_presetMeta, id) && _presetMeta[id] && typeof _presetMeta[id] === 'object'
+                ? _presetMeta[id]
+                : null;
+            return (m && m.name) ? m.name : id;
+        }
+        if (current) current.textContent = themeName(active);
+        // The theme list opens in a flyout from its row (i18n.js wires it).
+        var sub = document.getElementById('um-theme-sub');
+        var toggle = document.getElementById('um-theme-toggle');
+        if (sub && toggle && typeof global.rgWireMenuSub === 'function') {
+            global.rgWireMenuSub(sub, toggle);
+        }
         menu.innerHTML = '';
         orderedPresetIds(t).forEach(function (id) {
             var meta = hasOwn(_presetMeta, id) && _presetMeta[id] && typeof _presetMeta[id] === 'object'
@@ -315,7 +329,7 @@
             info.className = 'um-theme-info';
             var nm = document.createElement('span');
             nm.className = 'um-theme-name';
-            nm.textContent = (meta && meta.name) ? meta.name : id;
+            nm.textContent = themeName(id);
             info.appendChild(nm);
             var desc = document.createElement('span');
             desc.className = 'um-theme-desc';
@@ -330,6 +344,8 @@
                 item.classList.add('active');
                 var userMenu = document.getElementById('user-menu');
                 if (userMenu) userMenu.style.display = 'none';
+                if (current) current.textContent = themeName(id);
+                if (typeof global.rgCloseMenuSubs === 'function') global.rgCloseMenuSubs(null);
             });
             menu.appendChild(item);
         });

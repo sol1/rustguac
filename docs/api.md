@@ -609,7 +609,7 @@ Optional body to override or supply credentials at connect time:
 }
 ```
 
-`keyboard_layout` is the connecting user's own keyboard (**Settings > My keyboard layout** in the UI). It applies to RDP entries with no `server_layout` of their own, and to VDI desktops. A name guacd doesn't know is ignored.
+`keyboard_layout` is the connecting user's own keyboard (**Preferences > My keyboard layout** in the UI). It applies to RDP entries with no `server_layout` of their own, and to VDI desktops. A name guacd doesn't know is ignored.
 
 <a id="time-zone"></a>`timezone` is the browser's IANA time zone (`Intl.DateTimeFormat().resolvedOptions().timeZone`), which the web UI sends with every connect. guacd passes it to RDP, where Windows uses it when time zone redirection is allowed on the server, and to SSH, where it asks the server to set `TZ` (only servers with `AcceptEnv TZ` do). Without it, or with a value that isn't a zone name, the session gets the rustguac machine's time zone.
 

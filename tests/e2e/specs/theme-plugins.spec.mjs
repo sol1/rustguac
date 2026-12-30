@@ -159,6 +159,8 @@ test('applies directory plugin metadata, tokens, assets, and cleans up on switch
     expect(state.hideTitle).toBe('true');
 
     await page.locator('#user-menu-btn').click();
+    await expect(page.locator('#um-theme-current')).toHaveText('Acme Dark');
+    await page.locator('#um-theme-toggle').click();
     const items = page.locator('#um-theme-list .um-item');
     await expect(items).toHaveCount(2);
     await expect(items.nth(0).locator('.um-theme-name')).toHaveText('Acme Dark');

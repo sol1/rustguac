@@ -135,7 +135,16 @@ nav a.active::after {
     position: relative;
     float: none;
 }
+/* The Preferences button and its menu; the menu opens under the button. */
+#user-menu-anchor {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+}
 #logout-item {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-1);
     color: var(--text-muted);
     font-size: var(--fz-md);
     text-decoration: none;
@@ -144,6 +153,7 @@ nav a.active::after {
     margin: 0;
 }
 #logout-item:hover { color: var(--primary); }
+.logout-icon { flex-shrink: 0; }
 #user-menu-btn {
     cursor: pointer;
     color: var(--text-muted);
@@ -203,6 +213,50 @@ nav a.active::after {
     flex-shrink: 0;
 }
 .um-divider { height: 1px; background: var(--border); margin: var(--s-1) 0; }
+
+/* A menu row that opens its list (themes, languages) in a flyout to the
+   left of the menu, so the menu stays short. Inline on a narrow screen. */
+.um-sub { position: relative; }
+.um-sub-toggle { user-select: none; }
+.um-sub-label { flex: 1; }
+.um-sub-current {
+    color: var(--text-dim);
+    font-size: var(--fz-xs);
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.um-sub-arrow { color: var(--text-dim); width: 0.6em; transition: transform .12s; }
+.um-sub.open > .um-sub-toggle { background: var(--input); }
+.um-flyout {
+    display: none;
+    position: absolute;
+    right: calc(100% + var(--s-1));
+    top: 0;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    min-width: 260px;
+    max-height: calc(100vh - 120px);
+    overflow-y: auto;
+    padding: var(--s-1) 0;
+    box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+    z-index: 51;
+}
+.um-sub.open > .um-flyout { display: block; }
+@media (max-width: 640px) {
+    .um-flyout {
+        position: static;
+        min-width: 0;
+        max-height: 50vh;
+        border: 0;
+        border-radius: 0;
+        box-shadow: none;
+        padding: 0 0 var(--s-1) var(--s-3);
+    }
+    .um-sub-arrow { transform: rotate(-90deg); }
+}
 
 /* ── Buttons (unified ladder) ─────────────────────────────── */
 button {

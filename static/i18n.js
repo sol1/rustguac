@@ -281,6 +281,83 @@
         return _locales.length > 0 ? _locales[0].code : 'en';
     }
 
+    // A Preferences menu row that opens its list in a flyout (.um-sub in
+    // rustguac.css). Opening one closes the others; closing the menu closes
+    // them all. theme.js uses this for the theme list.
+    function closeMenuSubs(except) {
+        var doc = global.document;
+        if (!doc || typeof doc.querySelectorAll !== 'function') return;
+        var subs = doc.querySelectorAll('.um-sub');
+        for (var i = 0; i < subs.length; i++) {
+            if (subs[i] === except) continue;
+            if (subs[i].classList) subs[i].classList.remove('open');
+            var t = typeof subs[i].querySelector === 'function' ? subs[i].querySelector('.um-sub-toggle') : null;
+            if (t && typeof t.setAttribute === 'function') t.setAttribute('aria-expanded', 'false');
+        }
+    }
+
+    function isActivationKey(e) {
+        return e && (e.key === 'Enter' || e.key === ' ');
+    }
+
+    var _menuWired = false;
+    function wireMenuOnce() {
+        var doc = global.document;
+        if (_menuWired || !doc || typeof doc.addEventListener !== 'function') return;
+        _menuWired = true;
+        // A click that reaches the document closes the menu (each page's own
+        // handler), so the flyouts close with it.
+        doc.addEventListener('click', function () { closeMenuSubs(null); });
+        var btn = doc.getElementById('user-menu-btn');
+        if (btn && typeof btn.addEventListener === 'function') {
+            btn.addEventListener('click', function () { closeMenuSubs(null); });
+            btn.addEventListener('keydown', function (e) {
+                if (isActivationKey(e)) { e.preventDefault(); btn.click(); }
+            });
+        }
+        doc.addEventListener('keydown', function (e) {
+            if (!e || e.key !== 'Escape') return;
+            var menu = doc.getElementById('user-menu');
+            if (menu && menu.style.display === 'block') {
+                menu.style.display = 'none';
+                closeMenuSubs(null);
+                if (btn && typeof btn.focus === 'function') btn.focus();
+            }
+        });
+    }
+
+    // A flyout beside the menu scrolls rather than running off the bottom of
+    // the window.
+    function fitFlyout(sub) {
+        var fly = typeof sub.querySelector === 'function' ? sub.querySelector('.um-flyout') : null;
+        if (!fly || typeof fly.getBoundingClientRect !== 'function' || !global.getComputedStyle) return;
+        fly.style.maxHeight = '';
+        if (global.getComputedStyle(fly).position !== 'absolute') return;
+        var room = (global.innerHeight || 0) - fly.getBoundingClientRect().top - 12;
+        fly.style.maxHeight = Math.max(160, room) + 'px';
+    }
+
+    function wireMenuSub(sub, toggle) {
+        if (!sub || !toggle || toggle._rgWired) return;
+        toggle._rgWired = true;
+        function flip(e) {
+            if (e && typeof e.stopPropagation === 'function') e.stopPropagation();
+            var open = !(sub.classList && sub.classList.contains('open'));
+            closeMenuSubs(sub);
+            if (sub.classList) {
+                if (open) sub.classList.add('open');
+                else sub.classList.remove('open');
+            }
+            toggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+            if (open) fitFlyout(sub);
+        }
+        toggle.addEventListener('click', flip);
+        toggle.addEventListener('keydown', function (e) {
+            if (isActivationKey(e)) { e.preventDefault(); flip(e); }
+        });
+        wireMenuOnce();
+    }
+
     function ensurePickerContainer() {
         var doc = global.document;
         if (!doc || typeof doc.getElementById !== 'function') return null;
@@ -290,24 +367,56 @@
         if (!menu || typeof doc.createElement !== 'function') return null;
         var section = doc.createElement('div');
         section.id = 'um-lang-section';
-        var divider = doc.createElement('div');
-        divider.className = 'um-divider';
-        section.appendChild(divider);
-        var label = doc.createElement('div');
-        label.className = 'um-section-label';
+        section.className = 'um-sub';
+        var toggle = doc.createElement('div');
+        toggle.id = 'um-lang-toggle';
+        toggle.className = 'um-item um-sub-toggle';
+        toggle.setAttribute('role', 'button');
+        toggle.setAttribute('tabindex', '0');
+        toggle.setAttribute('aria-haspopup', 'true');
+        toggle.setAttribute('aria-expanded', 'false');
+        var arrow = doc.createElement('span');
+        arrow.className = 'um-sub-arrow';
+        arrow.setAttribute('aria-hidden', 'true');
+        arrow.textContent = '\u2039';
+        toggle.appendChild(arrow);
+        var label = doc.createElement('span');
+        label.className = 'um-sub-label';
         label.setAttribute('data-i18n', 'settings.language');
         label.textContent = rgT('settings.language', null, 'Language');
-        section.appendChild(label);
+        toggle.appendChild(label);
+        var current = doc.createElement('span');
+        current.id = 'um-lang-current';
+        current.className = 'um-sub-current';
+        toggle.appendChild(current);
+        section.appendChild(toggle);
         var list = doc.createElement('div');
         list.id = 'um-lang-list';
+        list.className = 'um-flyout';
         section.appendChild(list);
-        menu.appendChild(section);
+        // Straight after the theme row when there is one, else at the end.
+        var themeSub = doc.getElementById('um-theme-sub');
+        if (themeSub && themeSub.parentNode === menu && typeof menu.insertBefore === 'function') {
+            menu.insertBefore(section, themeSub.nextSibling);
+        } else {
+            menu.appendChild(section);
+        }
+        wireMenuSub(section, toggle);
         return list;
+    }
+
+    function showCurrentLocale(code) {
+        var doc = global.document;
+        if (!doc || typeof doc.getElementById !== 'function') return;
+        var current = doc.getElementById('um-lang-current');
+        var meta = _localesByCode[code];
+        if (current) current.textContent = meta ? (meta.name || meta.code) : code;
     }
 
     function updatePickerActive(code) {
         var doc = global.document;
         if (!doc || typeof doc.getElementById !== 'function') return;
+        showCurrentLocale(code);
         var list = doc.getElementById('um-lang-list');
         if (!list || typeof list.querySelectorAll !== 'function') return;
         var items = list.querySelectorAll('.um-item');
@@ -336,6 +445,7 @@
         section = doc.getElementById('um-lang-section');
         if (section) section.style.display = '';
         list.innerHTML = '';
+        showCurrentLocale(_activeCode);
         for (var i = 0; i < _locales.length; i++) {
             (function (meta) {
                 var item = doc.createElement('div');
@@ -360,6 +470,7 @@
                     setLocale(meta.code).then(function () { maybeReload(true); });
                     var userMenu = doc.getElementById('user-menu');
                     if (userMenu) userMenu.style.display = 'none';
+                    closeMenuSubs(null);
                 });
                 list.appendChild(item);
             })(_locales[i]);
@@ -582,4 +693,6 @@
     global.rgSetLocale = setLocale;
     global.rgLocale = function () { return _activeCode; };
     global.rgLocales = function () { return _locales.slice(); };
+    global.rgWireMenuSub = wireMenuSub;
+    global.rgCloseMenuSubs = closeMenuSubs;
 })(window);

@@ -769,11 +769,10 @@
         <a href="/admin.html" id="admin-link" data-perm="admin.users" data-i18n="nav.admin">Admin</a>
         <a href="#" id="my-creds-nav" data-perm="credentials.self" title="Manage your saved credential variables" data-i18n-title="nav.credentials_tip"><span class="nav-key">&#128273;</span> <span data-i18n="nav.credentials">Credentials</span></a>
         <span id="user-menu-wrapper">
-            <a href="#" id="logout-item" data-i18n="nav.logout">Logout</a>
-            <span id="user-menu-btn" title="Preferences" data-i18n-title="nav.settings_tip">&#9881; <span data-i18n="nav.settings">Settings</span></span>
+            <span id="user-menu-anchor">
+            <span id="user-menu-btn" role="button" tabindex="0" aria-haspopup="true" title="Preferences" data-i18n-title="nav.settings_tip">&#9881; <span data-i18n="nav.settings">Preferences</span></span>
             <div id="user-menu">
-                <div class="um-section-label" data-i18n="settings.theme">Theme</div>
-                <div id="um-theme-list"></div>
+                <div class="um-sub" id="um-theme-sub"><div class="um-item um-sub-toggle" id="um-theme-toggle" role="button" tabindex="0" aria-haspopup="true" aria-expanded="false"><span class="um-sub-arrow" aria-hidden="true">&#8249;</span><span class="um-sub-label" data-i18n="settings.theme">Theme</span><span class="um-sub-current" id="um-theme-current"></span></div><div id="um-theme-list" class="um-flyout"></div></div>
                 <div class="um-divider"></div>
                 <div class="um-section-label" data-i18n="settings.keyboard_layout">My keyboard layout</div>
                 <div class="um-kb" id="um-kb">
@@ -784,6 +783,8 @@
                 <div class="um-item" id="my-creds-item" data-perm="credentials.self">&#128273; <span data-i18n="settings.my_credentials">My Credentials</span></div>
                 <div class="um-item" id="show-tour-item">&#9432; <span data-i18n="settings.welcome_tour">Welcome Tour</span></div>
             </div>
+            </span>
+            <a href="#" id="logout-item"><svg class="logout-icon" viewBox="0 0 24 24" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg><span data-i18n="nav.logout">Logout</span></a>
         </span>
     </nav>
 

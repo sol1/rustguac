@@ -41,6 +41,7 @@ One spec per change, named after the branch that introduced it:
 | `i18n` | #404: English only asks for no locale pack; a pack translates markup, placeholders and script text, moves `data-i18n-slot` children (code, links) to where the translation puts them, and Settings switches back to English |
 | `shipped-locales` | every language in `static/locales` loads on every page with no script error, no unfilled `{placeholder}` and no sideways scroll at 1366px |
 | `docs-locale` | the Docs page asks for the reader's language, shows a current translation plainly, puts a banner on an outdated one that switches to the English and back, and shows an untranslated article (served in English) and English readers no banner |
+| `prefs-menu` | Preferences sits left of Logout; Theme and Language are one row each, with the current choice, opening a flyout beside the menu (inline on a phone) that fits the window, one at a time; picking a theme updates the row; Enter opens, Escape closes |
 | `admin-token-maker` | Admin's user token list shows who made each token (owner, a user, an API key, unknown) and marks one its maker no longer covers as refused, with the reason |
 | `admin-mappings` | Only a full admin can change group mappings: a role manager sees them read-only with a note, and deleting a role a mapping uses says a full admin has to move it instead of offering a move the server refuses |
 | `recordings-mp4` | #241: the mp4 button converts, shows progress and downloads; refused while live; hidden without server support |
