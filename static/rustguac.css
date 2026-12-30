@@ -591,6 +591,10 @@ tbody tr:last-child td { border-bottom: none; }
     gap: var(--s-2);
     justify-content: flex-end;
 }
+/* Every button in a dialog footer is the same height, so a Save or
+   Connect (.btn-connect is the smaller table-row size) lines up with the
+   Close or Cancel beside it. */
+.modal-actions button { height: var(--ctl-md); }
 .modal-actions .btn-cancel {
     background: transparent;
     color: var(--text-muted);
