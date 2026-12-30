@@ -42,6 +42,9 @@ users and lets you override individual colours on top of that preset.
 [theme]
 preset = "aurora"            # base preset; defaults to "aurora" if omitted
 logo_url = "/logo.png"       # optional, replaces the rustguac logo
+themes_dir = "/etc/rustguac/themes" # optional external themes directory
+allowed_presets = ["aurora", "dark", "light"] # optional picker allowlist
+hide_title = false           # optional, visually hides .brand-row h1
 primary_color = "#003366"    # any of the per-field overrides below
 ```
 
@@ -155,6 +158,78 @@ non-ASCII, control characters) is **rejected at load time with a log
 warning** and the file is ignored. This keeps theme ids safe to render
 unescaped in the UI picker, safe in log lines, and free of any
 path-traversal or homoglyph mischief from crafted filenames.
+
+### Directory theme plugins
+
+In addition to flat `<id>.toml` files, a theme can be a directory `<id>/` containing `theme.toml` and optional local assets:
+
+```text
+/etc/rustguac/themes/acme-dark/
+  theme.toml
+  override.css
+  logo.svg
+  favicon.ico
+```
+
+Example `theme.toml`:
+
+```toml
+name = "Acme Dark"
+description = "Corporate slate palette"
+color_scheme = "dark"          # "dark" or "light"
+extends = "dark"               # built-in or another theme id
+hide_title = true              # visually hide .brand-row h1 for wordmark logos
+stylesheet = "override.css"    # relative .css path
+logo = "logo.svg"              # relative .svg, .png, or .webp path
+favicon = "favicon.ico"        # relative .ico, .svg, .png, or .webp path
+
+[colors]
+primary = "#2563eb"            # partial overrides on top of the inherited palette
+accent = "#0ea5e9"
+
+[tokens]
+font_ui = "system-ui, sans-serif"
+font_mono = "monospace"
+radius = "8px"
+radius_sm = "6px"
+radius_lg = "12px"
+focus_ring = "rgba(14, 165, 233, 0.35)"
+sidebar_width = "320px"
+```
+
+Supported `[tokens]` keys: `font_ui`, `font_mono`, `radius_sm`, `radius`, `radius_lg`, `ctl_sm`, `ctl_md`, `ctl_lg`, `fz_xs`, `fz_sm`, `fz_md`, `fz_lg`, `fz_xl`, `focus_ring`, `sidebar_width`, `sidebar_max_width`.
+
+Precedence from lowest to highest:
+
+1. Built-in presets
+2. `<static_path>/themes/*.toml`
+3. `<static_path>/themes/<id>/theme.toml`
+4. `<themes_dir>/*.toml`
+5. `<themes_dir>/<id>/theme.toml`
+
+`[colors]` and `[tokens]` are the stable theming contract. `override.css` is best-effort customization and may need adjustment if page markup changes in future releases.
+
+Note on `launch.html`: since `static/theme.js` was extracted, `launch.html` also renders `bg_pattern` and caches theme colors in `localStorage` to match the other pages.
+
+### Asset security and caching
+
+Allowlisted plugin assets are indexed and hashed once at startup and streamed from disk on request via `/theme-assets/{theme_id}/{*path}` with:
+
+- Extension allowlist: `.css`, `.svg`, `.png`, `.webp`, `.ico`, `.woff2`, `.woff` (`.js`, `.mjs`, `.html`, `.htm`, and unknown extensions return `404`).
+- Canonical path containment: `.`, `..`, backslashes, and symlinks pointing outside the theme root return `404`.
+- `X-Content-Type-Options: nosniff` on all responses, and `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'` on direct `.svg` responses.
+- `Cache-Control: public, max-age=31536000, immutable` when `?v=` matches the startup 8-hex SHA-256 hash; `Cache-Control: no-cache` otherwise.
+- Unsafe `[tokens]` values containing control characters, `\`, `;`, `{`, `}`, `<`, `>`, `url(`, `expression(`, or `@import` are dropped with a warning log.
+
+`/theme-assets/` is unauthenticated and serves allowlisted assets for all loaded theme directories (including presets hidden by `allowed_presets`, so inherited assets resolve). Do not place private files in a theme directory.
+
+### External `themes_dir` and Docker
+
+Set `themes_dir` outside `static_path` so `.deb`, `install.sh`, and Docker upgrades do not overwrite local plugins:
+
+```bash
+docker run -v /etc/rustguac/themes:/etc/rustguac/themes:ro ...
+```
 
 ### Overriding a built-in
 

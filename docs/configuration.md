@@ -257,11 +257,16 @@ Customises the UI appearance — base preset, individual colours, and logo. All 
 [theme]
 preset = "light"
 logo_url = "/acme-logo.png"
+themes_dir = "/etc/rustguac/themes"
+allowed_presets = ["light", "dark"]
+hide_title = false
 primary_color = "#003366"
 accent_color = "#FF6600"
 ```
 
-**See [themes.md](themes.md) for the full reference**: built-in preset list, every overridable field, the per-user picker, and how to author your own themes as `.toml` files under `<static_path>/themes/` (no recompile needed).
+Additional `[theme]` keys: `themes_dir` loads flat `.toml` files and directory plugins outside `static_path`, `allowed_presets` restricts the Settings picker to listed ids (keeping `preset` valid), and `hide_title` visually hides the header title when using a wordmark logo.
+
+**See [themes.md](themes.md) for the full reference**: built-in preset list, every overridable field, the per-user picker, directory plugins, and asset security rules.
 
 Place the logo file in the `static_path` directory (e.g. `/opt/rustguac/static/acme-logo.png`). In Docker, mount it as a volume:
 ```

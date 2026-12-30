@@ -1070,9 +1070,16 @@ pub async fn auth_status(
         "admin_preset": theme.admin_preset,
         "admin_colors": theme.admin_colors,
         "presets": theme.presets,
+        "preset_order": theme.preset_order,
     });
     if let Some(ref url) = theme.logo_url {
         resp["theme"]["logo_url"] = json!(url);
+    }
+    if !theme.preset_meta.is_empty() {
+        resp["theme"]["preset_meta"] = json!(theme.preset_meta);
+    }
+    if let Some(hide_title) = theme.hide_title {
+        resp["theme"]["hide_title"] = json!(hide_title);
     }
     resp["i18n"] = json!({
         "default_locale": i18n.default_locale,
@@ -1122,17 +1129,171 @@ pub async fn get_locale(
 #[derive(Clone)]
 pub struct SiteTitle(pub String);
 
+/// Optional plugin metadata emitted per preset on `GET /api/auth/status`.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ThemePresetMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_scheme: Option<crate::config::ColorScheme>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tokens: Option<crate::config::ThemeTokens>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stylesheet_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub logo_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub favicon_url: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_title: bool,
+}
+
+impl ThemePresetMeta {
+    fn from_definition(def: &crate::config::ThemeDefinition) -> Self {
+        Self {
+            name: def.name.clone(),
+            description: def.description.clone(),
+            color_scheme: def.color_scheme,
+            tokens: (!def.tokens.is_empty()).then(|| def.tokens.clone()),
+            stylesheet_url: def.stylesheet.as_ref().map(|a| a.url.clone()),
+            logo_url: def.logo.as_ref().map(|a| a.url.clone()),
+            favicon_url: def.favicon.as_ref().map(|a| a.url.clone()),
+            hide_title: def.hide_title,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.name.is_none()
+            && self.description.is_none()
+            && self.color_scheme.is_none()
+            && self.tokens.is_none()
+            && self.stylesheet_url.is_none()
+            && self.logo_url.is_none()
+            && self.favicon_url.is_none()
+            && !self.hide_title
+    }
+}
+
+/// Pre-validated, pre-hashed assets for registered directory theme plugins.
+#[derive(Clone)]
+pub struct ThemeAssets(
+    pub  Arc<
+        std::collections::HashMap<
+            String,
+            std::collections::HashMap<String, crate::config::RegisteredThemeAsset>,
+        >,
+    >,
+);
+
 /// Resolved theme data shared via Extension.
 #[derive(Clone)]
 pub struct ThemeData {
-    /// Admin-configured preset name (e.g. "dark").
+    /// Admin-configured preset name (e.g. "aurora").
     pub admin_preset: String,
     /// Fully-resolved admin theme colors (preset + overrides).
     pub admin_colors: crate::config::ThemeColors,
-    /// Optional custom logo URL.
+    /// Optional global custom logo URL from `[theme].logo_url`.
     pub logo_url: Option<String>,
-    /// All built-in preset palettes for client-side switching.
+    /// Exposed preset palettes for client-side switching.
     pub presets: std::collections::HashMap<String, crate::config::ThemeColors>,
+    /// Deterministic preset display order.
+    pub preset_order: Vec<String>,
+    /// Optional metadata, tokens, and asset URLs keyed by preset id.
+    pub preset_meta: std::collections::HashMap<String, ThemePresetMeta>,
+    /// Optional global override from `[theme].hide_title`.
+    pub hide_title: Option<bool>,
+}
+
+impl ThemeData {
+    /// Load built-in presets, flat `.toml` files, and directory plugins from config.
+    pub fn from_config(
+        theme_cfg: Option<&crate::config::ThemeConfig>,
+        static_path: &std::path::Path,
+    ) -> (Self, ThemeAssets) {
+        let cfg = theme_cfg.cloned().unwrap_or_default();
+        let defs = crate::config::load_theme_definitions(static_path, cfg.themes_dir.as_deref());
+
+        // Keep assets for all loaded plugins so inherited assets resolve even if a base is hidden.
+        let mut assets_by_theme = std::collections::HashMap::new();
+        let mut color_pairs = Vec::with_capacity(defs.len());
+        let mut def_by_id = std::collections::HashMap::with_capacity(defs.len());
+        let mut all_order = Vec::with_capacity(defs.len());
+        for def in defs {
+            if !def.assets.is_empty() {
+                assets_by_theme.insert(def.id.clone(), def.assets.clone());
+            }
+            color_pairs.push((def.id.clone(), def.colors.clone()));
+            all_order.push(def.id.clone());
+            def_by_id.insert(def.id.clone(), def);
+        }
+
+        let (admin_preset, admin_colors) = cfg.resolve_with(&color_pairs);
+
+        let exposed_order = match cfg.allowed_presets {
+            Some(ref allowed) if !allowed.is_empty() => {
+                let mut filtered = Vec::new();
+                for id in allowed {
+                    if !def_by_id.contains_key(id) {
+                        tracing::warn!(
+                            theme = %id,
+                            "ignoring unknown preset in [theme].allowed_presets"
+                        );
+                        continue;
+                    }
+                    if !filtered.contains(id) {
+                        filtered.push(id.clone());
+                    }
+                }
+                if filtered.is_empty() {
+                    tracing::warn!(
+                        "none of [theme].allowed_presets matched loaded themes; exposing all themes"
+                    );
+                    all_order
+                } else {
+                    // Always keep the configured default preset selectable if it exists.
+                    if def_by_id.contains_key(&admin_preset) && !filtered.contains(&admin_preset) {
+                        filtered.insert(0, admin_preset.clone());
+                    }
+                    filtered
+                }
+            }
+            _ => all_order,
+        };
+
+        let mut presets = std::collections::HashMap::with_capacity(exposed_order.len());
+        let mut preset_meta = std::collections::HashMap::new();
+        for id in &exposed_order {
+            if let Some(def) = def_by_id.get(id) {
+                presets.insert(id.clone(), def.colors.clone());
+                let meta = ThemePresetMeta::from_definition(def);
+                if !meta.is_empty() {
+                    preset_meta.insert(id.clone(), meta);
+                }
+            }
+        }
+
+        let data = Self {
+            admin_preset,
+            admin_colors,
+            logo_url: cfg.logo_url,
+            presets,
+            preset_order: exposed_order,
+            preset_meta,
+            hide_title: cfg.hide_title,
+        };
+        (data, ThemeAssets(Arc::new(assets_by_theme)))
+    }
+
+    /// Global `[theme].logo_url` takes precedence over the active theme's logo.
+    pub fn effective_logo_url(&self) -> Option<&str> {
+        self.logo_url.as_deref().or_else(|| {
+            self.preset_meta
+                .get(&self.admin_preset)
+                .and_then(|m| m.logo_url.as_deref())
+        })
+    }
 }
 
 /// Marker for whether OIDC is configured.
