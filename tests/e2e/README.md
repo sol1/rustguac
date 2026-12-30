@@ -45,6 +45,7 @@ One spec per change, named after the branch that introduced it:
 | `no-password` | #425: RDP and VNC entries have a "Connect without a password" box that saves `no_password` on the protocol, comes back ticked, and is dropped when unticked |
 | `admin-token-maker` | Admin's user token list shows who made each token (owner, a user, an API key, unknown) and marks one its maker no longer covers as refused, with the reason |
 | `admin-mappings` | Only a full admin can change group mappings: a role manager sees them read-only with a note, and deleting a role a mapping uses says a full admin has to move it instead of offering a move the server refuses |
+| `admin-web-status` | the Web Sessions status card is no taller than a plain card; its details open one per line in a flyout from a corner chevron, closing on a click elsewhere or Escape |
 | `recordings-mp4` | #241: the mp4 button converts, shows progress and downloads; refused while live; hidden without server support |
 | `multi-protocol-entries` | #296: one row per host with a badge for every protocol (wrapping, none hidden), Connect for the primary and a menu for the rest; Host box and protocol tabs; an old single-protocol entry saves as one protocol |
 

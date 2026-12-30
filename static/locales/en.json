@@ -164,6 +164,7 @@
     "admin.users.title": "Users",
     "admin.web.containers_runtime": "Containers: {runtime}",
     "admin.web.containers_unavailable": "Containers: unavailable",
+    "admin.web.details": "Details",
     "admin.web.host_available": "Host: available",
     "admin.web.host_missing": "Host: missing parts",
     "admin.web.host_off": "Host: off",

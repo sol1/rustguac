@@ -730,6 +730,57 @@ tbody tr:last-child td { border-bottom: none; }
     font-size: var(--fz-xs);
     margin-top: var(--s-1);
 }
+/* A card whose details open in a flyout below it (Web Sessions), so the
+   grid row stays as short as its other cards. */
+.status-card.has-flyout { position: relative; }
+.status-card.has-flyout .label { padding-right: 24px; }
+.status-card .value-sub {
+    color: var(--text-dim);
+    font-size: var(--fz-xs);
+    font-weight: normal;
+}
+/* Top right, beside the label, so it adds no line to the card. */
+.status-card .card-more {
+    position: absolute;
+    top: var(--s-2);
+    right: var(--s-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    background: none;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm, 4px);
+    padding: 0;
+    color: var(--text-dim);
+    font-size: var(--fz-xs);
+    cursor: pointer;
+}
+.status-card .card-more:hover,
+.status-card .card-more[aria-expanded="true"] { color: var(--text); border-color: var(--border); }
+.status-card .card-more-chev { transition: transform 0.15s; }
+.status-card .card-more[aria-expanded="true"] .card-more-chev { transform: rotate(180deg); }
+.status-card .card-flyout {
+    position: absolute;
+    top: calc(100% + var(--s-1));
+    right: 0;
+    z-index: 20;
+    min-width: 100%;
+    width: max-content;
+    max-width: min(360px, calc(100vw - 2 * var(--s-3)));
+    margin: 0;
+    padding: var(--s-2) var(--s-3);
+    list-style: none;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+    color: var(--text-dim);
+    font-size: var(--fz-sm);
+}
+.status-card .card-flyout[hidden] { display: none; }
+.status-card .card-flyout li { padding: 2px 0; }
 
 /* ── Small chips for feature flags, tags ──────────────────────── */
 .feat-tag {

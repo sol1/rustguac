@@ -55,7 +55,7 @@
         <div class="status-card"><div class="label" data-i18n="admin.system.disk">Disk Usage</div><div class="value" id="ss-disk">—</div></div>
         <div class="status-card"><div class="label" data-i18n="admin.system.vault">Vault</div><div class="value" id="ss-vault">—</div></div>
         <div class="status-card"><div class="label" data-i18n="admin.system.features">Features</div><div class="value" id="ss-features" style="font-size:1em"></div></div>
-        <div class="status-card"><div class="label" data-i18n="admin.system.web">Web Sessions</div><div class="value" id="ss-web" style="font-size:1em">—</div><div class="detail" id="ss-web-detail"></div></div>
+        <div class="status-card has-flyout"><div class="label" data-i18n="admin.system.web">Web Sessions</div><div class="value" id="ss-web" style="font-size:1em">—</div><button type="button" class="card-more" id="ss-web-more" aria-expanded="false" aria-controls="ss-web-detail" title="Details" aria-label="Details" data-i18n-title="admin.web.details" data-i18n-aria-label="admin.web.details" hidden><svg class="card-more-chev" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg></button><ul class="card-flyout" id="ss-web-detail" hidden></ul></div>
     </div>
     <div id="ss-web-warnings"></div>
 
@@ -640,7 +640,7 @@
                 var featEl = document.getElementById('ss-features');
                 featEl.innerHTML = '';
                 [['OIDC', d.features.oidc], [rgT('admin.system.feature_drive', null, 'Drive'), d.features.drive],
-                 ['TLS', d.features.tls], ['Vault', d.vault.configured]].forEach(function(f) {
+                 ['TLS', d.features.tls]].forEach(function(f) {
                     var tag = document.createElement('span');
                     tag.className = 'feat-tag ' + (f[1] ? 'feat-on' : 'feat-off');
                     tag.textContent = f[0];
@@ -649,6 +649,26 @@
             });
             loadWebStatus();
         }
+
+        // A card's Details button opens its flyout; a click elsewhere or
+        // Escape closes it.
+        (function() {
+            var btn = document.getElementById('ss-web-more');
+            var fly = document.getElementById('ss-web-detail');
+            function setOpen(open) {
+                fly.hidden = !open;
+                btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+            }
+            btn.addEventListener('click', function(e) {
+                e.stopPropagation();
+                setOpen(fly.hidden);
+            });
+            fly.addEventListener('click', function(e) { e.stopPropagation(); });
+            document.addEventListener('click', function() { setOpen(false); });
+            document.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape' && !fly.hidden) { setOpen(false); btn.focus(); }
+            });
+        })();
 
         // Web sessions: which modes can run here, warnings for missing parts.
         function loadWebStatus() {
@@ -659,7 +679,11 @@
                 var c = w.container, h = w.host;
                 var modeName = w.default_mode === 'host' ? rgT('admin.web.mode_host', null, 'Host') : rgT('admin.web.mode_containers', null, 'Containers');
                 var valueEl = document.getElementById('ss-web');
-                valueEl.textContent = modeName + ' (' + w.default_browser + ')';
+                valueEl.textContent = modeName + ' ';
+                var browserEl = document.createElement('span');
+                browserEl.className = 'value-sub';
+                browserEl.textContent = w.default_browser;
+                valueEl.appendChild(browserEl);
                 var detail = [];
                 detail.push(c.runtime
                     ? rgT('admin.web.containers_runtime', { runtime: c.runtime }, 'Containers: {runtime}')
@@ -672,7 +696,16 @@
                 detail.push(w.idle_timeout_mins > 0
                     ? rgT('admin.web.kept', { mins: w.idle_timeout_mins, kept: w.kept }, 'Kept after disconnect: {mins} min ({kept} now)')
                     : rgT('admin.web.not_kept', null, 'Not kept after disconnect'));
-                document.getElementById('ss-web-detail').textContent = detail.join(' \u00b7 ');
+                // One fact per line, in a flyout under the card, so the card
+                // stays as short as the others in its row.
+                var list = document.getElementById('ss-web-detail');
+                list.textContent = '';
+                detail.forEach(function(t) {
+                    var li = document.createElement('li');
+                    li.textContent = t;
+                    list.appendChild(li);
+                });
+                document.getElementById('ss-web-more').hidden = false;
                 var warn = [];
                 if (!w.configured) {
                     warn.push(rgT('admin.web.warn_no_config', null, 'config.toml has no [web] section. Since 1.16 web sessions run in containers by default (Docker, with the rustguac user in the docker group). To keep running Chromium on this machine as before, add [web] with default_mode = "host". Adding a [web] section, even an empty one, hides this note.'));
