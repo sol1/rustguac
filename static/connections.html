@@ -3309,6 +3309,7 @@
                         name: f.name,
                         scope: f.scope,
                         description: f.description || '',
+                        display_name: f.display_name || '',
                         path: f.path || f.name,
                         has_children: !!f.has_children
                     };
@@ -3344,6 +3345,7 @@
                             }
                         } else if (sel) {
                             selectedFolder = sel;
+                            renderFolderHeader(sel, folderPath(sel));
                         }
                         renderFolders();
                         if (cb) cb();
@@ -3480,14 +3482,18 @@
             loadNext();
         };
 
+        function renderFolderHeader(f, fallbackPath) {
+            var path = f ? folderPath(f) : fallbackPath;
+            var dn = f && f.display_name ? f.display_name : '';
+            document.getElementById('entries-title').textContent = dn || path;
+            document.getElementById('entries-key').textContent = dn ? path : '';
+            document.getElementById('entries-desc').textContent = f && f.description ? f.description : '';
+        }
+
         function loadEntries(scope, folderPath, forceRefresh) {
             var header = document.getElementById('entries-header');
             header.style.display = '';
-            var f = findFolder(scope, folderPath);
-            var dn = f && f.display_name ? f.display_name : '';
-            document.getElementById('entries-title').textContent = dn || folderPath;
-            document.getElementById('entries-key').textContent = dn ? folderPath : '';
-            document.getElementById('entries-desc').textContent = f && f.description ? f.description : '';
+            renderFolderHeader(findFolder(scope, folderPath), folderPath);
 
             var cacheKey = folderKey(scope, folderPath);
             var cached = folderEntries[cacheKey];
@@ -4785,7 +4791,11 @@
                 .then(function() {
                     document.getElementById('folder-modal').classList.remove('active');
                     // Update selected folder description
-                    if (selectedFolder) { selectedFolder.description = desc; selectedFolder.display_name = displayName; }
+                    if (selectedFolder) {
+                        selectedFolder.description = desc;
+                        selectedFolder.display_name = displayName;
+                        renderFolderHeader(selectedFolder, folderPath(selectedFolder));
+                    }
                     loadFolders();
                 })
                 .catch(function(err) { errEl.textContent = err.message; })
