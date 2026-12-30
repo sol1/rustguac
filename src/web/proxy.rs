@@ -656,13 +656,17 @@ mod tests {
 
     #[tokio::test]
     async fn dial_any_skips_an_unreachable_address() {
-        // A closed port refuses at once; the next address answers.
-        let closed = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // A port bound but not listening refuses at once; the next address
+        // answers. The socket stays open for the whole test, so a test
+        // running alongside can't take the port (dropping a listener to get
+        // a closed port let one do that, and the dial then succeeded).
+        let closed = tokio::net::TcpSocket::new_v4().unwrap();
+        closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let closed_addr = closed.local_addr().unwrap();
-        drop(closed);
         let open = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let open_addr = open.local_addr().unwrap();
         assert!(dial_any(&[closed_addr, open_addr]).await.is_ok());
         assert!(dial_any(&[closed_addr]).await.is_err());
+        drop(closed);
     }
 }

@@ -44,7 +44,7 @@ jobs:
         run: $HOME/.cargo/bin/cargo fmt --check
 
       - name: Clippy
-        run: $HOME/.cargo/bin/cargo clippy -- -D warnings
+        run: $HOME/.cargo/bin/cargo clippy --all-targets -- -D warnings
 
       - name: Build
         run: $HOME/.cargo/bin/cargo build --release
