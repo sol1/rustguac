@@ -492,3 +492,39 @@ async fn tunnel_task(
     // Dropping the handle closes the SSH session
     tracing::debug!("SSH tunnel task exiting");
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Jump-host tunnels offer post-quantum hybrid key exchanges first:
+    /// ML-KEM for OpenSSH 9.9+ and sntrup761 (the `kex-sntrup` feature) for
+    /// OpenSSH 9.0 to 9.8. See docs/security.md, "Post-quantum key exchange".
+    #[test]
+    fn tunnels_offer_post_quantum_key_exchange_first() {
+        let kex: Vec<&str> = russh::Preferred::DEFAULT
+            .kex
+            .iter()
+            .map(|k| k.as_ref())
+            .collect();
+        assert_eq!(kex[0], "mlkem768x25519-sha256", "{kex:?}");
+        let sntrup = kex
+            .iter()
+            .position(|k| *k == "sntrup761x25519-sha512")
+            .unwrap_or_else(|| panic!("sntrup761 missing: {kex:?}"));
+        let classic = kex.iter().position(|k| *k == "curve25519-sha256").unwrap();
+        assert!(sntrup < classic, "{kex:?}");
+    }
+
+    /// Connects to a real sshd named by RUSTGUAC_TEST_SSHD (host:port), for
+    /// checking a key exchange by hand, e.g. against an sshd that allows only
+    /// `KexAlgorithms sntrup761x25519-sha512@openssh.com`.
+    #[tokio::test]
+    #[ignore]
+    async fn probe_a_real_sshd() {
+        let target = std::env::var("RUSTGUAC_TEST_SSHD").expect("RUSTGUAC_TEST_SSHD");
+        let (host, port) = target.rsplit_once(':').unwrap();
+        let key = probe_host_key(host, port.parse().unwrap()).await.unwrap();
+        assert!(key.starts_with("ssh-"), "{key}");
+    }
+}

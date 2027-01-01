@@ -75,7 +75,7 @@ reqwest = { version = "0.12", features = ["json", "rustls-tls-native-roots"], de
 webpki-roots = "1"
 
 # SSH tunneling (jump host / bastion)
-russh = "0.67"
+russh = { version = "0.67", features = ["kex-sntrup"] }
 
 # Docker (VDI container management)
 bollard = "0.22"
