@@ -1,5 +1,5 @@
 ---
-source_sha256: 997cad0cd3c317560688d020bef71a9e4d73deea6a070207ee9449914eccd637
+source_sha256: 200c56c8c040302e43bb5be84d8ee0779a656536cedeecaf15334b7369e1d76d
 ---
 
 # Sesiones de navegador web
@@ -518,6 +518,8 @@ Las credenciales también se envían como JSON por stdin, lo que es más seguro 
 ### Ejemplo: script de inicio de sesión con Playwright
 
 Este ejemplo usa [Playwright](https://playwright.dev/) para automatizar un flujo de inicio de sesión. Lee las credenciales desde stdin, se conecta al endpoint CDP de Chromium, rellena un formulario de inicio de sesión y se desconecta.
+
+Hay un ejemplo completo y listo para usar en [`contrib/login-scripts`](https://github.com/sol1/rustguac/tree/main/contrib/login-scripts): `demo-shopping-cart.js` inicia sesión en [saucedemo.com](https://www.saucedemo.com) (una tienda de demostración pública hecha para pruebas de automatización, usuario `standard_user`, contraseña `secret_sauce`), añade tres artículos al carrito y lo abre, y `setup-playwright.sh` instala Node.js y `playwright-core` en el directorio de scripts. Para probarlo, crea una entrada web con la URL `https://www.saucedemo.com`, esas credenciales y `login_script = demo-shopping-cart.js`.
 
 ```javascript
 #!/usr/bin/env node

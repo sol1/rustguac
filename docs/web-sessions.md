@@ -515,6 +515,8 @@ Credentials are also sent as JSON on stdin, which is more secure than environmen
 
 This example uses [Playwright](https://playwright.dev/) to automate a login flow. It reads credentials from stdin, connects to Chromium's CDP endpoint, fills a login form, and disconnects.
 
+A complete, runnable example is in [`contrib/login-scripts`](https://github.com/sol1/rustguac/tree/main/contrib/login-scripts): `demo-shopping-cart.js` logs in to [saucedemo.com](https://www.saucedemo.com) (a public demo shop built for automation testing, user `standard_user`, password `secret_sauce`), adds three items to the cart and opens it, and `setup-playwright.sh` installs Node.js and `playwright-core` into the scripts directory. Create a web entry with the URL `https://www.saucedemo.com`, those credentials and `login_script = demo-shopping-cart.js` to try it.
+
 ```javascript
 #!/usr/bin/env node
 // login-example.js — Playwright login script for rustguac

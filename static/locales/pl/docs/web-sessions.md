@@ -1,5 +1,5 @@
 ---
-source_sha256: 997cad0cd3c317560688d020bef71a9e4d73deea6a070207ee9449914eccd637
+source_sha256: 200c56c8c040302e43bb5be84d8ee0779a656536cedeecaf15334b7369e1d76d
 ---
 
 # Sesje przeglądarki internetowej
@@ -518,6 +518,8 @@ Dane logowania są również przekazywane jako JSON na stdin, co jest bezpieczni
 ### Przykład: skrypt logowania w Playwright
 
 Ten przykład używa [Playwright](https://playwright.dev/) do automatyzacji procesu logowania. Odczytuje dane logowania ze stdin, łączy się z punktem końcowym CDP Chromium, wypełnia formularz logowania i się rozłącza.
+
+Kompletny, gotowy do uruchomienia przykład jest w [`contrib/login-scripts`](https://github.com/sol1/rustguac/tree/main/contrib/login-scripts): `demo-shopping-cart.js` loguje się do [saucedemo.com](https://www.saucedemo.com) (publiczny sklep demonstracyjny do testów automatyzacji, użytkownik `standard_user`, hasło `secret_sauce`), dodaje trzy produkty do koszyka i go otwiera, a `setup-playwright.sh` instaluje Node.js i `playwright-core` w katalogu skryptów. Aby go wypróbować, utwórz wpis webowy z adresem `https://www.saucedemo.com`, tymi danymi logowania i `login_script = demo-shopping-cart.js`.
 
 ```javascript
 #!/usr/bin/env node

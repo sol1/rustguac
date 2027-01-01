@@ -1,5 +1,5 @@
 ---
-source_sha256: 997cad0cd3c317560688d020bef71a9e4d73deea6a070207ee9449914eccd637
+source_sha256: 200c56c8c040302e43bb5be84d8ee0779a656536cedeecaf15334b7369e1d76d
 ---
 
 # Веб-сессии (браузерные сессии)
@@ -518,6 +518,8 @@ curl -X POST https://rustguac.example.com/api/sessions \
 ### Пример: скрипт входа на Playwright
 
 Этот пример использует [Playwright](https://playwright.dev/) для автоматизации входа. Он читает учётные данные из stdin, подключается к CDP-эндпоинту Chromium, заполняет форму и отключается.
+
+Полный готовый пример лежит в [`contrib/login-scripts`](https://github.com/sol1/rustguac/tree/main/contrib/login-scripts): `demo-shopping-cart.js` входит на [saucedemo.com](https://www.saucedemo.com) (публичный демо-магазин для тестов автоматизации, пользователь `standard_user`, пароль `secret_sauce`), добавляет три товара в корзину и открывает её, а `setup-playwright.sh` устанавливает Node.js и `playwright-core` в каталог скриптов. Чтобы попробовать, создайте веб-запись с URL `https://www.saucedemo.com`, этими учётными данными и `login_script = demo-shopping-cart.js`.
 
 ```javascript
 #!/usr/bin/env node

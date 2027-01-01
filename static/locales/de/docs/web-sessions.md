@@ -1,5 +1,5 @@
 ---
-source_sha256: 997cad0cd3c317560688d020bef71a9e4d73deea6a070207ee9449914eccd637
+source_sha256: 200c56c8c040302e43bb5be84d8ee0779a656536cedeecaf15334b7369e1d76d
 ---
 
 # Webbrowser-Sitzungen
@@ -518,6 +518,8 @@ Anmeldedaten werden außerdem als JSON über stdin übergeben, was sicherer ist 
 ### Beispiel: Playwright-Anmeldeskript
 
 Dieses Beispiel verwendet [Playwright](https://playwright.dev/), um einen Anmeldeablauf zu automatisieren. Es liest die Anmeldedaten von stdin, verbindet sich mit dem CDP-Endpunkt von Chromium, füllt ein Anmeldeformular aus und trennt sich.
+
+Ein vollständiges, lauffähiges Beispiel liegt in [`contrib/login-scripts`](https://github.com/sol1/rustguac/tree/main/contrib/login-scripts): `demo-shopping-cart.js` meldet sich bei [saucedemo.com](https://www.saucedemo.com) an (ein öffentlicher Demo-Shop für Automatisierungstests, Benutzer `standard_user`, Passwort `secret_sauce`), legt drei Artikel in den Warenkorb und öffnet ihn, und `setup-playwright.sh` installiert Node.js und `playwright-core` im Skriptverzeichnis. Legen Sie zum Ausprobieren einen Web-Eintrag mit der URL `https://www.saucedemo.com`, diesen Anmeldedaten und `login_script = demo-shopping-cart.js` an.
 
 ```javascript
 #!/usr/bin/env node
