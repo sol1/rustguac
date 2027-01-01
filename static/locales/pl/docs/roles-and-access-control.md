@@ -1,5 +1,5 @@
 ---
-source_sha256: 8b1cdcad37ae175938a57d44040f5f107fbc3f6e9c52ed1f36b83512e57471d7
+source_sha256: 70175572f9265c9c02531ad3c99d8810b5b3e26f31050deb1704a2eb4721d16b
 ---
 
 # Role i kontrola dostępu
@@ -29,7 +29,7 @@ Uprawnienia i to, na co pozwalają:
 | `folders.manage_access` | Zmiana tego, kto może otworzyć folder (każdy z tym uprawnieniem może sam sobie dać dostęp do dowolnego folderu) |
 | `connections.unrestricted` | Sesje ad hoc i z linków omijają [zasady sesji ad hoc](api.md#post-apisessions) |
 | `sessions.view_all` | Wyświetlanie, miniatury i kończenie sesji dowolnej osoby |
-| `sessions.shadow` | Sterowanie sesją innej osoby (shadow) |
+| `sessions.shadow` | Sterowanie sesją innej osoby (shadow) i wgląd w jej linki udostępniania |
 | `recordings.delete` | Usuwanie nagrań |
 | `admin.users` | Zarządzanie użytkownikami i wydanymi dla nich tokenami API. Utworzenie tokenu dla kogoś pozwala działać jako ta osoba (patrz niżej), więc należy je nadawać tylko osobom, którym można by powierzyć logowanie się jako dowolny użytkownik mający nie więcej uprawnień niż one |
 | `admin.roles` | Ustawianie ról użytkowników i podgląd mapowań grup na role (ich zmiana wymaga wszystkich uprawnień) |

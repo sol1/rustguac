@@ -1,5 +1,5 @@
 ---
-source_sha256: 8298d95cf66454e1dd8c2cf8be9d9fc2c96fa479eef4598b82bc8b94ebe71c82
+source_sha256: 997cad0cd3c317560688d020bef71a9e4d73deea6a070207ee9449914eccd637
 ---
 
 # Веб-сессии (браузерные сессии)
@@ -473,7 +473,7 @@ curl -X POST https://rustguac.example.com/api/sessions \
 ### Принцип работы
 
 1. В записи Подключений указано имя файла `login_script` (например, `portal-login.js`)
-2. При старте сессии Chromium запускается с флагом `--remote-debugging-port={cdp_port}`
+2. При старте сессии Chromium запускается с флагом `--remote-debugging-port={cdp_port}`. Скрипту сообщается, где его искать: в режиме хоста это сам Chromium на `127.0.0.1`, в контейнерном режиме это ретранслятор на собственном loopback-адресе rustguac, `127.0.0.2`
 3. Когда Chromium готов, rustguac запускает скрипт как дочерний процесс
 4. Скрипт подключается к Chromium по CDP, выполняет нужные действия и завершает работу
 5. Пользователь наблюдает автоматизацию в реальном времени (всё происходит на дисплее VNC) и продолжает работу в авторизованной сессии
@@ -485,6 +485,7 @@ curl -X POST https://rustguac.example.com/api/sessions \
 | Переменная | Описание |
 |------------|----------|
 | `DISPLAY` | Номер X-дисплея (например, `:100`) |
+| `RUSTGUAC_CDP_HOST` | Адрес точки доступа Chrome DevTools Protocol: `127.0.0.1` в режиме хоста, `127.0.0.2` в контейнерном режиме |
 | `RUSTGUAC_CDP_PORT` | Порт Chrome DevTools Protocol (например, `9200`) |
 | `RUSTGUAC_URL` | Целевой URL |
 | `RUSTGUAC_USERNAME` | Логин (пустая строка, если не задан) |
@@ -500,6 +501,7 @@ curl -X POST https://rustguac.example.com/api/sessions \
   "username": "operator@example.com",
   "password": "secret",
   "url": "https://app.example.com",
+  "cdp_host": "127.0.0.1",
   "cdp_port": 9200,
   "session_id": "550e8400-e29b-41d4-a716-446655440000"
 }
@@ -537,6 +539,7 @@ async function getCredentials() {
         try {
             const creds = JSON.parse(stdinData);
             return {
+                cdpHost:  creds.cdp_host || '127.0.0.1',
                 cdpPort:  creds.cdp_port,
                 url:      creds.url,
                 username: creds.username,
@@ -547,6 +550,7 @@ async function getCredentials() {
         }
     }
     return {
+        cdpHost:  process.env.RUSTGUAC_CDP_HOST || '127.0.0.1',
         cdpPort:  parseInt(process.env.RUSTGUAC_CDP_PORT, 10),
         url:      process.env.RUSTGUAC_URL || '',
         username: process.env.RUSTGUAC_USERNAME || '',
@@ -571,8 +575,8 @@ function readStdin() {
 
 // ── Подключение к CDP Chromium с повторами ──────────────────────────
 
-async function connectCDP(port, timeoutMs = 15000) {
-    const url = `http://127.0.0.1:${port}`;
+async function connectCDP(host, port, timeoutMs = 15000) {
+    const url = `http://${host}:${port}`;
     const deadline = Date.now() + timeoutMs;
     let lastErr;
     while (Date.now() < deadline) {
@@ -595,8 +599,8 @@ async function main() {
         process.exit(1);
     }
 
-    console.log(`[login] Connecting to CDP on port ${creds.cdpPort}...`);
-    const browser = await connectCDP(creds.cdpPort);
+    console.log(`[login] Connecting to CDP on ${creds.cdpHost}:${creds.cdpPort}...`);
+    const browser = await connectCDP(creds.cdpHost, creds.cdpPort);
     // Вкладка сессии: пропускаем служебные страницы chrome://.
     const pages = browser.contexts()[0]?.pages() || [];
     const page = pages.find(p => /^https?:/.test(p.url()))
@@ -742,6 +746,8 @@ https://app.example.com/login?user=$RUSTGUAC_USERNAME&pass=$RUSTGUAC_PASSWORD
 | `$RUSTGUAC_PASSWORD` | Пароль из записи (в URL-кодировке) |
 
 Это удобно для систем, принимающих учётные данные в параметрах URL (например, некоторые веб-консоли IPMI/KVM).
+
+Заполненный URL получает только браузер. Список сессий, ответ на подключение и журнал показывают URL в том виде, в каком он записан, вместе с подстановками. В режиме хоста заполненный URL по-прежнему есть в командной строке Chromium, которую могут прочитать другие локальные учётные записи на машине с rustguac, а пользователь может увидеть пароль в строке запроса, если доберётся до адресной строки; там, где это важно, для паролей лучше использовать автозаполнение или скрипт входа.
 
 ## SSH-туннели для веб-сессий
 

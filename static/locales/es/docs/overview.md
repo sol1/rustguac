@@ -1,5 +1,5 @@
 ---
-source_sha256: 11904f5d04ff05267b982230ee098488ffa066976dbc19c83b2d2723e81ac463
+source_sha256: cab8b9038037fd799836332eb0c5b7d7a3fabba928b4ed8e25ba6725bc6be363
 ---
 
 # Descripción general
@@ -187,7 +187,7 @@ Cada salto admite credenciales independientes (usuario + contraseña o clave pri
 | 443 | HTTPS de rustguac (predeterminado con TLS) |
 | 8089 | HTTP de rustguac (cuando TLS está desactivado) |
 | 4822 | guacd (TLS, solo loopback) |
-| 6000-6099 | Pantallas Xvnc (`:100`-`:199`, internas) |
+| 6000-6099 | Pantallas Xvnc (`:100`-`:199`, internas, en `127.0.0.2`) |
 
 ## Estructura del proyecto
 

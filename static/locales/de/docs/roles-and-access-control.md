@@ -1,5 +1,5 @@
 ---
-source_sha256: 8b1cdcad37ae175938a57d44040f5f107fbc3f6e9c52ed1f36b83512e57471d7
+source_sha256: 70175572f9265c9c02531ad3c99d8810b5b3e26f31050deb1704a2eb4721d16b
 ---
 
 # Rollen und Zugriffssteuerung
@@ -29,7 +29,7 @@ Die Berechtigungen und was sie erlauben:
 | `folders.manage_access` | Ändern, wer einen Ordner öffnen darf (wer diese Berechtigung hat, kann sich selbst jeden Ordner freigeben) |
 | `connections.unrestricted` | Ad-hoc- und Link-Sitzungen umgehen die [Ad-hoc-Richtlinie](api.md#post-apisessions) |
 | `sessions.view_all` | Sitzungen beliebiger Benutzer sehen, deren Vorschaubilder abrufen und sie beenden |
-| `sessions.shadow` | Die Sitzung eines anderen Benutzers mitsteuern |
+| `sessions.shadow` | Die Sitzung eines anderen Benutzers mitsteuern und ihre Freigabe-Links sehen |
 | `recordings.delete` | Aufzeichnungen löschen |
 | `admin.users` | Benutzer und die für sie ausgestellten API-Token verwalten. Wer für jemanden ein Token erstellt, kann als diese Person handeln (siehe unten); vergeben Sie diese Berechtigung also nur an Personen, denen Sie zutrauen würden, sich als jeder Benutzer anzumelden, der nicht mehr Rechte hat als sie selbst |
 | `admin.roles` | Rollen von Benutzern festlegen und Gruppe-zu-Rolle-Zuordnungen ansehen (zum Ändern ist jede Berechtigung nötig) |

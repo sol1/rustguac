@@ -1,5 +1,5 @@
 ---
-source_sha256: 8298d95cf66454e1dd8c2cf8be9d9fc2c96fa479eef4598b82bc8b94ebe71c82
+source_sha256: 997cad0cd3c317560688d020bef71a9e4d73deea6a070207ee9449914eccd637
 ---
 
 # Sesiones de navegador web
@@ -473,7 +473,7 @@ Un script de inicio de sesión es un ejecutable del servidor que se conecta a la
 ### Cómo funciona
 
 1. La entrada de Conexiones especifica un nombre de archivo `login_script` (p. ej., `portal-login.js`)
-2. Cuando se inicia la sesión, Chromium se lanza con `--remote-debugging-port={cdp_port}`
+2. Cuando se inicia la sesión, Chromium se lanza con `--remote-debugging-port={cdp_port}`. Al script se le indica dónde encontrarlo: en modo host es el propio Chromium, en `127.0.0.1`; en modo contenedor es un relé en la dirección de loopback propia de rustguac, `127.0.0.2`
 3. Cuando Chromium está listo, rustguac lanza el script como proceso hijo
 4. El script se conecta a Chromium por CDP, realiza la automatización y termina
 5. El usuario ve la automatización en directo (todo ocurre en la pantalla VNC) y toma el control de la sesión autenticada
@@ -485,6 +485,7 @@ Un script de inicio de sesión es un ejecutable del servidor que se conecta a la
 | Variable | Descripción |
 |----------|-------------|
 | `DISPLAY` | Número de pantalla X (p. ej., `:100`) |
+| `RUSTGUAC_CDP_HOST` | Dirección del punto de acceso del Chrome DevTools Protocol: `127.0.0.1` en modo host, `127.0.0.2` en modo contenedor |
 | `RUSTGUAC_CDP_PORT` | Puerto del Chrome DevTools Protocol (p. ej., `9200`) |
 | `RUSTGUAC_URL` | URL de destino |
 | `RUSTGUAC_USERNAME` | Nombre de usuario (cadena vacía si no está configurado) |
@@ -500,6 +501,7 @@ Las credenciales también se envían como JSON por stdin, lo que es más seguro 
   "username": "operator@example.com",
   "password": "secret",
   "url": "https://app.example.com",
+  "cdp_host": "127.0.0.1",
   "cdp_port": 9200,
   "session_id": "550e8400-e29b-41d4-a716-446655440000"
 }
@@ -537,6 +539,7 @@ async function getCredentials() {
         try {
             const creds = JSON.parse(stdinData);
             return {
+                cdpHost:  creds.cdp_host || '127.0.0.1',
                 cdpPort:  creds.cdp_port,
                 url:      creds.url,
                 username: creds.username,
@@ -547,6 +550,7 @@ async function getCredentials() {
         }
     }
     return {
+        cdpHost:  process.env.RUSTGUAC_CDP_HOST || '127.0.0.1',
         cdpPort:  parseInt(process.env.RUSTGUAC_CDP_PORT, 10),
         url:      process.env.RUSTGUAC_URL || '',
         username: process.env.RUSTGUAC_USERNAME || '',
@@ -571,8 +575,8 @@ function readStdin() {
 
 // ── Conectarse al CDP de Chromium con reintentos ──────────────────────────────
 
-async function connectCDP(port, timeoutMs = 15000) {
-    const url = `http://127.0.0.1:${port}`;
+async function connectCDP(host, port, timeoutMs = 15000) {
+    const url = `http://${host}:${port}`;
     const deadline = Date.now() + timeoutMs;
     let lastErr;
     while (Date.now() < deadline) {
@@ -595,8 +599,8 @@ async function main() {
         process.exit(1);
     }
 
-    console.log(`[login] Connecting to CDP on port ${creds.cdpPort}...`);
-    const browser = await connectCDP(creds.cdpPort);
+    console.log(`[login] Connecting to CDP on ${creds.cdpHost}:${creds.cdpPort}...`);
+    const browser = await connectCDP(creds.cdpHost, creds.cdpPort);
     // La pestaña de la sesión. Chromium también puede listar páginas internas chrome://,
     // que el usuario nunca ve, así que se omiten.
     const pages = browser.contexts()[0]?.pages() || [];
@@ -743,6 +747,8 @@ https://app.example.com/login?user=$RUSTGUAC_USERNAME&pass=$RUSTGUAC_PASSWORD
 | `$RUSTGUAC_PASSWORD` | Contraseña de la entrada (codificada para URL) |
 
 Esto es útil para aplicaciones que aceptan credenciales como parámetros de URL (p. ej., algunas consolas web IPMI/KVM).
+
+Solo el navegador recibe la URL rellenada. La lista de sesiones, la respuesta de la conexión y el registro muestran la URL tal como está escrita, con los marcadores. En modo host la URL rellenada sigue estando en la línea de comandos de Chromium, que otras cuentas locales de la máquina de rustguac pueden leer, y el usuario puede ver una contraseña en la consulta si llega a la barra de direcciones; donde eso importe, usa mejor el autorrelleno o un script de inicio de sesión para las contraseñas.
 
 ## Túneles SSH para sesiones web
 

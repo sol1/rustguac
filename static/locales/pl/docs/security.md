@@ -1,5 +1,5 @@
 ---
-source_sha256: 33a9fdaa6bea5583e3d76324d1e82860f2d6362297d7247035ca729794ab9485
+source_sha256: 6c0042d56b5d573f3c78e9151933cc6c698f54550f1b27249e99f37bd0fa03f5
 ---
 
 # Bezpieczeństwo
@@ -73,6 +73,8 @@ Co obejmuje każda lista:
 | `rdp_allowed_networks` | Cele RDP |
 | `vnc_allowed_networks` | Cele VNC i SPICE. W przypadku sesji ad hoc tworzonych przez użytkowników niebędących administratorami także adres URL API Proxmox VE oraz proxy SPICE zwracane przez Proxmox |
 | `web_allowed_networks` | Host w początkowym adresie URL sesji webowej |
+
+Własny adres pętli zwrotnej rustguac, `127.0.0.2`, nigdy nie jest celem, niezależnie od list. Serwery VNC przeglądarek sesji webowych, przekaźniki DevTools dla skryptów logowania w trybie kontenerowym i tunele hostów pośrednich nasłuchują tam zamiast na `127.0.0.1`, więc żadnej sesji nie można skierować na przeglądarkę ani tunel innego użytkownika. Nie uruchamiaj niczego innego na `127.0.0.2` na maszynie z rustguac.
 
 Hosty pośrednie i klastry Proxmox we wpisach połączeń oraz w sesjach tworzonych przez administratorów nie są sprawdzane: konfigurują je administratorzy, a bastiony i klastry często znajdują się poza sieciami docelowymi. Dodatkowe kontrole uniemożliwiają użytkownikowi z rolą poweruser wykorzystanie sesji ad hoc lub sondowania klucza hosta do łączenia się z dowolnymi adresami.
 

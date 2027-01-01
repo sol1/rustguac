@@ -1,5 +1,5 @@
 ---
-source_sha256: 33a9fdaa6bea5583e3d76324d1e82860f2d6362297d7247035ca729794ab9485
+source_sha256: 6c0042d56b5d573f3c78e9151933cc6c698f54550f1b27249e99f37bd0fa03f5
 ---
 
 # Sicherheit
@@ -73,6 +73,8 @@ Was jede Liste abdeckt:
 | `rdp_allowed_networks` | RDP-Ziele |
 | `vnc_allowed_networks` | VNC- und SPICE-Ziele. Bei Ad-hoc-Sitzungen von Nicht-Admins außerdem die Proxmox-VE-API-URL und der SPICE-Proxy, den Proxmox zurückgibt |
 | `web_allowed_networks` | Der Host in der Start-URL einer Websitzung |
+
+rustguacs eigene Loopback-Adresse, `127.0.0.2`, ist nie ein Ziel, unabhängig von den Listen. Die VNC-Server der Browser von Web-Sitzungen, die DevTools-Relays für Anmeldeskripte im Container-Modus und Jump-Host-Tunnel lauschen dort statt auf `127.0.0.1`, sodass keine Sitzung auf den Browser oder Tunnel eines anderen Benutzers zeigen kann. Betreiben Sie auf einem rustguac-Rechner nichts anderes auf `127.0.0.2`.
 
 Jump-Hosts und Proxmox-Cluster in Verbindungseinträgen und in von Admins erstellten Sitzungen werden nicht geprüft: Admins konfigurieren sie, und Bastion-Hosts und Cluster liegen häufig außerhalb der Zielnetze. Die zusätzlichen Prüfungen verhindern, dass ein poweruser über eine Ad-hoc-Sitzung oder die Hostschlüssel-Abfrage beliebige Adressen erreicht.
 

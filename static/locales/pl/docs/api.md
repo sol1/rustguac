@@ -1,5 +1,5 @@
 ---
-source_sha256: 039affeac8f19f6d387f07da69b56651ebae40eac2a4397781800eb3f7fe59be
+source_sha256: 72f83a9b5d21b1e4ccf5511b12bb04c0d862fc24c096270662ca45152b8ba8ff
 ---
 
 # Dokumentacja API
@@ -345,7 +345,7 @@ Token potrzebuje uprawnienia `VM.Console` (oraz `VM.Audit` do automatycznego wyk
 - `ws_url` to surowy endpoint WebSocket dla własnego klienta.
 - `share_url` występuje tylko wtedy, gdy udostępnianie jest dozwolone; jego `token` pozwala drugiemu widzowi **dołączyć** do aktywnej sesji ze sterowaniem klawiaturą, myszą i schowkiem (nie jest to dostęp właściciela).
 - `share_url_readonly` występuje zawsze wtedy, gdy występuje `share_url`. Dołącza do tej samej sesji tylko do oglądania: guacd ignoruje wejście z klawiatury, myszy i schowka tego uczestnika. Jest to osobny token, więc odbiorca nie może zamienić go w link ze sterowaniem.
-- Oba adresy udostępniania są pokazywane tylko twórcy sesji i administratorom.
+- Oba adresy udostępniania są pokazywane tylko twórcy sesji i użytkownikom, którzy mogą sterować sesjami innych (`sessions.shadow`, które mają administratorzy). Samo `sessions.view_all` wyświetla sesję bez nich.
 
 ### Tworzenie sesji dla innej osoby
 

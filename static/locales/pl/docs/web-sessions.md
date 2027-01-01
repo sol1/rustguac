@@ -1,5 +1,5 @@
 ---
-source_sha256: 8298d95cf66454e1dd8c2cf8be9d9fc2c96fa479eef4598b82bc8b94ebe71c82
+source_sha256: 997cad0cd3c317560688d020bef71a9e4d73deea6a070207ee9449914eccd637
 ---
 
 # Sesje przeglądarki internetowej
@@ -473,7 +473,7 @@ Skrypt logowania to plik wykonywalny po stronie serwera, który łączy się z j
 ### Jak to działa
 
 1. Wpis w Połączeniach określa nazwę pliku `login_script` (np. `portal-login.js`)
-2. Przy starcie sesji Chromium jest uruchamiane z `--remote-debugging-port={cdp_port}`
+2. Przy starcie sesji Chromium jest uruchamiane z `--remote-debugging-port={cdp_port}`. Skrypt dostaje informację, gdzie go znaleźć: w trybie hosta to samo Chromium, na `127.0.0.1`; w trybie kontenerowym przekaźnik na własnym adresie pętli zwrotnej rustguac, `127.0.0.2`
 3. Gdy Chromium jest gotowe, rustguac uruchamia skrypt jako proces potomny
 4. Skrypt łączy się z Chromium przez CDP, wykonuje automatyzację i kończy działanie
 5. Użytkownik ogląda automatyzację na żywo (wszystko dzieje się na ekranie VNC) i przejmuje zalogowaną sesję
@@ -485,6 +485,7 @@ Skrypt logowania to plik wykonywalny po stronie serwera, który łączy się z j
 | Zmienna | Opis |
 |----------|-------------|
 | `DISPLAY` | Numer ekranu X (np. `:100`) |
+| `RUSTGUAC_CDP_HOST` | Adres punktu końcowego Chrome DevTools Protocol: `127.0.0.1` w trybie hosta, `127.0.0.2` w trybie kontenerowym |
 | `RUSTGUAC_CDP_PORT` | Port Chrome DevTools Protocol (np. `9200`) |
 | `RUSTGUAC_URL` | Docelowy adres URL |
 | `RUSTGUAC_USERNAME` | Nazwa użytkownika (pusty ciąg, jeśli nie ustawiono) |
@@ -500,6 +501,7 @@ Dane logowania są również przekazywane jako JSON na stdin, co jest bezpieczni
   "username": "operator@example.com",
   "password": "secret",
   "url": "https://app.example.com",
+  "cdp_host": "127.0.0.1",
   "cdp_port": 9200,
   "session_id": "550e8400-e29b-41d4-a716-446655440000"
 }
@@ -537,6 +539,7 @@ async function getCredentials() {
         try {
             const creds = JSON.parse(stdinData);
             return {
+                cdpHost:  creds.cdp_host || '127.0.0.1',
                 cdpPort:  creds.cdp_port,
                 url:      creds.url,
                 username: creds.username,
@@ -547,6 +550,7 @@ async function getCredentials() {
         }
     }
     return {
+        cdpHost:  process.env.RUSTGUAC_CDP_HOST || '127.0.0.1',
         cdpPort:  parseInt(process.env.RUSTGUAC_CDP_PORT, 10),
         url:      process.env.RUSTGUAC_URL || '',
         username: process.env.RUSTGUAC_USERNAME || '',
@@ -571,8 +575,8 @@ function readStdin() {
 
 // ── Połączenie z CDP Chromium z ponawianiem ──────────────────────────────
 
-async function connectCDP(port, timeoutMs = 15000) {
-    const url = `http://127.0.0.1:${port}`;
+async function connectCDP(host, port, timeoutMs = 15000) {
+    const url = `http://${host}:${port}`;
     const deadline = Date.now() + timeoutMs;
     let lastErr;
     while (Date.now() < deadline) {
@@ -595,8 +599,8 @@ async function main() {
         process.exit(1);
     }
 
-    console.log(`[login] Connecting to CDP on port ${creds.cdpPort}...`);
-    const browser = await connectCDP(creds.cdpPort);
+    console.log(`[login] Connecting to CDP on ${creds.cdpHost}:${creds.cdpPort}...`);
+    const browser = await connectCDP(creds.cdpHost, creds.cdpPort);
     // Karta sesji. Chromium może wymieniać także wewnętrzne strony chrome://,
     // których użytkownik nigdy nie widzi, więc należy je pominąć.
     const pages = browser.contexts()[0]?.pages() || [];
@@ -743,6 +747,8 @@ https://app.example.com/login?user=$RUSTGUAC_USERNAME&pass=$RUSTGUAC_PASSWORD
 | `$RUSTGUAC_PASSWORD` | Hasło wpisu (zakodowane jak w URL) |
 
 Przydaje się to dla aplikacji przyjmujących dane logowania jako parametry adresu URL (np. niektóre webowe konsole IPMI/KVM).
+
+Tylko przeglądarka dostaje wypełniony adres URL. Lista sesji, odpowiedź na połączenie i log pokazują adres URL w zapisanej postaci, razem z symbolami zastępczymi. W trybie hosta wypełniony adres URL nadal jest w wierszu poleceń Chromium, który mogą odczytać inne lokalne konta na maszynie z rustguac, a użytkownik może zobaczyć hasło w zapytaniu, jeśli dotrze do paska adresu; tam, gdzie to ważne, do haseł lepiej użyć autouzupełniania lub skryptu logowania.
 
 ## Tunele SSH dla sesji webowych
 

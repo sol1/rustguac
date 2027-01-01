@@ -1,5 +1,5 @@
 ---
-source_sha256: 039affeac8f19f6d387f07da69b56651ebae40eac2a4397781800eb3f7fe59be
+source_sha256: 72f83a9b5d21b1e4ccf5511b12bb04c0d862fc24c096270662ca45152b8ba8ff
 ---
 
 # Referencia de la API
@@ -345,7 +345,7 @@ El token necesita `VM.Console` (y `VM.Audit` para la detección automática del 
 - `ws_url` es el endpoint WebSocket sin procesar para un cliente propio.
 - `share_url` solo está presente cuando se permite compartir; su `token` permite a un segundo espectador **unirse** a una sesión activa con control de teclado, ratón y portapapeles (no es acceso de propietario).
 - `share_url_readonly` está presente siempre que lo esté `share_url`. Se une a la misma sesión solo para ver: guacd ignora la entrada de teclado, ratón y portapapeles de ese participante. Es un token distinto, así que el destinatario no puede convertirlo en el enlace con control.
-- Ambas URL de compartición solo se muestran al creador de la sesión y a los admins.
+- Ambas URL de compartición solo se muestran al creador de la sesión y a los usuarios que pueden controlar sesiones de otros (`sessions.shadow`, que tienen los admins). `sessions.view_all` por sí solo lista la sesión sin ellas.
 
 ### Crear una sesión para otra persona
 

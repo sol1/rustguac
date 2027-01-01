@@ -1,5 +1,5 @@
 ---
-source_sha256: 8b1cdcad37ae175938a57d44040f5f107fbc3f6e9c52ed1f36b83512e57471d7
+source_sha256: 70175572f9265c9c02531ad3c99d8810b5b3e26f31050deb1704a2eb4721d16b
 ---
 
 # Roles y control de acceso
@@ -29,7 +29,7 @@ Los permisos y lo que permiten:
 | `folders.manage_access` | Cambiar quién puede abrir una carpeta (quien tenga este permiso puede darse acceso a cualquier carpeta) |
 | `connections.unrestricted` | Las sesiones ad hoc y por enlace omiten la [política ad hoc](api.md#post-apisessions) |
 | `sessions.view_all` | Ver, obtener la miniatura y finalizar la sesión de cualquiera |
-| `sessions.shadow` | Controlar la sesión de otra persona |
+| `sessions.shadow` | Controlar la sesión de otra persona y ver sus enlaces de compartición |
 | `recordings.delete` | Eliminar grabaciones |
 | `admin.users` | Gestionar usuarios y los tokens de API emitidos para ellos. Crear un token para alguien te permite actuar como esa persona (ver más abajo), así que concédelo solo a quien confiarías para iniciar sesión como cualquier usuario que no tenga más permisos que él |
 | `admin.roles` | Asignar roles a los usuarios y ver las asignaciones de grupo a rol (cambiarlas requiere todos los permisos) |

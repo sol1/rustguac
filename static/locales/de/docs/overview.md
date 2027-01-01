@@ -1,5 +1,5 @@
 ---
-source_sha256: 11904f5d04ff05267b982230ee098488ffa066976dbc19c83b2d2723e81ac463
+source_sha256: cab8b9038037fd799836332eb0c5b7d7a3fabba928b4ed8e25ba6725bc6be363
 ---
 
 # Überblick
@@ -187,7 +187,7 @@ Jeder Hop unterstützt eigene Anmeldedaten (Benutzername + Passwort oder private
 | 443 | rustguac HTTPS (Standard mit TLS) |
 | 8089 | rustguac HTTP (wenn TLS deaktiviert ist) |
 | 4822 | guacd (TLS, nur Loopback) |
-| 6000-6099 | Xvnc-Anzeigen (`:100`-`:199`, intern) |
+| 6000-6099 | Xvnc-Anzeigen (`:100`-`:199`, intern, auf `127.0.0.2`) |
 
 ## Projektstruktur
 

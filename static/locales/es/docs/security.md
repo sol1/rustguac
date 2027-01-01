@@ -1,5 +1,5 @@
 ---
-source_sha256: 33a9fdaa6bea5583e3d76324d1e82860f2d6362297d7247035ca729794ab9485
+source_sha256: 6c0042d56b5d573f3c78e9151933cc6c698f54550f1b27249e99f37bd0fa03f5
 ---
 
 # Seguridad
@@ -73,6 +73,8 @@ Qué cubre cada lista:
 | `rdp_allowed_networks` | Destinos RDP |
 | `vnc_allowed_networks` | Destinos VNC y SPICE. En las sesiones ad hoc de usuarios que no son admin, también la URL de la API de Proxmox VE y el proxy SPICE que devuelve Proxmox |
 | `web_allowed_networks` | El host de la URL inicial de una sesión web |
+
+La dirección de loopback propia de rustguac, `127.0.0.2`, nunca es un destino, digan lo que digan las listas. Los servidores VNC de los navegadores de las sesiones web, los relés de DevTools para los scripts de inicio de sesión en modo contenedor y los túneles de hosts de salto escuchan ahí en lugar de en `127.0.0.1`, así que ninguna sesión puede apuntar al navegador o al túnel de otro usuario. No ejecutes nada más en `127.0.0.2` en una máquina con rustguac.
 
 Los hosts de salto y los clústeres de Proxmox de las entradas de conexión, y de las sesiones creadas por admins, no se comprueban: los configuran los admins, y los bastiones y clústeres suelen estar fuera de las redes de destino. Las comprobaciones adicionales impiden que un poweruser use una sesión ad hoc o la consulta de la clave de host para llegar a direcciones arbitrarias.
 

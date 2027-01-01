@@ -1,5 +1,5 @@
 ---
-source_sha256: 039affeac8f19f6d387f07da69b56651ebae40eac2a4397781800eb3f7fe59be
+source_sha256: 72f83a9b5d21b1e4ccf5511b12bb04c0d862fc24c096270662ca45152b8ba8ff
 ---
 
 # API-Referenz
@@ -345,7 +345,7 @@ Das Token benötigt `VM.Console` (und `VM.Audit` für die automatische Knotenerk
 - `ws_url` ist der rohe WebSocket-Endpunkt für einen eigenen Client.
 - `share_url` ist nur vorhanden, wenn Teilen erlaubt ist; sein `token` lässt einen zweiten Betrachter einer aktiven Sitzung mit Steuerung von Tastatur, Maus und Zwischenablage **beitreten** (es ist kein Eigentümerzugriff).
 - `share_url_readonly` ist immer dann vorhanden, wenn `share_url` vorhanden ist. Damit tritt man derselben Sitzung nur zum Ansehen bei: guacd ignoriert die Tastatur-, Maus- und Zwischenablage-Eingaben dieses Teilnehmers. Es ist ein eigenes Token, sodass der Empfänger es nicht in den Steuerungslink umwandeln kann.
-- Beide Freigabe-URLs werden nur dem Ersteller der Sitzung und Admins angezeigt.
+- Beide Freigabe-URLs werden nur dem Ersteller der Sitzung und Benutzern angezeigt, die Sitzungen anderer mitsteuern dürfen (`sessions.shadow`, das Admins haben). `sessions.view_all` allein listet die Sitzung ohne sie.
 
 ### Eine Sitzung für jemand anderen anlegen
 

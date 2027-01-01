@@ -1,5 +1,5 @@
 ---
-source_sha256: 11904f5d04ff05267b982230ee098488ffa066976dbc19c83b2d2723e81ac463
+source_sha256: cab8b9038037fd799836332eb0c5b7d7a3fabba928b4ed8e25ba6725bc6be363
 ---
 
 # Przegląd
@@ -187,7 +187,7 @@ Każdy skok obsługuje niezależne dane logowania (nazwa użytkownika + hasło l
 | 443 | rustguac HTTPS (domyślnie z TLS) |
 | 8089 | rustguac HTTP (gdy TLS jest wyłączony) |
 | 4822 | guacd (TLS, tylko loopback) |
-| 6000-6099 | Ekrany Xvnc (`:100`-`:199`, wewnętrzne) |
+| 6000-6099 | Ekrany Xvnc (`:100`-`:199`, wewnętrzne, na `127.0.0.2`) |
 
 ## Struktura projektu
 
