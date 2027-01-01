@@ -55,6 +55,8 @@ Credential variables are expanded at connect time in the following entry fields:
 
 VDI entries that auto-derive credentials (the default for images that honour `VDI_USERNAME`/`VDI_PASSWORD`) do not need credential variables. They only apply when an admin has set explicit `container_username` / `container_password` overrides for an image with a baked-in account.
 
+Your values are sent to the host the entry names when you connect, so they are only as safe as the people who can edit that entry: anyone with `connections.edit` (or write access to the Vault path) decides where an entry connects. Keep variables for credentials you would type into that host anyway, and give `connections.edit` only to people you trust with them (see [Roles and access control](roles-and-access-control.md)).
+
 ### Ad-hoc connections
 
 **Connect to a host** (beside the search box on every page) (poweruser and up) accepts your own variables in its credential fields, so an SSH key you use everywhere is one pick rather than a paste: choose `$my_ssh_key` from the list under the private key field, or type a name the username field suggests. Only the variable names reach the browser; the server resolves them from your My Credentials when connecting, exactly as for a saved entry, and a name you have not set is reported before anything connects.

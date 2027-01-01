@@ -1306,18 +1306,21 @@ impl SessionManager {
             Vec::new()
         };
         // rustguac dials the first jump host itself, so for an untrusted
-        // caller it is fenced by the SSH allowlist like any SSH target, and
-        // pinned to the checked address. Later hops are dialled from inside
-        // the chain and resolve from the bastion's point of view.
+        // caller it is fenced by the SSH allowlist like any SSH target. For
+        // everyone it is pinned to one checked address and may not be
+        // rustguac's own (audit 2027-01, P6). Later hops are dialled from
+        // inside the chain and resolve from the bastion's point of view.
         let mut jump_hops = jump_hops;
-        if let Some(first) = jump_hops.first_mut().filter(|_| fence_all_targets) {
-            let ip = allowed_address(
-                &first.hostname,
-                first.port,
-                &self.config.ssh_allowed_networks,
-            )
-            .await
-            .map_err(|e| SessionError::ValidationError(format!("jump host: {e}")))?;
+        if let Some(first) = jump_hops.first_mut() {
+            let anywhere = ["0.0.0.0/0".to_string(), "::/0".to_string()];
+            let networks: &[String] = if fence_all_targets {
+                &self.config.ssh_allowed_networks
+            } else {
+                &anywhere
+            };
+            let ip = allowed_address(&first.hostname, first.port, networks)
+                .await
+                .map_err(|e| SessionError::ValidationError(format!("jump host: {e}")))?;
             first.hostname = dial_host(ip);
         }
         // Tunnels the Proxmox branch establishes in-branch (PVE API + SPICE

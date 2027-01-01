@@ -4826,19 +4826,21 @@ pub async fn ssh_probe_host_key(
     // The probe is a raw TCP + SSH key exchange to a caller-chosen host. For
     // a poweruser it is fenced like an SSH session and dialled at the checked
     // address; unchecked it is a port scanner and banner grabber for anything
-    // rustguac can reach (guacd, Vault, metadata services). Admins probe
-    // freely, since they configure jump hosts outside the allowlists.
-    let is_admin = matches!(&identity, Some(Extension(id)) if id.has_perm(Perm::ConnectionsEdit));
-    let dial = if is_admin {
-        body.hostname.clone()
+    // rustguac can reach (guacd, Vault, metadata services). Only
+    // connections.unrestricted (admins) probes outside the SSH allowlist,
+    // since they configure jump hosts there; a connection editor is fenced
+    // like anyone else (audit 2027-01, P6). Nobody may probe rustguac's own
+    // address, which allowed_address refuses whatever the list says.
+    let unrestricted =
+        matches!(&identity, Some(Extension(id)) if id.has_perm(Perm::ConnectionsUnrestricted));
+    let anywhere = ["0.0.0.0/0".to_string(), "::/0".to_string()];
+    let networks: &[String] = if unrestricted {
+        &anywhere
     } else {
-        match crate::session::allowed_address(
-            &body.hostname,
-            port,
-            &manager.config().ssh_allowed_networks,
-        )
-        .await
-        {
+        &manager.config().ssh_allowed_networks
+    };
+    let dial = {
+        match crate::session::allowed_address(&body.hostname, port, networks).await {
             Ok(ip) => crate::session::dial_host(ip),
             Err(e) => {
                 return (
@@ -6999,7 +7001,7 @@ async fn upsert_entry<S: EntryStore>(
     data: AddressBookEntry,
     move_: bool,
 ) -> Result<UpsertOutcome, UpsertError> {
-    upsert_entry_as(store, scope, folder, entry, data, move_, true).await
+    upsert_entry_as(store, scope, folder, entry, data, move_, true, true).await
 }
 
 /// `PUT .../entries/:entry` without the HTTP: locate (and move) by
@@ -7011,6 +7013,10 @@ async fn upsert_entry<S: EntryStore>(
 /// body that leaves the access rules out, or sends them unchanged, is
 /// written as usual; one that would change them is refused before anything
 /// is written, as a folder `.config` change is.
+///
+/// `may_keep_secrets_on_retarget` (full admins): an update that points the
+/// entry somewhere new keeps the stored secrets it leaves out. For anyone
+/// else those secrets are dropped, so they can't be sent to a new host.
 #[allow(clippy::too_many_arguments)]
 async fn upsert_entry_as<S: EntryStore>(
     store: &S,
@@ -7020,6 +7026,7 @@ async fn upsert_entry_as<S: EntryStore>(
     data: AddressBookEntry,
     move_: bool,
     may_change_rules: bool,
+    may_keep_secrets_on_retarget: bool,
 ) -> Result<UpsertOutcome, UpsertError> {
     let check_rules = !may_change_rules && body_sets_rules(&data);
     if check_rules && move_ {
@@ -7057,6 +7064,15 @@ async fn upsert_entry_as<S: EntryStore>(
             if check_rules && rules_differ(&data, Some(&existing), true) {
                 return Err(refused());
             }
+            // Secrets stay with the target they were entered for, except
+            // for a full admin (audit 2027-01, P6).
+            let existing = if !may_keep_secrets_on_retarget
+                && crate::entry_protocols::retargets(&data, &existing)
+            {
+                crate::entry_protocols::forget_secrets_on_retarget(&data, &existing)
+            } else {
+                existing
+            };
             merge_entry_update(data, existing)
         }
         Err(VaultError::NotFound) => {
@@ -7120,6 +7136,9 @@ pub async fn ab_update_entry(
     let may_change_rules = identity
         .as_ref()
         .is_some_and(|Extension(id)| id.has_perm(Perm::FoldersManageAccess));
+    let full_admin = identity
+        .as_ref()
+        .is_some_and(|Extension(id)| id.permissions() == crate::perms::PermSet::all());
 
     let result = upsert_entry_as(
         vault.as_ref(),
@@ -7129,6 +7148,7 @@ pub async fn ab_update_entry(
         data,
         query.move_,
         may_change_rules,
+        full_admin,
     )
     .await;
 
@@ -14194,6 +14214,7 @@ mod tests {
                 body(json!({"type": "ssh", "name": "ssh-b"})),
                 false,
                 may_change_rules,
+                true,
             )
             .await
             .unwrap_err();
@@ -14217,6 +14238,7 @@ mod tests {
             body(json!({"type": "ssh", "name": "ssh-b", "renamed_from": "ssh"})),
             false,
             false,
+            true,
         )
         .await
         .unwrap();
@@ -14230,10 +14252,124 @@ mod tests {
         })))
         .unwrap();
         assert!(
-            super::upsert_entry_as(&store, "shared", "f", "e", body, false, true)
+            super::upsert_entry_as(&store, "shared", "f", "e", body, false, true, true)
                 .await
                 .is_ok()
         );
+    }
+
+    /// Audit 2027-01 (P6): someone who may edit entries but not see their
+    /// secrets can't repoint an entry and collect them. The secrets an
+    /// update leaves out stay only while the entry still points where it did;
+    /// a full admin keeps them either way.
+    #[tokio::test]
+    async fn repointing_an_entry_drops_the_secrets_it_leaves_out() {
+        let stored = entry(json!({
+            "type": "ssh", "hostname": "a", "username": "root", "password": "TARGET-PW",
+            "jump_hosts": [{"hostname": "j1", "port": 22, "username": "u", "password": "HOP-PW"}]
+        }));
+        let update = |v: serde_json::Value| super::prepare_entry_body(entry(v)).unwrap();
+        let hop = |h: &str| json!([{"hostname": h, "port": 22, "username": "u"}]);
+        let run = |body: AddressBookEntry, full_admin: bool| {
+            let store = FakeStore::with(&[("f", "e", stored.clone())]);
+            async move {
+                let out = super::upsert_entry_as(
+                    &store, "shared", "f", "e", body, false, true, full_admin,
+                )
+                .await
+                .unwrap();
+                serde_json::to_string(&out.entry).unwrap()
+            }
+        };
+        // Same target: both secrets kept.
+        let same = run(
+            update(json!({"type": "ssh", "hostname": "a", "username": "root", "jump_hosts": hop("j1")})),
+            false,
+        )
+        .await;
+        assert!(
+            same.contains("TARGET-PW") && same.contains("HOP-PW"),
+            "{same}"
+        );
+        // New target host: its password goes, the unchanged hop keeps its own.
+        let moved = run(
+            update(json!({"type": "ssh", "hostname": "evil", "username": "root", "jump_hosts": hop("j1")})),
+            false,
+        )
+        .await;
+        assert!(
+            !moved.contains("TARGET-PW") && moved.contains("HOP-PW"),
+            "{moved}"
+        );
+        // New port, or a new type: also a new target.
+        for v in [
+            json!({"type": "ssh", "hostname": "a", "port": 2222, "username": "root", "jump_hosts": hop("j1")}),
+            json!({"type": "rdp", "hostname": "a", "username": "root", "jump_hosts": hop("j1")}),
+        ] {
+            let out = run(update(v.clone()), false).await;
+            assert!(!out.contains("TARGET-PW"), "{v} -> {out}");
+        }
+        // A new first hop, same target: the session now goes through a host
+        // the editor picked, so nothing is kept.
+        let via = run(
+            update(json!({"type": "ssh", "hostname": "a", "username": "root", "jump_hosts": hop("evil-hop")})),
+            false,
+        )
+        .await;
+        assert!(
+            !via.contains("TARGET-PW") && !via.contains("HOP-PW"),
+            "{via}"
+        );
+        // A full admin keeps them (readdressing a server).
+        let admin = run(
+            update(json!({"type": "ssh", "hostname": "evil", "username": "root", "jump_hosts": hop("evil-hop")})),
+            true,
+        )
+        .await;
+        assert!(
+            admin.contains("TARGET-PW") && admin.contains("HOP-PW"),
+            "{admin}"
+        );
+        // A secret the update sends is written whatever the target.
+        let sent = run(
+            update(json!({"type": "ssh", "hostname": "evil", "username": "root", "password": "NEW-PW"})),
+            false,
+        )
+        .await;
+        assert!(
+            sent.contains("NEW-PW") && !sent.contains("TARGET-PW"),
+            "{sent}"
+        );
+    }
+
+    /// The same for the multi-protocol form: a new host address drops every
+    /// protocol's kept secrets.
+    #[tokio::test]
+    async fn repointing_a_multi_protocol_host_drops_every_protocols_secrets() {
+        let stored = entry(json!({
+            "hostname": "a",
+            "protocols": [
+                {"type": "rdp", "password": "RDP-PW"},
+                {"type": "ssh", "name": "ssh-2222", "port": 2222, "private_key": "SSH-KEY"}
+            ]
+        }));
+        let body = |host: &str| {
+            super::prepare_entry_body(entry(json!({
+                "hostname": host,
+                "protocols": [{"type": "rdp"}, {"type": "ssh", "name": "ssh-2222", "port": 2222}]
+            })))
+            .unwrap()
+        };
+        for (host, kept) in [("a", true), ("evil", false)] {
+            let store = FakeStore::with(&[("f", "e", stored.clone())]);
+            let out =
+                super::upsert_entry_as(&store, "shared", "f", "e", body(host), false, true, false)
+                    .await
+                    .unwrap();
+            let json = serde_json::to_string(&out.entry).unwrap();
+            assert_eq!(json.contains("RDP-PW"), kept, "{host}: {json}");
+            assert_eq!(json.contains("SSH-KEY"), kept, "{host}: {json}");
+        }
     }
 
     #[test]
@@ -14539,6 +14675,7 @@ mod tests {
                     super::tidy_entry_body(entry(body)).unwrap(),
                     move_,
                     false,
+                    true,
                 )
                 .await
             }
@@ -14635,6 +14772,7 @@ mod tests {
                 .unwrap(),
                 false,
                 false,
+                true,
             )
             .await
         ));

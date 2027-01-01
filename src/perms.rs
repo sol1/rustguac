@@ -132,6 +132,7 @@ impl Perm {
         matches!(
             self,
             Perm::FoldersManageAccess
+                | Perm::ConnectionsEdit
                 | Perm::ConnectionsUnrestricted
                 | Perm::AdminUsers
                 | Perm::AdminRoles
@@ -233,6 +234,14 @@ pub fn role_perms(role: &str) -> PermSet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Audit 2027-01 (P6): an editor decides where entries connect, so the
+    /// stored and personal credentials they use can be steered; granting it
+    /// warns like the other near-admin permissions.
+    #[test]
+    fn connection_editing_is_sensitive() {
+        assert!(Perm::ConnectionsEdit.sensitive());
+    }
 
     /// The Admin page translates permission descriptions by key, with the
     /// English here as the fallback, so each must match word for word.

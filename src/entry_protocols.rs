@@ -604,6 +604,126 @@ pub fn keep_secrets(new: &mut Map<String, Value>, old: &Map<String, Value>) {
     }
 }
 
+/// The fields that decide where an entry connects. A stored secret belongs
+/// to the target it was entered for: when any of these changes, an update
+/// that leaves the secrets out does not carry them to the new target (see
+/// [`forget_secrets_on_retarget`]).
+pub const TARGET_KEYS: &[&str] = &[
+    "type",
+    "hostname",
+    "port",
+    "url",
+    "gateway_hostname",
+    "gateway_port",
+    "kdc_url",
+    "spice_proxy",
+    "proxmox_url",
+    "proxmox_node",
+    "proxmox_vmid",
+    "container_image",
+];
+
+/// Where each protocol of `e` connects: its [`TARGET_KEYS`] and its jump
+/// hops' addresses, with what it inherits from the host resolved.
+fn targets(e: &AddressBookEntry) -> Vec<Value> {
+    let (host, protocols) = e.split();
+    protocols
+        .iter()
+        .map(|p| match effective_of(&host, p).ok() {
+            Some(eff) => {
+                let m = to_map(&eff);
+                let mut t = Map::new();
+                for k in TARGET_KEYS {
+                    if let Some(v) = m.get(*k).filter(|v| !v.is_null()) {
+                        t.insert((*k).to_string(), v.clone());
+                    }
+                }
+                t.insert(
+                    "jump_hosts".into(),
+                    Value::Array(hop_addresses(m.get("jump_hosts"))),
+                );
+                Value::Object(t)
+            }
+            // Fields that don't resolve: treat as a target of its own.
+            None => Value::String(format!("unresolved:{}", p.name())),
+        })
+        .collect()
+}
+
+fn hop_addresses(hops: Option<&Value>) -> Vec<Value> {
+    let Some(Value::Array(hops)) = hops else {
+        return Vec::new();
+    };
+    hops.iter()
+        .map(|h| {
+            serde_json::json!([
+                h.get("hostname").cloned().unwrap_or(Value::Null),
+                h.get("port").cloned().unwrap_or(Value::Null)
+            ])
+        })
+        .collect()
+}
+
+/// Whether `new` connects anywhere `old` did not: a protocol whose target
+/// (type, host, port, URL, gateway, proxy, image or jump hops) is not one of
+/// the stored entry's.
+pub fn retargets(new: &AddressBookEntry, old: &AddressBookEntry) -> bool {
+    let before = targets(old);
+    targets(new).iter().any(|t| !before.contains(t))
+}
+
+/// `old` without the secrets an update of it to `new` must not keep,
+/// because `new` points somewhere else (audit 2027-01, P6): otherwise
+/// someone who may edit entries, but not see their secrets, could repoint
+/// an entry at a host they run and collect its password. Every host and
+/// protocol secret goes; a jump hop keeps its credentials and host key only
+/// where the hop at the same position still has the same address.
+pub fn forget_secrets_on_retarget(
+    new: &AddressBookEntry,
+    old: &AddressBookEntry,
+) -> AddressBookEntry {
+    let mut stored = Value::Object(to_map(old));
+    let fresh = Value::Object(to_map(new));
+    fn strip(level: &mut Map<String, Value>, new_level: Option<&Map<String, Value>>) {
+        for k in SECRET_KEYS {
+            level.remove(*k);
+        }
+        let new_hops = hop_addresses(new_level.and_then(|n| n.get("jump_hosts")));
+        if let Some(Value::Array(hops)) = level.get_mut("jump_hosts") {
+            let old_addresses = hop_addresses(Some(&Value::Array(hops.clone())));
+            for (i, hop) in hops.iter_mut().enumerate() {
+                let same = new_hops
+                    .get(i)
+                    .is_some_and(|a| Some(a) == old_addresses.get(i));
+                if let (false, Some(hop)) = (same, hop.as_object_mut()) {
+                    for k in ["password", "private_key", "host_key"] {
+                        hop.remove(k);
+                    }
+                }
+            }
+        }
+        level.remove("jump_password");
+        level.remove("jump_private_key");
+    }
+    let new_protocols: Vec<Map<String, Value>> = match fresh.get("protocols") {
+        Some(Value::Array(ps)) => ps.iter().filter_map(|p| p.as_object().cloned()).collect(),
+        _ => Vec::new(),
+    };
+    if let Value::Object(top) = &mut stored {
+        strip(top, fresh.as_object());
+        if let Some(Value::Array(ps)) = top.get_mut("protocols") {
+            for p in ps.iter_mut().filter_map(Value::as_object_mut) {
+                let name = p.get("name").or_else(|| p.get("type")).cloned();
+                let counterpart = new_protocols
+                    .iter()
+                    .find(|n| n.get("name").or_else(|| n.get("type")).cloned() == name);
+                strip(p, counterpart);
+            }
+        }
+    }
+    serde_json::from_value(stored).unwrap_or_else(|_| old.clone())
+}
+
 /// One level's own fields (the host's, or a protocol's overrides) as an
 /// admin's editor may see them: every secret replaced by a `has_<field>`
 /// flag (an empty one, which clears an inherited secret, is kept as it is),

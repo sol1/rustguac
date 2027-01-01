@@ -41,8 +41,10 @@ Admins can build their own roles from these permissions: **Admin > Roles**, the 
 
 | Template | Permissions | For |
 |---|---|---|
-| Connection editor | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Managing connections site wide, without folder access settings, reports, recordings or admin |
+| Connection editor | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Managing connections site wide, without folder access settings, reports, recordings or admin. See the note below on what an editor can reach |
 | Connect only | `connections.connect` | Contractors who only see the folders they're given and connect. Entries they use need stored or prompted credentials, since they can't save their own. |
+
+`connections.edit` is a sensitive permission: an editor can't read stored passwords and keys, but decides where entries connect. Folder default credentials are lent to any entry in the folder without credentials of its own, including one an editor creates, and an entry that uses [credential variables](credential-variables.md) sends each connecting user's values to the host it names. An editor who points an entry at a host they run receives those. Stored entry secrets are not carried to a new target: an update by anyone but a full admin that changes where an entry connects drops the secrets it leaves out (see [`PUT .../entries/:entry`](api.md)). Network allowlists still apply to entry targets, and rustguac's own address is refused everywhere. Give `connections.edit` only to people you would trust with the credentials the folders use.
 
 Rules that keep this safe:
 
