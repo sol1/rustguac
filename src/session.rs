@@ -1326,6 +1326,10 @@ impl SessionManager {
         let mut printing_enabled = false;
         let mut printing_method = None;
         let mut web_choice: Option<crate::web::WebChoice> = None;
+        // A web session's URL with its credential placeholders filled in:
+        // for the browser (and its login script) only. The session keeps,
+        // shows and logs the entry's URL as written (GHSA-6gqg-92j2-8w8w).
+        let mut web_browser_url: Option<String> = None;
 
         let (
             mut conn_params,
@@ -1955,13 +1959,14 @@ impl SessionManager {
 
                 tracing::info!(
                     session_id = %session_id,
-                    url = %url,
+                    url = %raw_url,
                     mode = choice.mode.as_str(),
                     browser = choice.browser.as_str(),
                     has_login_script = req.login_script.is_some(),
                     "Creating new web session"
                 );
                 web_choice = Some(choice);
+                web_browser_url = Some(url);
 
                 // Defer browser spawning — we may need to rewrite the URL
                 // if jump hosts are configured (tunnel gets set up below).
@@ -1990,7 +1995,7 @@ impl SessionManager {
                     params,
                     "localhost".into(),
                     String::new(),
-                    Some(url),
+                    Some(raw_url),
                     None, // browser spawned after tunnel setup
                     None,
                     None,
@@ -2318,7 +2323,9 @@ impl SessionManager {
             let choice = web_choice
                 .as_ref()
                 .expect("web sessions settle their mode before this");
-            let original_url = url.as_ref().unwrap();
+            let original_url = web_browser_url
+                .as_ref()
+                .expect("web sessions fill in their URL before this");
             let host_mode = choice.mode == crate::config::WebMode::Host;
             let mut tunnel_map = HashMap::new();
             let browser_url = match ssh_tunnels {
@@ -2333,8 +2340,7 @@ impl SessionManager {
                     let rewritten = format!("{}://{}{}", scheme, final_addr, path_and_query,);
                     tracing::info!(
                         session_id = %session_id,
-                        original_url = %original_url,
-                        rewritten_url = %rewritten,
+                        tunnel = %final_addr,
                         "Rewrote web session URL to use SSH tunnel"
                     );
                     rewritten
@@ -2461,7 +2467,7 @@ impl SessionManager {
                     bs.display(),
                     bs.cdp_host(),
                     cdp_port,
-                    url.as_deref().unwrap_or(""),
+                    web_browser_url.as_deref().unwrap_or(""),
                     req.username.as_deref(),
                     req.password.as_deref(),
                     &session_id.to_string(),

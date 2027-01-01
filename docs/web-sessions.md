@@ -744,6 +744,8 @@ https://app.example.com/login?user=$RUSTGUAC_USERNAME&pass=$RUSTGUAC_PASSWORD
 
 This is useful for applications that accept credentials as URL parameters (e.g., some IPMI/KVM web consoles).
 
+Only the browser gets the filled-in URL. The session list, the connect response and the log show the URL as written, placeholders included. In host mode the filled-in URL is still on Chromium's command line, which other local accounts on the rustguac machine can read, and the user can see a password in the query string if they reach the address bar; prefer autofill or a login script for passwords where that matters.
+
 ## SSH tunnels for web sessions
 
 Web sessions support [multi-hop SSH tunnel chains](overview.md#ssh-tunnel--jump-hosts) to reach targets on isolated networks. When jump hosts are configured, an SSH tunnel chain is established through the bastion hosts, and the final hop forwards to the URL's host and port. Then:

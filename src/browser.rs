@@ -251,7 +251,6 @@ impl BrowserManager {
             chromium_path = %self.chromium_path,
             display = %display_num,
             profile_dir = %profile_dir.display(),
-            url = %url,
             cdp_port = ?cdp_port,
             "Spawning Chromium"
         );
@@ -353,7 +352,6 @@ impl BrowserManager {
                 tracing::info!(
                     display = %display_num,
                     pid = ?child.id(),
-                    url = %url,
                     "Chromium process spawned"
                 );
                 child
