@@ -1,5 +1,5 @@
 ---
-source_sha256: 65f2a50e4a6422376ba6589fd3ea767bfc6e7e564135abb1ca361ffc052c9428
+source_sha256: 2e8e7c5cd5db2b9b558bd39e54afa02d7c1265a12d94bfa6abfd3375b76f3250
 ---
 
 # Интеграции
@@ -1026,15 +1026,17 @@ sudo /opt/rustguac/bin/drive-setup.sh
 
 #### Правила sudoers
 
-Пользователю `rustguac` требуются конкретные разрешения `sudo` для операций LUKS (настраиваются автоматически):
+Пользователю `rustguac` требуются конкретные разрешения `sudo` для операций LUKS (настраиваются автоматически в `/etc/sudoers.d/rustguac-drive`):
 
 ```
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup open --type luks --key-file=- <device> <name>
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup close <name>
-rustguac ALL=(root) NOPASSWD: /bin/mount /dev/mapper/<name> <mount_point>
-rustguac ALL=(root) NOPASSWD: /bin/umount <mount_point>
-rustguac ALL=(root) NOPASSWD: /bin/chown *:* <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/mount -o nosuid\,nodev\,noexec /dev/mapper/<name> <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/umount <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/chown <uid>\:<gid> <mount_point>
 ```
+
+Здесь `<uid>` и `<gid>` обозначают числовые идентификаторы пользователя rustguac (`id -u rustguac`, `id -g rustguac`). Каждое правило задает точную команду. Никогда не используйте в них шаблон (`*`): в sudoers шаблон совпадает и с пробелами, поэтому правило вида `chown *:* <mount_point>` позволяет пользователю rustguac добавить к команде любой файл и стать его владельцем, то есть получить root. drive-setup.sh до версии 1.17.4 устанавливал такое правило; обновление пакета переписывает его. Файл LUKS-контейнера принадлежит root, так как его открывает только `sudo cryptsetup`.
 
 ---
 

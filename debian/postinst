@@ -116,6 +116,52 @@ if [ ! -f /opt/rustguac/tls/cert.pem ] || [ ! -f /opt/rustguac/tls/key.pem ]; th
 fi
 chown -R rustguac:rustguac /opt/rustguac/tls
 
+# Audit 2027-01 (P22): drive-setup.sh from before 1.17.4 installed a sudoers
+# rule with `chown *:*`, which lets the rustguac user chown any file (a star
+# also matches spaces) and so become root. Rewrite it to exact commands, with
+# a nosuid,nodev,noexec mount, and hand the LUKS file to root.
+DRIVE_SUDOERS=/etc/sudoers.d/rustguac-drive
+if [ -f "$DRIVE_SUDOERS" ] && { grep -q 'chown \*' "$DRIVE_SUDOERS" || ! grep -q 'nosuid' "$DRIVE_SUDOERS"; }; then
+    LUKS_DEVICE=$(sed -n 's|.*cryptsetup open --type luks --key-file=- \([^ ]*\) \([^ ]*\)$|\1|p' "$DRIVE_SUDOERS" | head -n 1)
+    LUKS_NAME=$(sed -n 's|.*cryptsetup open --type luks --key-file=- \([^ ]*\) \([^ ]*\)$|\2|p' "$DRIVE_SUDOERS" | head -n 1)
+    MOUNT_POINT=$(sed -n 's|.*/umount \([^ ]*\)$|\1|p' "$DRIVE_SUDOERS" | head -n 1)
+    if [ -n "$LUKS_DEVICE" ] && [ -n "$LUKS_NAME" ] && [ -n "$MOUNT_POINT" ] && command -v visudo >/dev/null 2>&1; then
+        RG_UID=$(id -u rustguac)
+        RG_GID=$(id -g rustguac)
+        SUDOERS_TMP=$(mktemp /etc/sudoers.d/.rustguac-drive.XXXXXX)
+        cat > "$SUDOERS_TMP" <<SUDOERS
+# rustguac LUKS drive management. Exact commands only: no wildcards (a star
+# in a sudoers rule also matches spaces, so it can add arguments), and the
+# mount is nosuid,nodev,noexec.
+rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup open --type luks --key-file=- $LUKS_DEVICE $LUKS_NAME
+rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup close $LUKS_NAME
+rustguac ALL=(root) NOPASSWD: /bin/mount -o nosuid\,nodev\,noexec /dev/mapper/$LUKS_NAME $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /usr/bin/mount -o nosuid\,nodev\,noexec /dev/mapper/$LUKS_NAME $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /bin/umount $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /usr/bin/umount $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /bin/chown $RG_UID\:$RG_GID $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /usr/bin/chown $RG_UID\:$RG_GID $MOUNT_POINT
+SUDOERS
+        chmod 0440 "$SUDOERS_TMP"
+        if visudo -cf "$SUDOERS_TMP" >/dev/null 2>&1; then
+            mv "$SUDOERS_TMP" "$DRIVE_SUDOERS"
+            if [ -f "$LUKS_DEVICE" ]; then
+                chown root:root "$LUKS_DEVICE"
+                chmod 600 "$LUKS_DEVICE"
+            fi
+            echo "  Rewrote $DRIVE_SUDOERS to exact commands (security fix)."
+        else
+            rm -f "$SUDOERS_TMP"
+            echo "  WARNING: could not rewrite $DRIVE_SUDOERS. Remove its chown lines by hand:" >&2
+            echo "  they let the rustguac user become root." >&2
+        fi
+    else
+        echo "  WARNING: $DRIVE_SUDOERS has a chown rule that lets the rustguac user become" >&2
+        echo "  root, and could not be rewritten automatically. Re-run drive-setup.sh or" >&2
+        echo "  replace it by hand (see docs/integrations.md)." >&2
+    fi
+fi
+
 # Update shared library cache for guacd libs
 ldconfig
 

@@ -1,5 +1,5 @@
 ---
-source_sha256: 65f2a50e4a6422376ba6589fd3ea767bfc6e7e564135abb1ca361ffc052c9428
+source_sha256: 2e8e7c5cd5db2b9b558bd39e54afa02d7c1265a12d94bfa6abfd3375b76f3250
 ---
 
 # Integracje
@@ -1128,15 +1128,17 @@ Tworzy on plik kontenera LUKS, generuje losowy klucz szyfrowania, zapisuje klucz
 
 #### Reguły sudoers
 
-Użytkownik rustguac potrzebuje określonych uprawnień sudo do operacji LUKS. Są one instalowane automatycznie:
+Użytkownik rustguac potrzebuje określonych uprawnień sudo do operacji LUKS. Są one instalowane automatycznie w `/etc/sudoers.d/rustguac-drive`:
 
 ```
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup open --type luks --key-file=- <device> <name>
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup close <name>
-rustguac ALL=(root) NOPASSWD: /bin/mount /dev/mapper/<name> <mount_point>
-rustguac ALL=(root) NOPASSWD: /bin/umount <mount_point>
-rustguac ALL=(root) NOPASSWD: /bin/chown *:* <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/mount -o nosuid\,nodev\,noexec /dev/mapper/<name> <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/umount <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/chown <uid>\:<gid> <mount_point>
 ```
+
+`<uid>` i `<gid>` to numeryczne identyfikatory użytkownika rustguac (`id -u rustguac`, `id -g rustguac`). Każda reguła to dokładne polecenie. Nigdy nie używaj w nich symbolu wieloznacznego (`*`): w sudoers pasuje on także do spacji, więc reguła taka jak `chown *:* <mount_point>` pozwala użytkownikowi rustguac dopisać do polecenia dowolny plik i przejąć go na własność, co daje mu uprawnienia root. drive-setup.sh sprzed wersji 1.17.4 instalował taką regułę; aktualizacja pakietu ją przepisuje. Plik kontenera LUKS należy do root, ponieważ otwiera go tylko `sudo cryptsetup`.
 
 ---
 

@@ -262,8 +262,10 @@ pub async fn mount_luks(
         .await;
 
     if mount_check.map_or(true, |s| !s.success()) {
+        // nosuid,nodev,noexec: the volume holds users' files, nothing on it
+        // runs. Must match the sudoers rule drive-setup.sh installs exactly.
         let output = tokio::process::Command::new("sudo")
-            .args(["mount", &mapper_path])
+            .args(["mount", "-o", "nosuid,nodev,noexec", &mapper_path])
             .arg(&config.drive_path)
             .output()
             .await
@@ -279,7 +281,8 @@ pub async fn mount_luks(
         tracing::info!("Drive path {:?} already mounted", config.drive_path);
     }
 
-    // 4. Ensure the current user owns the mount point contents
+    // 4. Ensure the current user owns the mount point contents. The sudoers
+    // rule allows exactly this uid:gid and this path, nothing else.
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
     let _ = tokio::process::Command::new("sudo")

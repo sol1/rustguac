@@ -11,6 +11,7 @@ if [ "$1" = "purge" ]; then
     rm -rf /opt/rustguac/tls
     rm -rf /opt/rustguac
     rm -f /etc/ld.so.conf.d/rustguac.conf
+    rm -f /etc/sudoers.d/rustguac-drive
     ldconfig
 
     if getent passwd rustguac >/dev/null 2>&1; then

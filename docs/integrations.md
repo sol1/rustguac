@@ -1125,15 +1125,17 @@ This creates the LUKS container file, generates a random encryption key, stores 
 
 #### Sudoers rules
 
-The rustguac user needs specific sudo permissions for LUKS operations. These are installed automatically:
+The rustguac user needs specific sudo permissions for LUKS operations. These are installed automatically, in `/etc/sudoers.d/rustguac-drive`:
 
 ```
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup open --type luks --key-file=- <device> <name>
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup close <name>
-rustguac ALL=(root) NOPASSWD: /bin/mount /dev/mapper/<name> <mount_point>
-rustguac ALL=(root) NOPASSWD: /bin/umount <mount_point>
-rustguac ALL=(root) NOPASSWD: /bin/chown *:* <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/mount -o nosuid\,nodev\,noexec /dev/mapper/<name> <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/umount <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/chown <uid>\:<gid> <mount_point>
 ```
+
+`<uid>` and `<gid>` are the rustguac user's numeric ids (`id -u rustguac`, `id -g rustguac`). Every rule is an exact command. Never use a wildcard (`*`) in one: in sudoers a wildcard also matches spaces, so a rule like `chown *:* <mount_point>` lets the rustguac user add any file to the command and take ownership of it, which makes it root. drive-setup.sh from before 1.17.4 installed such a rule; upgrading the package rewrites it. The LUKS container file is owned by root, since only `sudo cryptsetup` opens it.
 
 ---
 

@@ -1,5 +1,5 @@
 ---
-source_sha256: 65f2a50e4a6422376ba6589fd3ea767bfc6e7e564135abb1ca361ffc052c9428
+source_sha256: 2e8e7c5cd5db2b9b558bd39e54afa02d7c1265a12d94bfa6abfd3375b76f3250
 ---
 
 # Integrationen
@@ -1129,15 +1129,17 @@ Es legt die LUKS-Containerdatei an, erzeugt einen zufälligen Schlüssel, speich
 
 #### sudoers-Regeln
 
-Der Benutzer rustguac benötigt für die LUKS-Operationen bestimmte sudo-Berechtigungen. Diese werden automatisch installiert:
+Der Benutzer rustguac benötigt für die LUKS-Operationen bestimmte sudo-Berechtigungen. Diese werden automatisch in `/etc/sudoers.d/rustguac-drive` installiert:
 
 ```
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup open --type luks --key-file=- <device> <name>
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup close <name>
-rustguac ALL=(root) NOPASSWD: /bin/mount /dev/mapper/<name> <mount_point>
-rustguac ALL=(root) NOPASSWD: /bin/umount <mount_point>
-rustguac ALL=(root) NOPASSWD: /bin/chown *:* <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/mount -o nosuid\,nodev\,noexec /dev/mapper/<name> <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/umount <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/chown <uid>\:<gid> <mount_point>
 ```
+
+`<uid>` und `<gid>` sind die numerischen IDs des Benutzers rustguac (`id -u rustguac`, `id -g rustguac`). Jede Regel ist ein exakter Befehl. Verwenden Sie darin nie einen Platzhalter (`*`): In sudoers passt ein Platzhalter auch auf Leerzeichen, daher erlaubt eine Regel wie `chown *:* <mount_point>` dem Benutzer rustguac, beliebige Dateien an den Befehl anzuhängen und sie zu übernehmen, womit er root wird. drive-setup.sh vor 1.17.4 hat eine solche Regel installiert; ein Upgrade des Pakets schreibt sie neu. Die LUKS-Containerdatei gehört root, da nur `sudo cryptsetup` sie öffnet.
 
 ---
 

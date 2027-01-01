@@ -507,31 +507,39 @@ setup_drive() {
 
     # Open, format filesystem, close
     echo -n "$LUKS_KEY" | cryptsetup open --type luks --key-file=- "$LUKS_DEVICE" "$LUKS_NAME"
-    mkfs.ext4 -q "/dev/mapper/$LUKS_NAME"
+    mkfs.ext4 -q -E root_owner="$(id -u rustguac):$(id -g rustguac)" "/dev/mapper/$LUKS_NAME"
     cryptsetup close "$LUKS_NAME"
 
     # Create mount point
     mkdir -p "$MOUNT_POINT"
     chown rustguac:rustguac "$MOUNT_POINT"
 
-    # Set ownership of LUKS file
-    chown rustguac:rustguac "$LUKS_DEVICE"
+    # The LUKS file is opened by root (through sudo cryptsetup); the service
+    # user never reads or writes it, and must not be able to replace it.
+    chown root:root "$LUKS_DEVICE"
     chmod 600 "$LUKS_DEVICE"
 
     # Install sudoers rules
     info "Installing sudoers rules for LUKS management..."
-    cat > /etc/sudoers.d/rustguac-drive <<SUDOERS
-# rustguac LUKS drive management
+    RG_UID=$(id -u rustguac)
+    RG_GID=$(id -g rustguac)
+    SUDOERS_TMP=$(mktemp /etc/sudoers.d/.rustguac-drive.XXXXXX)
+    cat > "$SUDOERS_TMP" <<SUDOERS
+# rustguac LUKS drive management. Exact commands only: no wildcards (a star
+# in a sudoers rule also matches spaces, so it can add arguments), and the
+# mount is nosuid,nodev,noexec.
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup open --type luks --key-file=- $LUKS_DEVICE $LUKS_NAME
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup close $LUKS_NAME
-rustguac ALL=(root) NOPASSWD: /bin/mount /dev/mapper/$LUKS_NAME $MOUNT_POINT
-rustguac ALL=(root) NOPASSWD: /usr/bin/mount /dev/mapper/$LUKS_NAME $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /bin/mount -o nosuid\,nodev\,noexec /dev/mapper/$LUKS_NAME $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /usr/bin/mount -o nosuid\,nodev\,noexec /dev/mapper/$LUKS_NAME $MOUNT_POINT
 rustguac ALL=(root) NOPASSWD: /bin/umount $MOUNT_POINT
 rustguac ALL=(root) NOPASSWD: /usr/bin/umount $MOUNT_POINT
-rustguac ALL=(root) NOPASSWD: /bin/chown rustguac\:rustguac $MOUNT_POINT
-rustguac ALL=(root) NOPASSWD: /usr/bin/chown rustguac\:rustguac $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /bin/chown $RG_UID\:$RG_GID $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /usr/bin/chown $RG_UID\:$RG_GID $MOUNT_POINT
 SUDOERS
-    chmod 0440 /etc/sudoers.d/rustguac-drive
+    chmod 0440 "$SUDOERS_TMP"
+    visudo -cf "$SUDOERS_TMP" >/dev/null || { rm -f "$SUDOERS_TMP"; error "generated sudoers rules do not parse"; exit 1; }
+    mv "$SUDOERS_TMP" /etc/sudoers.d/rustguac-drive
 
     info "LUKS container created and formatted."
     echo ""
