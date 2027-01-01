@@ -48,7 +48,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 
 # IP matching
-ipnetwork = "0.21"
+ipnetwork = "0.22"
 
 # TLS
 axum-server = { version = "0.9", features = ["tls-rustls"] }
@@ -75,7 +75,7 @@ reqwest = { version = "0.12", features = ["json", "rustls-tls-native-roots"], de
 webpki-roots = "1"
 
 # SSH tunneling (jump host / bastion)
-russh = "0.66"
+russh = "0.67"
 
 # Docker (VDI container management)
 bollard = "0.22"

@@ -216,9 +216,7 @@ pub async fn probe_host_key(hostname: &str, port: u16) -> Result<String, TunnelE
     let addr = format!("{}:{}", hostname, port);
     let captured = Arc::new(Mutex::new(None));
 
-    let ssh_config = Arc::new(client::Config {
-        ..Default::default()
-    });
+    let ssh_config = Arc::new(client::Config::default());
 
     let handler = ProbeHandler {
         captured_key: captured.clone(),
@@ -321,11 +319,11 @@ pub async fn start(config: TunnelConfig, hop_index: usize) -> Result<SshTunnel, 
     let jump_addr = format!("{}:{}", config.jump_host, config.jump_port);
 
     // Connect to the jump host
-    let ssh_config = Arc::new(client::Config {
-        inactivity_timeout: Some(std::time::Duration::from_secs(300)),
-        keepalive_interval: Some(std::time::Duration::from_secs(30)),
-        ..Default::default()
-    });
+    // client::Config is non-exhaustive (russh 0.67), so set fields on a default.
+    let mut ssh_config = client::Config::default();
+    ssh_config.inactivity_timeout = Some(std::time::Duration::from_secs(300));
+    ssh_config.keepalive_interval = Some(std::time::Duration::from_secs(30));
+    let ssh_config = Arc::new(ssh_config);
 
     let handler = TunnelHandler {
         expected_key: config.expected_host_key,
