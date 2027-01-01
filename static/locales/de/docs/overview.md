@@ -1,5 +1,5 @@
 ---
-source_sha256: cab8b9038037fd799836332eb0c5b7d7a3fabba928b4ed8e25ba6725bc6be363
+source_sha256: 907772b515909c08547f08e629c80c94ce0f1583816711e4fdbc0ce1185bf019
 ---
 
 # Überblick
@@ -123,6 +123,8 @@ Unterstützt optionale [mehrstufige SSH-Tunnelketten](#ssh-tunnel--jump-hosts), 
 **Bildschirmgröße.** Standardmäßig behält der entfernte Bildschirm seine eigene Größe und wird an das Browserfenster angepasst skaliert. Aktivieren Sie **Remote-Desktop an die Fenstergröße anpassen** nur für Server mit eigenem virtuellem Bildschirm (TigerVNC, Xvnc). Eine physische Konsole (UltraVNC, RealVNC, x11vnc) kann ihre Größe nicht ändern, und eine entsprechende Anforderung bringt die Sitzung zum Stillstand.
 
 Ein entfernter Bildschirm, der viel größer als das Fenster ist, etwa zwei Monitore, die von einem Laptop aus betrachtet werden, ist skaliert schwer zu lesen. Im Bereich **Steuerung** der Sitzung wechselt **Ansicht** zwischen **An Fenster anpassen** und **Originalgröße, mit Bildlaufleisten**, was ihn in 100 % anzeigt und scrollt. Die Auswahl wird in diesem Browser gespeichert und gilt für jeden Sitzungstyp.
+
+**Zwischenablage.** UTF-8-Text (auch Kyrillisch und andere nicht-lateinische Schriften) wird automatisch in beide Richtungen übertragen, wenn der VNC-Server die RFB-Erweiterung Extended Clipboard (`0xC0A1E5CE`) unterstützt, etwa UltraVNC, TigerVNC, ein lokaler `Xvnc` und QEMU mit `qemu-vdagent`. Server ohne Extended Clipboard verwenden weiterhin die klassische Zwischenablage mit `ISO8859-1`.
 
 #### VNC-Netzwerkvoreinstellungen
 

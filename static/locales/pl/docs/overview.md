@@ -1,5 +1,5 @@
 ---
-source_sha256: cab8b9038037fd799836332eb0c5b7d7a3fabba928b4ed8e25ba6725bc6be363
+source_sha256: 907772b515909c08547f08e629c80c94ce0f1583816711e4fdbc0ce1185bf019
 ---
 
 # Przegląd
@@ -123,6 +123,8 @@ Obsługuje opcjonalne [wieloskokowe łańcuchy tuneli SSH](#ssh-tunnel--jump-hos
 **Rozmiar ekranu.** Domyślnie zdalny ekran zachowuje własny rozmiar i jest skalowany do okna przeglądarki. Opcję **Dopasuj rozmiar zdalnego pulpitu do okna** należy zaznaczać tylko dla serwerów z własnym ekranem wirtualnym (TigerVNC, Xvnc). Fizyczna konsola (UltraVNC, RealVNC, x11vnc) nie może zmienić rozmiaru, a żądanie tego zawiesza sesję.
 
 Zdalny ekran znacznie większy od okna, na przykład dwa monitory oglądane z laptopa, jest po przeskalowaniu trudny do odczytania. W panelu **Sterowanie** sesji przełącznik **Widok** pozwala wybrać między **Dopasuj do okna** a **Rzeczywisty rozmiar, z paskami przewijania**, który pokazuje ekran w skali 100% z przewijaniem. Wybór jest zapamiętywany w tej przeglądarce i dotyczy wszystkich typów sesji.
+
+**Schowek.** Tekst UTF-8 (także cyrylica i inne pisma niełacińskie) jest przesyłany automatycznie w obu kierunkach, gdy serwer VNC obsługuje rozszerzenie RFB Extended Clipboard (`0xC0A1E5CE`), jak UltraVNC, TigerVNC, lokalny `Xvnc` i QEMU z `qemu-vdagent`. Serwery bez Extended Clipboard nadal korzystają z klasycznego schowka w `ISO8859-1`.
 
 #### Ustawienia sieci VNC
 

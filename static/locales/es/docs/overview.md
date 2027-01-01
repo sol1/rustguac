@@ -1,5 +1,5 @@
 ---
-source_sha256: cab8b9038037fd799836332eb0c5b7d7a3fabba928b4ed8e25ba6725bc6be363
+source_sha256: 907772b515909c08547f08e629c80c94ce0f1583816711e4fdbc0ce1185bf019
 ---
 
 # Descripción general
@@ -123,6 +123,8 @@ Admite [cadenas opcionales de túneles SSH de varios saltos](#ssh-tunnel--jump-h
 **Tamaño de pantalla.** De forma predeterminada, la pantalla remota mantiene su propio tamaño y se escala para caber en la ventana del navegador. Marca **Redimensionar el escritorio remoto para ajustarlo a la ventana** solo para servidores con su propia pantalla virtual (TigerVNC, Xvnc). Una consola física (UltraVNC, RealVNC, x11vnc) no puede redimensionarse, y pedírselo bloquea la sesión.
 
 Una pantalla remota mucho más grande que la ventana, como dos monitores vistos desde un portátil, se lee mal cuando se escala. En el panel **Controles** de la sesión, **Vista** alterna entre **Ajustar a la ventana** y **Tamaño real, con barras de desplazamiento**, que la muestra al 100 % con desplazamiento. La elección se recuerda en ese navegador y se aplica a todos los tipos de sesión.
+
+**Portapapeles.** El texto UTF-8 (también cirílico y otras escrituras no latinas) se transfiere automáticamente en ambos sentidos cuando el servidor VNC admite la extensión RFB Extended Clipboard (`0xC0A1E5CE`), como UltraVNC, TigerVNC, un `Xvnc` local y QEMU con `qemu-vdagent`. Los servidores sin Extended Clipboard siguen usando el portapapeles clásico en `ISO8859-1`.
 
 #### Ajustes de red predefinidos de VNC
 
