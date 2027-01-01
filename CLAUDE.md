@@ -152,7 +152,8 @@ Ephemeral per-user Docker desktop containers. `VdiDriver` trait in `src/vdi/mod.
 
 - 8089: rustguac HTTP/WebSocket
 - 4822: guacd
-- 6000-6099: Xvnc displays (:100-:199, internal)
+- 6000-6099: Xvnc displays (:100-:199, internal, bound to 127.0.0.2)
+- 127.0.0.2: rustguac's own loopback address (src/internal_addr.rs): Xvnc, container VNC/CDP relays and jump-host tunnels bind it; no session target may be it
 
 ## Testing
 

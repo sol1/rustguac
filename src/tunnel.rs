@@ -392,10 +392,13 @@ pub async fn start(config: TunnelConfig, hop_index: usize) -> Result<SshTunnel, 
         config.jump_username
     );
 
-    // Bind a local TCP listener on an OS-assigned port
-    let listener = TcpListener::bind("127.0.0.1:0").await.map_err(|e| {
-        TunnelError::Bind(hop_index, format!("failed to bind local listener: {}", e))
-    })?;
+    // Bind a local TCP listener on an OS-assigned port, on rustguac's own
+    // loopback address, which no session may target.
+    let listener = TcpListener::bind(crate::internal_addr::INTERNAL_ANY_PORT)
+        .await
+        .map_err(|e| {
+            TunnelError::Bind(hop_index, format!("failed to bind local listener: {}", e))
+        })?;
     let local_addr = listener
         .local_addr()
         .map_err(|e| TunnelError::Bind(hop_index, format!("failed to get local address: {}", e)))?;

@@ -10,6 +10,7 @@ mod folder_move;
 mod guacd;
 mod i18n;
 mod import;
+mod internal_addr;
 mod migrate;
 mod oidc;
 mod perms;

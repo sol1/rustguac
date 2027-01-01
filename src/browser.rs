@@ -183,7 +183,10 @@ impl BrowserManager {
                 "24",
                 "-SecurityTypes",
                 "None",
-                "-localhost",
+                // rustguac's own loopback address, which no session may
+                // target (GHSA-x9rq-pxm3-hqpx); -localhost would override it.
+                "-interface",
+                crate::internal_addr::INTERNAL_HOST,
                 "-AlwaysShared",
             ])
             .stdin(std::process::Stdio::null())
@@ -209,7 +212,7 @@ impl BrowserManager {
         );
 
         // Wait for VNC port to accept connections (up to 2s)
-        let addr = format!("127.0.0.1:{}", vnc_port);
+        let addr = (crate::internal_addr::INTERNAL_IP, vnc_port);
         let port_ready = timeout(Duration::from_secs(2), async {
             loop {
                 if TcpStream::connect(&addr).await.is_ok() {
@@ -310,6 +313,11 @@ impl BrowserManager {
                 }
             }
             rules.push_str(", EXCLUDE localhost, EXCLUDE 127.0.0.1");
+            // A URL through a jump-host tunnel points here.
+            rules.push_str(&format!(
+                ", EXCLUDE {}",
+                crate::internal_addr::INTERNAL_HOST
+            ));
             Some(format!("--host-rules={}", rules))
         });
         if let Some(ref arg) = host_rules_arg {
@@ -461,6 +469,7 @@ impl BrowserManager {
         &self,
         script_name: &str,
         display: u32,
+        cdp_host: &str,
         cdp_port: u16,
         url: &str,
         username: Option<&str>,
@@ -497,6 +506,7 @@ impl BrowserManager {
         let timeout_secs = self.login_script_timeout_secs;
         let script_path_owned = canonical;
         let url_owned = url.to_string();
+        let cdp_host_owned = cdp_host.to_string();
         let username_owned = username.unwrap_or("").to_string();
         let password_owned = password.unwrap_or("").to_string();
         let session_id_owned = session_id.to_string();
@@ -514,6 +524,7 @@ impl BrowserManager {
                 "username": username_owned,
                 "password": password_owned,
                 "url": url_owned,
+                "cdp_host": cdp_host_owned,
                 "cdp_port": cdp_port,
                 "session_id": session_id_owned,
             })
@@ -522,6 +533,7 @@ impl BrowserManager {
             let result = timeout(Duration::from_secs(timeout_secs), async {
                 let mut child = match Command::new(&script_path_owned)
                     .env("DISPLAY", format!(":{}", display))
+                    .env("RUSTGUAC_CDP_HOST", &cdp_host_owned)
                     .env("RUSTGUAC_CDP_PORT", cdp_port.to_string())
                     .env("RUSTGUAC_URL", &url_owned)
                     .env("RUSTGUAC_SESSION_ID", &session_id_owned)

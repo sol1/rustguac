@@ -859,9 +859,21 @@ pub(crate) async fn allowed_address(
         ));
     }
 
+    // rustguac's own listeners are never a target, whatever the allowlist
+    // says (GHSA-x9rq-pxm3-hqpx).
+    let allowed_ip = |ip: std::net::IpAddr| {
+        !crate::internal_addr::is_internal(ip) && networks.iter().any(|net| net.contains(ip))
+    };
+
     // Try parsing host as an IP address directly first
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
-        if networks.iter().any(|net| net.contains(ip)) {
+        if crate::internal_addr::is_internal(ip) {
+            return Err(SessionError::ValidationError(format!(
+                "host {} is reserved for rustguac's own connections",
+                host
+            )));
+        }
+        if allowed_ip(ip) {
             return Ok(ip);
         }
         return Err(SessionError::ValidationError(format!(
@@ -883,7 +895,7 @@ pub(crate) async fn allowed_address(
     addrs
         .iter()
         .map(|a| a.ip())
-        .find(|ip| networks.iter().any(|net| net.contains(*ip)))
+        .find(|ip| allowed_ip(*ip))
         .ok_or_else(|| {
             SessionError::ValidationError(format!(
                 "host '{}' resolves to addresses not in the allowed network list",
@@ -1956,7 +1968,7 @@ impl SessionManager {
                 // Store a placeholder VNC params with port 0; will be updated
                 // after browser spawn.
                 let params = guacd::ConnectionParams::Vnc(guacd::VncParams {
-                    hostname: "127.0.0.1".into(),
+                    hostname: crate::internal_addr::INTERNAL_HOST.into(),
                     port: 0, // placeholder — updated after browser spawn
                     username: None,
                     password: None,
@@ -2318,12 +2330,7 @@ impl SessionManager {
                     } else {
                         parsed.path().to_string()
                     };
-                    let rewritten = format!(
-                        "{}://127.0.0.1:{}{}",
-                        scheme,
-                        final_addr.port(),
-                        path_and_query,
-                    );
+                    let rewritten = format!("{}://{}{}", scheme, final_addr, path_and_query,);
                     tracing::info!(
                         session_id = %session_id,
                         original_url = %original_url,
@@ -2452,6 +2459,7 @@ impl SessionManager {
                 match self.web.host_manager().run_login_script(
                     script,
                     bs.display(),
+                    bs.cdp_host(),
                     cdp_port,
                     url.as_deref().unwrap_or(""),
                     req.username.as_deref(),
@@ -4450,6 +4458,23 @@ mod tests {
                 .await
                 .is_ok()
         );
+    }
+
+    /// GHSA-x9rq-pxm3-hqpx: rustguac's own loopback address is never a
+    /// target, even with all of loopback (or everything) allowed.
+    #[tokio::test]
+    async fn the_internal_address_is_never_a_target() {
+        for allowed in [
+            vec!["127.0.0.0/8".to_string()],
+            vec!["0.0.0.0/0".into(), "::/0".into()],
+        ] {
+            for host in ["127.0.0.2", "::ffff:127.0.0.2"] {
+                let err = allowed_address(host, 5900, &allowed).await.unwrap_err();
+                assert!(err.to_string().contains("reserved"), "{host}: {err}");
+            }
+            assert!(allowed_address("127.0.0.1", 5900, &allowed).await.is_ok());
+            assert!(allowed_address("127.0.0.3", 5900, &allowed).await.is_ok());
+        }
     }
 
     #[tokio::test]

@@ -70,6 +70,8 @@ What each list covers:
 | `vnc_allowed_networks` | VNC and SPICE targets. For ad-hoc sessions from non-admins, also the Proxmox VE API URL and the SPICE proxy that Proxmox returns |
 | `web_allowed_networks` | The host in a web session's starting URL |
 
+rustguac's own loopback address, `127.0.0.2`, is never a target, whatever the lists say. The VNC servers of web session browsers, the DevTools relays for container-mode login scripts, and jump-host tunnels listen there rather than on `127.0.0.1`, so no session can be pointed at another user's browser or tunnel. Don't run anything else on `127.0.0.2` on a rustguac machine.
+
 Jump hosts and Proxmox clusters in connection entries, and in sessions created by admins, are not checked: admins configure those, and bastions and clusters commonly sit outside the target networks. The extra checks stop a poweruser from using an ad-hoc session or the host-key probe to reach arbitrary addresses.
 
 SSH and VNC connections are made to the address that was checked rather than to the hostname, so a name cannot resolve to an allowed address for the check and to another address for the connection. RDP, SPICE and web sessions keep the hostname, because TLS certificate names and Kerberos need it; for those, a user who controls a hostname's DNS could in principle answer differently between the check and the connection. Where that matters, use IP addresses in connection entries and keep the RDP list narrow. Targets reached through jump hosts are resolved by the bastion, so only the first jump host is checked locally.

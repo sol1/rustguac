@@ -27,7 +27,7 @@ Internet
 | 443 | HAProxy (HTTPS) | Public / Knocknoc-gated |
 | 8089 | rustguac (HTTPS) | Loopback only (behind HAProxy) |
 | 4822 | guacd (TLS) | Loopback only |
-| 6000-6099 | Xvnc displays | Loopback only (web sessions) |
+| 6000-6099 | Xvnc displays | `127.0.0.2` only (host-mode web sessions) |
 
 ## Step 1: Install rustguac
 

@@ -70,6 +70,10 @@ impl ProxyPolicy {
     }
 
     fn ip_allowed(&self, ip: IpAddr, port: u16) -> bool {
+        // rustguac's own listeners: other sessions' browsers and tunnels.
+        if crate::internal_addr::is_internal(ip) {
+            return false;
+        }
         if self.denied_addrs.contains(&SocketAddr::new(ip, port)) {
             return false;
         }
@@ -584,6 +588,18 @@ mod tests {
         assert!(decide(&p, "127.0.0.1", 8089).await.is_err());
         assert!(decide(&p, "127.0.0.1", 8090).await.is_ok());
 
+        // rustguac's own loopback address (other sessions' browsers and
+        // tunnels) is refused on every port, also through an upstream.
+        for host in ["127.0.0.2", "::ffff:127.0.0.2"] {
+            assert!(decide(&p, host, 9222).await.is_err(), "{host}");
+        }
+        p.allowed_networks = vec!["0.0.0.0/0".parse().unwrap()];
+        assert!(decide(&p, "127.0.0.2", 80).await.is_err());
+        p.upstream = Some("127.0.0.1:3128".into());
+        assert!(decide(&p, "127.0.0.2", 80).await.is_err());
+        p.upstream = None;
+        p.allowed_networks = vec!["127.0.0.0/8".parse().unwrap()];
+
         p.allowed_domains = vec!["intranet.test".into()];
         assert_eq!(
             decide(&p, "other.test", 443).await,
@@ -591,11 +607,11 @@ mod tests {
         );
         p.tunnels.insert(
             ("intranet.test".into(), 443),
-            "127.0.0.1:40000".parse().unwrap(),
+            "127.0.0.2:40000".parse().unwrap(),
         );
         assert_eq!(
             decide(&p, "Intranet.test", 443).await,
-            Ok(Route::Tunnel("127.0.0.1:40000".parse().unwrap()))
+            Ok(Route::Tunnel("127.0.0.2:40000".parse().unwrap()))
         );
 
         p.allowed_domains.clear();

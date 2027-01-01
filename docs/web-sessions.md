@@ -469,7 +469,7 @@ A login script is a server-side executable that connects to the already-running 
 ### How it works
 
 1. The connections entry specifies a `login_script` filename (e.g., `portal-login.js`)
-2. When the session starts, Chromium is launched with `--remote-debugging-port={cdp_port}`
+2. When the session starts, Chromium is launched with `--remote-debugging-port={cdp_port}`. The script is told where to reach it: in host mode that is Chromium itself, on `127.0.0.1`; in container mode it is a relay on rustguac's own loopback address, `127.0.0.2`
 3. After Chromium is ready, rustguac spawns the script as a child process
 4. The script connects to Chromium via CDP, performs automation, then exits
 5. The user watches the automation live (it's all happening on the VNC display) and takes over the authenticated session
@@ -481,6 +481,7 @@ A login script is a server-side executable that connects to the already-running 
 | Variable | Description |
 |----------|-------------|
 | `DISPLAY` | X display number (e.g., `:100`) |
+| `RUSTGUAC_CDP_HOST` | Address of the Chrome DevTools Protocol endpoint: `127.0.0.1` in host mode, `127.0.0.2` in container mode |
 | `RUSTGUAC_CDP_PORT` | Chrome DevTools Protocol port (e.g., `9200`) |
 | `RUSTGUAC_URL` | Target URL |
 | `RUSTGUAC_USERNAME` | Username (empty string if not set) |
@@ -496,6 +497,7 @@ Credentials are also sent as JSON on stdin, which is more secure than environmen
   "username": "operator@example.com",
   "password": "secret",
   "url": "https://app.example.com",
+  "cdp_host": "127.0.0.1",
   "cdp_port": 9200,
   "session_id": "550e8400-e29b-41d4-a716-446655440000"
 }
@@ -533,6 +535,7 @@ async function getCredentials() {
         try {
             const creds = JSON.parse(stdinData);
             return {
+                cdpHost:  creds.cdp_host || '127.0.0.1',
                 cdpPort:  creds.cdp_port,
                 url:      creds.url,
                 username: creds.username,
@@ -543,6 +546,7 @@ async function getCredentials() {
         }
     }
     return {
+        cdpHost:  process.env.RUSTGUAC_CDP_HOST || '127.0.0.1',
         cdpPort:  parseInt(process.env.RUSTGUAC_CDP_PORT, 10),
         url:      process.env.RUSTGUAC_URL || '',
         username: process.env.RUSTGUAC_USERNAME || '',
@@ -567,8 +571,8 @@ function readStdin() {
 
 // ── Connect to Chromium CDP with retry ──────────────────────────────
 
-async function connectCDP(port, timeoutMs = 15000) {
-    const url = `http://127.0.0.1:${port}`;
+async function connectCDP(host, port, timeoutMs = 15000) {
+    const url = `http://${host}:${port}`;
     const deadline = Date.now() + timeoutMs;
     let lastErr;
     while (Date.now() < deadline) {
@@ -591,8 +595,8 @@ async function main() {
         process.exit(1);
     }
 
-    console.log(`[login] Connecting to CDP on port ${creds.cdpPort}...`);
-    const browser = await connectCDP(creds.cdpPort);
+    console.log(`[login] Connecting to CDP on ${creds.cdpHost}:${creds.cdpPort}...`);
+    const browser = await connectCDP(creds.cdpHost, creds.cdpPort);
     // The session's tab. Chromium can list internal chrome:// pages too,
     // which the user never sees, so skip those.
     const pages = browser.contexts()[0]?.pages() || [];

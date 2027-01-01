@@ -66,11 +66,12 @@ pub fn own_addrs(guacd_addr: &str, listen_addr: &str) -> Vec<std::net::SocketAdd
     out
 }
 
-/// Whether a VNC server answers on loopback `port` (the RFB greeting).
+/// Whether a VNC server answers on `port` of rustguac's own loopback address
+/// (the RFB greeting).
 async fn vnc_answers(port: u16) -> bool {
     use tokio::io::AsyncReadExt;
     let probe = async {
-        let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        let mut s = tokio::net::TcpStream::connect((crate::internal_addr::INTERNAL_IP, port))
             .await
             .ok()?;
         let mut greet = [0u8; 4];
@@ -226,6 +227,16 @@ impl WebSession {
         match self {
             WebSession::Host(b) => b.cdp_port,
             WebSession::Container(c) => c.cdp_port,
+        }
+    }
+
+    /// Address of the DevTools endpoint: Chromium's own on 127.0.0.1 in host
+    /// mode (it binds nowhere else unless headless), the relay on rustguac's
+    /// own loopback address in container mode.
+    pub fn cdp_host(&self) -> &'static str {
+        match self {
+            WebSession::Host(_) => "127.0.0.1",
+            WebSession::Container(_) => crate::internal_addr::INTERNAL_HOST,
         }
     }
 

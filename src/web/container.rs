@@ -828,7 +828,11 @@ async fn wait_for_cdp_page(port: u16, limit: Duration) -> Result<(), String> {
         .timeout(Duration::from_secs(2))
         .build()
         .map_err(|e| e.to_string())?;
-    let url = format!("http://127.0.0.1:{}/json/list", port);
+    let url = format!(
+        "http://{}:{}/json/list",
+        crate::internal_addr::INTERNAL_HOST,
+        port
+    );
     let attempt = async {
         loop {
             if let Ok(resp) = client.get(&url).send().await {
@@ -853,9 +857,10 @@ fn cdp_target_is_tab(t: &serde_json::Value) -> bool {
             .is_some_and(|u| u.starts_with("http://") || u.starts_with("https://"))
 }
 
-/// Relay a fresh loopback TCP port to a Unix socket until `cancel` fires.
+/// Relay a fresh port on rustguac's own loopback address to a Unix socket
+/// until `cancel` fires.
 async fn relay(sock: PathBuf, cancel: CancellationToken) -> std::io::Result<u16> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let listener = TcpListener::bind(crate::internal_addr::INTERNAL_ANY_PORT).await?;
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {
         loop {
@@ -1168,9 +1173,10 @@ mod tests {
                 .expect("spawn");
             eprintln!("{:?}: ready in {:?}", browser, started.elapsed());
 
-            let mut vnc = tokio::net::TcpStream::connect(("127.0.0.1", s.vnc_port))
-                .await
-                .unwrap();
+            let mut vnc =
+                tokio::net::TcpStream::connect((crate::internal_addr::INTERNAL_IP, s.vnc_port))
+                    .await
+                    .unwrap();
             let mut greet = [0u8; 12];
             vnc.read_exact(&mut greet).await.unwrap();
             assert_eq!(&greet[..4], b"RFB ");

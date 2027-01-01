@@ -183,7 +183,7 @@ Each hop supports independent credentials (username + password or private key). 
 | 443 | rustguac HTTPS (default with TLS) |
 | 8089 | rustguac HTTP (when TLS is disabled) |
 | 4822 | guacd (TLS, loopback only) |
-| 6000-6099 | Xvnc displays (`:100`-`:199`, internal) |
+| 6000-6099 | Xvnc displays (`:100`-`:199`, internal, on `127.0.0.2`) |
 
 ## Project structure
 
