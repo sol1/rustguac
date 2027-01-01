@@ -359,6 +359,8 @@ For simple login flows (a form with username and password fields), native autofi
 
 When the user clicks on a login form, Chromium shows its familiar autofill dropdown with the pre-filled credentials.
 
+The browser never offers to save a password: each session's profile is thrown away when the session ends, so a saved password would never be used again. This doesn't affect autofill.
+
 ### Configuring autofill
 
 The `autofill` field on an connections entry is a JSON string containing an array of credential objects:

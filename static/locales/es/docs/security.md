@@ -1,5 +1,5 @@
 ---
-source_sha256: 6c0042d56b5d573f3c78e9151933cc6c698f54550f1b27249e99f37bd0fa03f5
+source_sha256: bbd59dd6d5bc8ff7b3614f86d10ba6bd07b96e7c31c17d3d1acfc6941e8a6dbc
 ---
 
 # Seguridad
@@ -261,7 +261,7 @@ Políticas aplicadas:
 | Política | Valor | Efecto |
 |--------|-------|--------|
 | `AllowFileSelectionDialogs` | `false` | Bloquea los diálogos de abrir/guardar archivos (impide explorar el sistema de archivos) |
-| `PasswordManagerEnabled` | `true` | Permite que funcione el autocompletado |
+| `PasswordManagerEnabled` | `false` | No ofrece guardar contraseñas (el perfil de cada sesión se descarta); las contraseñas del autorrelleno se siguen rellenando |
 | `ImportSavedPasswords` | `false` | Bloquea la interfaz de importación de contraseñas (que expone un explorador de archivos) |
 | `DeveloperToolsAvailability` | `0` | DevTools/CDP permitidos (necesarios para los scripts de inicio de sesión). Los usuarios no pueden acceder a la interfaz de DevTools: `chrome://*` está en URLBlocklist. |
 | `DownloadRestrictions` | `3` | Bloquea todas las descargas |

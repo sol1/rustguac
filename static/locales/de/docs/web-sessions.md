@@ -1,5 +1,5 @@
 ---
-source_sha256: 200c56c8c040302e43bb5be84d8ee0779a656536cedeecaf15334b7369e1d76d
+source_sha256: 1732feedf6b8773b949add4752275f8a7f2ad15c26b178cacd6511697b12c611
 ---
 
 # Webbrowser-Sitzungen
@@ -362,6 +362,8 @@ Die Einstellungen **Ausführung**, **Browser**, **Proxy-Route** und **Filterung*
 Für einfache Anmeldeabläufe (ein Formular mit Feldern für Benutzername und Passwort) ist das native automatische Ausfüllen der einfachste Weg. rustguac belegt vor dem Start die Datenbank des eingebauten Passwortmanagers von Chromium vor, ohne Skripte, ohne externe Laufzeitumgebungen, ohne CDP.
 
 Wenn der Benutzer in ein Anmeldeformular klickt, zeigt Chromium seine gewohnte Auswahlliste zum automatischen Ausfüllen mit den vorbelegten Anmeldedaten.
+
+Der Browser bietet nie an, ein Passwort zu speichern: Das Profil jeder Sitzung wird am Ende der Sitzung verworfen, ein gespeichertes Passwort würde also nie wieder verwendet. Das automatische Ausfüllen ist davon nicht betroffen.
 
 ### Automatisches Ausfüllen konfigurieren
 

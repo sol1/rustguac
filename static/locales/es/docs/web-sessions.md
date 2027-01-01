@@ -1,5 +1,5 @@
 ---
-source_sha256: 200c56c8c040302e43bb5be84d8ee0779a656536cedeecaf15334b7369e1d76d
+source_sha256: 1732feedf6b8773b949add4752275f8a7f2ad15c26b178cacd6511697b12c611
 ---
 
 # Sesiones de navegador web
@@ -362,6 +362,8 @@ Los ajustes **Se ejecuta en**, **Navegador**, **Ruta del proxy** y **Filtrado** 
 Para flujos de inicio de sesión sencillos (un formulario con campos de nombre de usuario y contraseña), el autorrelleno nativo es el método más fácil. rustguac rellena previamente la base de datos del gestor de contraseñas integrado de Chromium antes del inicio: sin scripts, sin entornos de ejecución externos, sin CDP.
 
 Cuando el usuario hace clic en un formulario de inicio de sesión, Chromium muestra su conocido desplegable de autorrelleno con las credenciales ya cargadas.
+
+El navegador nunca ofrece guardar una contraseña: el perfil de cada sesión se descarta al terminar la sesión, así que una contraseña guardada no se volvería a usar. Esto no afecta al autorrelleno.
 
 ### Configurar el autorrelleno
 

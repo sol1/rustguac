@@ -1,5 +1,5 @@
 ---
-source_sha256: 6c0042d56b5d573f3c78e9151933cc6c698f54550f1b27249e99f37bd0fa03f5
+source_sha256: bbd59dd6d5bc8ff7b3614f86d10ba6bd07b96e7c31c17d3d1acfc6941e8a6dbc
 ---
 
 # Sicherheit
@@ -261,7 +261,7 @@ Angewendete Richtlinien:
 | Richtlinie | Wert | Wirkung |
 |--------|-------|--------|
 | `AllowFileSelectionDialogs` | `false` | Sperrt Dialoge zum Öffnen/Speichern von Dateien (verhindert das Durchsuchen des Dateisystems) |
-| `PasswordManagerEnabled` | `true` | Lässt das automatische Ausfüllen funktionieren |
+| `PasswordManagerEnabled` | `false` | Kein Angebot, Passwörter zu speichern (das Profil jeder Sitzung wird verworfen); Passwörter aus dem automatischen Ausfüllen werden weiterhin eingesetzt |
 | `ImportSavedPasswords` | `false` | Sperrt die Oberfläche zum Passwortimport (die einen Dateibrowser öffnet) |
 | `DeveloperToolsAvailability` | `0` | DevTools/CDP erlaubt (für Login-Skripte nötig). Benutzer kommen nicht an die DevTools-Oberfläche: `chrome://*` steht in der URLBlocklist. |
 | `DownloadRestrictions` | `3` | Sperrt alle Downloads |

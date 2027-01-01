@@ -154,7 +154,10 @@ fn chromium(input: &PolicyInput) -> Value {
             "ProxyBypassList": "<-loopback>",
         },
         "AllowFileSelectionDialogs": false,
-        "PasswordManagerEnabled": true,
+        // No offer to save passwords: each session's profile is thrown
+        // away, so a saved password is never used again. Passwords that
+        // autofill puts in the profile are still filled in.
+        "PasswordManagerEnabled": false,
         "ImportSavedPasswords": false,
         // 1 = allowed except for force-installed extensions; 2 = never.
         // DevTools stays reachable over CDP for login scripts only; the
@@ -260,6 +263,8 @@ fn firefox(input: &PolicyInput) -> Value {
             "OverrideFirstRunPage": "",
             "OverridePostUpdatePage": "",
             "PasswordManagerEnabled": true,
+            // As for Chromium: the profile is thrown away with the session.
+            "OfferToSaveLogins": false,
             "PrintingEnabled": false,
             "SearchSuggestEnabled": false,
             "ExtensionSettings": { "*": { "installation_mode": "blocked" } },
@@ -300,6 +305,14 @@ mod tests {
         let (f, _) = build(WebBrowser::Firefox, &PolicyInput::default());
         assert_eq!(f["policies"]["Proxy"]["Locked"], true);
         assert_eq!(f["policies"]["Proxy"]["HTTPProxy"], PROXY_ADDR);
+    }
+
+    #[test]
+    fn browsers_do_not_offer_to_save_passwords() {
+        let (c, _) = build(WebBrowser::Chromium, &PolicyInput::default());
+        assert_eq!(c["PasswordManagerEnabled"], false);
+        let (f, _) = build(WebBrowser::Firefox, &PolicyInput::default());
+        assert_eq!(f["policies"]["OfferToSaveLogins"], false);
     }
 
     #[test]

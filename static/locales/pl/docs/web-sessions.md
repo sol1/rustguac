@@ -1,5 +1,5 @@
 ---
-source_sha256: 200c56c8c040302e43bb5be84d8ee0779a656536cedeecaf15334b7369e1d76d
+source_sha256: 1732feedf6b8773b949add4752275f8a7f2ad15c26b178cacd6511697b12c611
 ---
 
 # Sesje przeglądarki internetowej
@@ -362,6 +362,8 @@ Ustawienia edytora wpisu **Miejsce uruchomienia**, **Przeglądarka**, **Trasa pr
 Dla prostych procesów logowania (formularz z polami nazwy użytkownika i hasła) natywne autouzupełnianie jest najłatwiejszym rozwiązaniem. rustguac przed startem wstępnie wypełnia bazę wbudowanego menedżera haseł Chromium: bez skryptów, bez zewnętrznych środowisk uruchomieniowych, bez CDP.
 
 Gdy użytkownik kliknie formularz logowania, Chromium pokazuje znaną listę rozwijaną autouzupełniania z wstępnie wypełnionymi danymi logowania.
+
+Przeglądarka nigdy nie proponuje zapisania hasła: profil każdej sesji jest usuwany po jej zakończeniu, więc zapisane hasło nigdy nie zostałoby ponownie użyte. Nie wpływa to na autouzupełnianie.
 
 ### Konfiguracja autouzupełniania
 

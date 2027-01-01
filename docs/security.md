@@ -257,7 +257,7 @@ Policies applied:
 | Policy | Value | Effect |
 |--------|-------|--------|
 | `AllowFileSelectionDialogs` | `false` | Blocks file open/save dialogs (prevents filesystem browsing) |
-| `PasswordManagerEnabled` | `true` | Allows autofill to work |
+| `PasswordManagerEnabled` | `false` | No offer to save passwords (each session's profile is thrown away); passwords autofill provides are still filled in |
 | `ImportSavedPasswords` | `false` | Blocks password import UI (which exposes a file browser) |
 | `DeveloperToolsAvailability` | `0` | DevTools/CDP allowed (needed for login scripts). Users can't access DevTools UI — `chrome://*` is in URLBlocklist. |
 | `DownloadRestrictions` | `3` | Blocks all downloads |
