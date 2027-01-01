@@ -48,7 +48,7 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 clap = { version = "4", features = ["derive"] }
 
 # IP matching
-ipnetwork = "0.21"
+ipnetwork = "0.22"
 
 # TLS
 axum-server = { version = "0.9", features = ["tls-rustls"] }
