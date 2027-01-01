@@ -48,6 +48,24 @@ guacd -b 127.0.0.1 -l 4822 -L info -f -C /opt/rustguac/tls/cert.pem -K /opt/rust
 
 The install script configures both sides automatically.
 
+## Post-quantum key exchange
+
+A post-quantum hybrid key exchange combines a classic exchange (X25519) with a post-quantum one (ML-KEM or sntrup761), so traffic recorded today can't be decrypted later with a quantum computer, and the connection is still at least as strong as the classic exchange alone. rustguac prefers one on every link where it does the encryption itself, and falls back to a classic exchange when the other side doesn't support it. There is nothing to configure.
+
+| Link | Post-quantum | Notes |
+|---|---|---|
+| Browser to rustguac (HTTPS) | Yes | `X25519MLKEM768` preferred. Current Chrome, Edge, Firefox and Safari support it. |
+| Reverse proxy in front of rustguac | Depends on the proxy | HAProxy and nginx built on OpenSSL 3.5 or newer (Debian 13) offer `X25519MLKEM768` by default. |
+| rustguac to guacd (`guacd_cert_path`) | Yes | Both ends support `X25519MLKEM768` (guacd uses OpenSSL 3.5 on Debian 13). |
+| rustguac to Vault/OpenBao and the OIDC provider | If the server supports it | `X25519MLKEM768` is offered on every outgoing HTTPS connection. |
+| SSH jump hosts (tunnels) | If the jump host supports it | `mlkem768x25519-sha256` (OpenSSH 9.9 and newer) and `sntrup761x25519-sha512` (OpenSSH 9.0 and newer) are offered first. |
+| Web sessions | If the website supports it | The browser in the session does its own TLS to the website. rustguac's proxy passes it through unchanged. |
+| guacd to RDP servers | Depends on the server | guacd's RDP client (FreeRDP on OpenSSL 3.5) offers `X25519MLKEM768` over TLS 1.3. Whether it is used depends on the server's TLS stack. |
+| guacd to SSH servers | No | guacd's SSH client (libssh2 1.11) has no post-quantum key exchange. The strongest it offers is `curve25519-sha256`. |
+| guacd to VNC servers (VeNCrypt TLS) | Not verified | Treat it as classic. Plain VNC has no encryption of its own; reach it over a jump host or VPN. |
+
+SSH sessions from guacd to their targets are the gap. Closing it needs post-quantum key exchange in libssh2, or rustguac making those connections itself, and neither is planned. If you need it, please [open an issue](https://github.com/sol1/rustguac/issues). Meanwhile, routing SSH sessions through a jump host adds a post-quantum layer between rustguac and the jump host. From the jump host to the target, the session is protected only by guacd's classic exchange.
+
 ## Network allowlists (SSRF protection)
 
 All session targets are validated against CIDR allowlists before connections are made. A hostname passes when it resolves to at least one address inside an allowed range; addresses outside the allowlist are ignored, so a dual-stack host whose IPv6 address is not listed still works over IPv4.

@@ -2596,6 +2596,25 @@ pub fn resolve_credential_variables(
 mod tests {
     use super::*;
 
+    /// Every TLS connection rustguac makes or serves prefers the post-quantum
+    /// hybrid X25519MLKEM768 (rustls `prefer-post-quantum`), see
+    /// docs/security.md, "Post-quantum key exchange".
+    #[test]
+    fn tls_prefers_post_quantum_key_exchange() {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        assert_eq!(
+            provider.kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+        let config = tls_client_builder()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        assert_eq!(
+            config.crypto_provider().kx_groups[0].name(),
+            rustls::NamedGroup::X25519MLKEM768
+        );
+    }
+
     #[test]
     fn folder_config_display_name_is_optional_in_storage() {
         // A config written before display names existed must still load, and

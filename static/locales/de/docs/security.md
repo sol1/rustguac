@@ -1,5 +1,5 @@
 ---
-source_sha256: bbd59dd6d5bc8ff7b3614f86d10ba6bd07b96e7c31c17d3d1acfc6941e8a6dbc
+source_sha256: 07eaa64832ef3e08dd6969bb789582034a5aa88a291a6d904dcfe264773bfbd2
 ---
 
 # Sicherheit
@@ -51,6 +51,24 @@ guacd -b 127.0.0.1 -l 4822 -L info -f -C /opt/rustguac/tls/cert.pem -K /opt/rust
 ```
 
 Das Installationsskript konfiguriert beide Seiten automatisch.
+
+## Post-Quanten-Schlüsselaustausch
+
+Ein hybrider Post-Quanten-Schlüsselaustausch kombiniert einen klassischen Austausch (X25519) mit einem Post-Quanten-Verfahren (ML-KEM oder sntrup761). So kann heute aufgezeichneter Verkehr später nicht mit einem Quantencomputer entschlüsselt werden, und die Verbindung ist mindestens so stark wie der klassische Austausch allein. rustguac bevorzugt ihn auf jeder Strecke, die es selbst verschlüsselt, und fällt auf einen klassischen Austausch zurück, wenn die Gegenseite ihn nicht unterstützt. Es gibt nichts zu konfigurieren.
+
+| Strecke | Post-Quanten | Hinweise |
+|---|---|---|
+| Browser zu rustguac (HTTPS) | Ja | `X25519MLKEM768` bevorzugt. Aktuelle Versionen von Chrome, Edge, Firefox und Safari unterstützen es. |
+| Reverse Proxy vor rustguac | Hängt vom Proxy ab | HAProxy und nginx auf OpenSSL 3.5 oder neuer (Debian 13) bieten `X25519MLKEM768` standardmäßig an. |
+| rustguac zu guacd (`guacd_cert_path`) | Ja | Beide Seiten unterstützen `X25519MLKEM768` (guacd nutzt unter Debian 13 OpenSSL 3.5). |
+| rustguac zu Vault/OpenBao und zum OIDC-Anbieter | Wenn der Server es unterstützt | `X25519MLKEM768` wird bei jeder ausgehenden HTTPS-Verbindung angeboten. |
+| SSH-Jump-Hosts (Tunnel) | Wenn der Jump-Host es unterstützt | `mlkem768x25519-sha256` (OpenSSH 9.9 und neuer) und `sntrup761x25519-sha512` (OpenSSH 9.0 und neuer) werden zuerst angeboten. |
+| Web-Sitzungen | Wenn die Website es unterstützt | Der Browser in der Sitzung handelt TLS selbst mit der Website aus. Der Proxy von rustguac reicht es unverändert durch. |
+| guacd zu RDP-Servern | Hängt vom Server ab | Der RDP-Client von guacd (FreeRDP auf OpenSSL 3.5) bietet `X25519MLKEM768` über TLS 1.3 an. Ob es genutzt wird, hängt vom TLS-Stack des Servers ab. |
+| guacd zu SSH-Servern | Nein | Der SSH-Client von guacd (libssh2 1.11) hat keinen Post-Quanten-Schlüsselaustausch. Das stärkste Verfahren ist `curve25519-sha256`. |
+| guacd zu VNC-Servern (VeNCrypt-TLS) | Nicht geprüft | Als klassisch betrachten. Einfaches VNC hat keine eigene Verschlüsselung; erreichen Sie es über einen Jump-Host oder ein VPN. |
+
+Die Lücke sind SSH-Sitzungen von guacd zu ihren Zielen. Sie zu schließen erfordert einen Post-Quanten-Schlüsselaustausch in libssh2 oder dass rustguac diese Verbindungen selbst aufbaut, und beides ist nicht geplant. Wenn Sie das brauchen, [eröffnen Sie bitte ein Issue](https://github.com/sol1/rustguac/issues). Bis dahin fügt das Routen von SSH-Sitzungen über einen Jump-Host eine Post-Quanten-Schicht zwischen rustguac und dem Jump-Host hinzu. Vom Jump-Host zum Ziel schützt die Sitzung nur der klassische Austausch von guacd.
 
 ## Netzwerk-Allowlists (SSRF-Schutz)
 

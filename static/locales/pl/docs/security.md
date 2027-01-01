@@ -1,5 +1,5 @@
 ---
-source_sha256: bbd59dd6d5bc8ff7b3614f86d10ba6bd07b96e7c31c17d3d1acfc6941e8a6dbc
+source_sha256: 07eaa64832ef3e08dd6969bb789582034a5aa88a291a6d904dcfe264773bfbd2
 ---
 
 # Bezpieczeństwo
@@ -51,6 +51,24 @@ guacd -b 127.0.0.1 -l 4822 -L info -f -C /opt/rustguac/tls/cert.pem -K /opt/rust
 ```
 
 Skrypt instalacyjny konfiguruje obie strony automatycznie.
+
+## Postkwantowa wymiana kluczy
+
+Hybrydowa postkwantowa wymiana kluczy łączy klasyczną wymianę (X25519) z postkwantową (ML-KEM lub sntrup761), dzięki czemu ruchu nagranego dziś nie da się później odszyfrować komputerem kwantowym, a połączenie jest co najmniej tak silne jak sama klasyczna wymiana. rustguac wybiera ją na każdym odcinku, który szyfruje sam, i wraca do klasycznej wymiany, gdy druga strona jej nie obsługuje. Nie trzeba niczego konfigurować.
+
+| Odcinek | Postkwantowa | Uwagi |
+|---|---|---|
+| Przeglądarka do rustguac (HTTPS) | Tak | Preferowany `X25519MLKEM768`. Obsługują go aktualne wersje Chrome, Edge, Firefox i Safari. |
+| Reverse proxy przed rustguac | Zależy od proxy | HAProxy i nginx zbudowane na OpenSSL 3.5 lub nowszym (Debian 13) domyślnie oferują `X25519MLKEM768`. |
+| rustguac do guacd (`guacd_cert_path`) | Tak | Obie strony obsługują `X25519MLKEM768` (guacd w Debianie 13 używa OpenSSL 3.5). |
+| rustguac do Vault/OpenBao i dostawcy OIDC | Jeśli serwer ją obsługuje | `X25519MLKEM768` jest oferowany przy każdym wychodzącym połączeniu HTTPS. |
+| Hosty pośredniczące SSH (tunele) | Jeśli host pośredniczący ją obsługuje | Najpierw oferowane są `mlkem768x25519-sha256` (OpenSSH 9.9 i nowszy) oraz `sntrup761x25519-sha512` (OpenSSH 9.0 i nowszy). |
+| Sesje webowe | Jeśli strona ją obsługuje | Przeglądarka w sesji sama negocjuje TLS ze stroną. Proxy rustguac przekazuje go bez zmian. |
+| guacd do serwerów RDP | Zależy od serwera | Klient RDP guacd (FreeRDP na OpenSSL 3.5) oferuje `X25519MLKEM768` w TLS 1.3. Czy zostanie użyty, zależy od stosu TLS serwera. |
+| guacd do serwerów SSH | Nie | Klient SSH guacd (libssh2 1.11) nie ma postkwantowej wymiany kluczy. Najsilniejsza oferowana to `curve25519-sha256`. |
+| guacd do serwerów VNC (TLS VeNCrypt) | Nie sprawdzono | Traktuj jako klasyczną. Zwykły VNC nie ma własnego szyfrowania; łącz się z nim przez host pośredniczący lub VPN. |
+
+Luką są sesje SSH z guacd do ich celów. Jej zamknięcie wymaga postkwantowej wymiany kluczy w libssh2 albo nawiązywania tych połączeń przez sam rustguac, a żadne z nich nie jest planowane. Jeśli tego potrzebujesz, [zgłoś issue](https://github.com/sol1/rustguac/issues). Do tego czasu kierowanie sesji SSH przez host pośredniczący dodaje warstwę postkwantową między rustguac a hostem pośredniczącym. Od hosta pośredniczącego do celu sesję chroni tylko klasyczna wymiana guacd.
 
 ## Listy dozwolonych sieci (ochrona przed SSRF)
 

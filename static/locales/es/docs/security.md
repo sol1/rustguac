@@ -1,5 +1,5 @@
 ---
-source_sha256: bbd59dd6d5bc8ff7b3614f86d10ba6bd07b96e7c31c17d3d1acfc6941e8a6dbc
+source_sha256: 07eaa64832ef3e08dd6969bb789582034a5aa88a291a6d904dcfe264773bfbd2
 ---
 
 # Seguridad
@@ -51,6 +51,24 @@ guacd -b 127.0.0.1 -l 4822 -L info -f -C /opt/rustguac/tls/cert.pem -K /opt/rust
 ```
 
 El script de instalación configura ambos lados automáticamente.
+
+## Intercambio de claves poscuántico
+
+Un intercambio de claves híbrido poscuántico combina un intercambio clásico (X25519) con uno poscuántico (ML-KEM o sntrup761), de modo que el tráfico grabado hoy no pueda descifrarse más adelante con un ordenador cuántico, y la conexión sigue siendo al menos tan fuerte como el intercambio clásico por sí solo. rustguac lo prefiere en cada tramo que cifra él mismo, y recurre a un intercambio clásico cuando el otro extremo no lo admite. No hay nada que configurar.
+
+| Tramo | Poscuántico | Notas |
+|---|---|---|
+| Navegador a rustguac (HTTPS) | Sí | Se prefiere `X25519MLKEM768`. Las versiones actuales de Chrome, Edge, Firefox y Safari lo admiten. |
+| Proxy inverso delante de rustguac | Depende del proxy | HAProxy y nginx compilados con OpenSSL 3.5 o posterior (Debian 13) ofrecen `X25519MLKEM768` por defecto. |
+| rustguac a guacd (`guacd_cert_path`) | Sí | Ambos extremos admiten `X25519MLKEM768` (guacd usa OpenSSL 3.5 en Debian 13). |
+| rustguac a Vault/OpenBao y al proveedor OIDC | Si el servidor lo admite | `X25519MLKEM768` se ofrece en cada conexión HTTPS saliente. |
+| Hosts de salto SSH (túneles) | Si el host de salto lo admite | `mlkem768x25519-sha256` (OpenSSH 9.9 y posteriores) y `sntrup761x25519-sha512` (OpenSSH 9.0 y posteriores) se ofrecen primero. |
+| Sesiones web | Si el sitio web lo admite | El navegador de la sesión negocia su propio TLS con el sitio web. El proxy de rustguac lo deja pasar sin cambios. |
+| guacd a servidores RDP | Depende del servidor | El cliente RDP de guacd (FreeRDP sobre OpenSSL 3.5) ofrece `X25519MLKEM768` con TLS 1.3. Que se use depende de la pila TLS del servidor. |
+| guacd a servidores SSH | No | El cliente SSH de guacd (libssh2 1.11) no tiene intercambio de claves poscuántico. Lo más fuerte que ofrece es `curve25519-sha256`. |
+| guacd a servidores VNC (TLS de VeNCrypt) | No verificado | Considérelo clásico. VNC sin más no tiene cifrado propio; acceda a él mediante un host de salto o una VPN. |
+
+La carencia son las sesiones SSH de guacd a sus destinos. Cerrarla requiere intercambio de claves poscuántico en libssh2, o que rustguac haga esas conexiones él mismo, y ninguna de las dos cosas está prevista. Si lo necesita, [abra una incidencia](https://github.com/sol1/rustguac/issues). Mientras tanto, enrutar las sesiones SSH a través de un host de salto añade una capa poscuántica entre rustguac y el host de salto. Desde el host de salto hasta el destino, la sesión solo está protegida por el intercambio clásico de guacd.
 
 ## Listas de redes permitidas (protección contra SSRF)
 
