@@ -9306,6 +9306,17 @@ pub async fn quick_connect(
             ab_entry
         };
 
+        // Links open the four protocols a browser tab can carry on its own.
+        if !matches!(
+            ab_entry.session_type.as_str(),
+            "ssh" | "rdp" | "vnc" | "web"
+        ) {
+            return quick_connect_error(
+                StatusCode::BAD_REQUEST,
+                &format!("Unknown session type: {}", ab_entry.session_type),
+            );
+        }
+
         // Check if we need to prompt for credentials before connecting
         let needs_prompt = ab_entry.session_type != "web"
             && (ab_entry.prompt_credentials == Some(true)
@@ -9323,17 +9334,6 @@ pub async fn quick_connect(
                 ab_entry.username.as_deref(),
                 ab_entry.domain.as_deref(),
                 ab_entry.display_name.as_deref(),
-            );
-        }
-
-        // Links open the four protocols a browser tab can carry on its own.
-        if !matches!(
-            ab_entry.session_type.as_str(),
-            "ssh" | "rdp" | "vnc" | "web"
-        ) {
-            return quick_connect_error(
-                StatusCode::BAD_REQUEST,
-                &format!("Unknown session type: {}", ab_entry.session_type),
             );
         }
 
@@ -9656,7 +9656,7 @@ document.getElementById('cred-form').addEventListener('submit', async function(e
 </script>
 </body></html>"##,
         title = html_escape(title),
-        session_type_upper = session_type.to_uppercase(),
+        session_type_upper = html_escape(&session_type.to_uppercase()),
         domain_display = domain_display,
         scope = html_escape(scope),
         folder = html_escape(folder),
@@ -10247,6 +10247,28 @@ pub async fn admin_audit(
 
 #[cfg(test)]
 mod tests {
+    /// Every value the server-rendered credential form shows is escaped
+    /// (the session type was not, a stored XSS through an entry's type).
+    #[tokio::test]
+    async fn the_connect_credential_form_escapes_what_it_shows() {
+        let evil = "ssh\"><img src=x onerror=alert(1)>";
+        let r = super::quick_connect_credential_form(
+            evil,
+            evil,
+            evil,
+            evil,
+            evil,
+            Some(evil),
+            Some(evil),
+            Some(evil),
+        );
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let html = String::from_utf8(bytes.to_vec()).unwrap().to_lowercase();
+        assert!(!html.contains("<img"), "{html}");
+    }
+
     /// GHSA-chw7-xhqg-8qjq: a custom role that may list everyone's sessions
     /// but not shadow them gets no share links; its creator and a role that
     /// may shadow do.

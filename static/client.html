@@ -1345,10 +1345,11 @@
                 }, 4000);
             }
 
+            // Safe in text and in quoted attributes: escapes all five characters.
             function escapeHtml(s) {
-                var d = document.createElement('div');
-                d.textContent = s;
-                return d.innerHTML;
+                return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+                    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+                });
             }
 
             function escapeAttr(s) {

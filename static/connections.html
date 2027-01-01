@@ -3820,7 +3820,7 @@
                     var viaText = rgT('connections.entries.via', { hosts: hopNames }, 'via {hosts}');
                     hostSuffix = ' <span style="color:#888;font-size:0.8em" title="' + escapeAttr(viaText) + '">' + escapeHtml(viaText) + '</span>';
                 }
-                var typeCls = 'type-' + e.session_type;
+                var typeCls = 'type-' + escapeAttr(String(e.session_type));
 
                 var isSel = canEdit && bulkSel.names.has(e.name);
                 html += isSel ? '<tr class="selected">' : '<tr>';
@@ -3833,7 +3833,7 @@
                     : '';
                 if (favouritesOn) html += '<td class="fav-cell">' + favStarHtml(scope, folder, e.name) + '</td>';
                 html += '<td>' + entryNameHtml(label) + credPill + '</td>';
-                var typeLabel = e.session_type.toUpperCase();
+                var typeLabel = escapeHtml(String(e.session_type).toUpperCase());
                 if (e.auth_pkg) typeLabel += ' <span style="font-size:0.75em;color:#888">(' + escapeHtml(e.auth_pkg) + ')</span>';
                 var protos = entryProtocols(e);
                 if (protos.length > 1) {
@@ -3905,10 +3905,11 @@
             updateBulkBar();
         }
 
+        // Safe in text and in quoted attributes: escapes all five characters.
         function escapeHtml(s) {
-            var d = document.createElement('div');
-            d.textContent = s;
-            return d.innerHTML;
+            return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+                return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+            });
         }
 
         // Escapes translated text, then puts HTML (already escaped) in
@@ -5708,7 +5709,7 @@
             var type = entryTypeSelect.value;
             var targetHost = '';
             var targetPort = '';
-            var typeLabel = type.toUpperCase();
+            var typeLabel = escapeHtml(type.toUpperCase());
             if (type === 'ssh') {
                 targetHost = document.getElementById('em-hostname').value || '???';
                 targetPort = document.getElementById('em-port').value || '22';

@@ -415,6 +415,15 @@ impl AddressBookEntry {
             if self.session_type.trim().is_empty() {
                 return err("type is required (or a protocols list)".into());
             }
+            // Only the known types: the type is shown in the UI and in the
+            // connect page, so free text here was a stored XSS.
+            if !PROTOCOL_TYPES.contains(&self.session_type.as_str()) {
+                return err(format!(
+                    "unknown type {:?} (use one of {})",
+                    self.session_type,
+                    PROTOCOL_TYPES.join(", ")
+                ));
+            }
             return Ok(());
         };
         if protocols.is_empty() {
@@ -855,8 +864,18 @@ mod tests {
             json!({"protocols": [{"type": "ssh", "name": "has space"}]}),
             json!({"protocols": [{"type": "ssh", "port": "twenty-two"}]}),
             json!({"protocols": [{"type": "ssh", "protocols": []}]}),
+            json!({"hostname": "h", "type": "telnet"}),
+            json!({"hostname": "h", "type": "ssh\"><img src=x onerror=alert(1)>"}),
         ] {
             assert!(entry(bad.clone()).check_shape().is_err(), "{bad}");
+        }
+        for t in PROTOCOL_TYPES {
+            assert!(
+                entry(json!({"hostname": "h", "type": t}))
+                    .check_shape()
+                    .is_ok(),
+                "{t}"
+            );
         }
     }
 
