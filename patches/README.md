@@ -215,6 +215,14 @@ Vendored as the diff of the PR branch against its merge-base with our pinned gua
 
 **Files patched:** `src/protocols/{rdp,spice}/keymaps/fr_fr_azerty.keymap` (the SPICE copy comes from `008`).
 
+## 013-vnc-extended-clipboard.patch
+
+**Bug:** With `libvncclient` 0.9.15+, `guacd` supports the RFB Extended Clipboard extension (`0xC0A1E5CE`) for UTF-8 text, but our pinned `guacamole-server` (`6719b20d`) only calls `SendClientCutTextUTF8()` when `clipboard-encoding` is set to `UTF-8`. Because rustguac leaves `clipboard-encoding` at its default (`ISO8859-1`) to stay compatible with classic servers, outbound non-Latin text (such as Cyrillic) was converted to `ISO8859-1` and arrived as `?` even on servers that advertise Extended Clipboard. On the inbound path, `guac_vnc_cut_text_utf8()` also forwarded raw trailing NUL bytes and CRLF (`\r\n`) line endings instead of matching the classic LF path.
+
+**Fix:** Backports upstream `apache/guacamole-server` commits `d5702f44` (GUACAMOLE-2364, PR #743) and `815b3755` (GUACAMOLE-2365, PR #744). Always try `SendClientCutTextUTF8()` first when built with `LIBVNC_CLIENT_HAS_EXTENDED_CLIPBOARD`, falling back to classic `SendClientCutText()` with the configured encoding when the server does not support Extended Clipboard. On inbound Extended Clipboard text, strip trailing `'\0'` bytes and convert `\r\n` to `\n`. Drop this patch once `GUACD_COMMIT` includes `GUACAMOLE-2364` and `GUACAMOLE-2365`.
+
+**Files patched:** `src/protocols/vnc/clipboard.c`.
+
 ## Applying patches
 
 Patches are applied automatically by all build scripts (`build-deb.sh`, `build-rpm.sh`, `install.sh`, `dev.sh`, `Dockerfile`). To apply manually:

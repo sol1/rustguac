@@ -120,6 +120,8 @@ Supports optional [multi-hop SSH tunnel chains](#ssh-tunnel--jump-hosts) to reac
 
 A remote screen much bigger than the window, such as two monitors viewed from a laptop, is hard to read when scaled. In the session's **Controls** panel, **View** switches between **Fit to window** and **Actual size, with scroll bars**, which shows it at 100% and scrolls. The choice is remembered in that browser and applies to every session type.
 
+**Clipboard.** UTF-8 text (including Cyrillic and other non-Latin scripts) is transferred automatically in both directions when the VNC server supports the RFB Extended Clipboard extension (`0xC0A1E5CE`, supported by UltraVNC, TigerVNC, local `Xvnc`, and QEMU with `qemu-vdagent`). Servers without Extended Clipboard fall back to the classic `ISO8859-1` clipboard path.
+
 #### VNC network presets
 
 **Network** on a VNC connection chooses how the server encodes the screen for rustguac, like UltraVNC Viewer's quick options:
