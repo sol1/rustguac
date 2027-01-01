@@ -341,7 +341,7 @@ The token needs `VM.Console` (and `VM.Audit` for node auto-detect) on the target
 - `ws_url` is the raw WebSocket endpoint for a custom client.
 - `share_url` is present only when sharing is allowed; its `token` lets a second viewer **join** an active session with keyboard, mouse and clipboard control (it is not owner access).
 - `share_url_readonly` is present whenever `share_url` is. It joins the same session view-only: guacd ignores that participant's keyboard, mouse and clipboard input. It is a separate token, so the recipient cannot turn it into the control link.
-- Both share URLs are shown only to the session's creator and to admins.
+- Both share URLs are shown only to the session's creator and to users who may shadow other users' sessions (`sessions.shadow`, which admins have). `sessions.view_all` alone lists the session without them.
 
 ### Creating a session for someone else
 

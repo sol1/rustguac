@@ -25,7 +25,7 @@ The permissions and what they allow:
 | `folders.manage_access` | Change who can open a folder (anyone with this can give themselves any folder) |
 | `connections.unrestricted` | Ad-hoc and link sessions skip the [ad-hoc policy](api.md#post-apisessions) |
 | `sessions.view_all` | See, thumbnail and end anyone's session |
-| `sessions.shadow` | Shadow someone else's session |
+| `sessions.shadow` | Shadow someone else's session, and see its share links |
 | `recordings.delete` | Delete recordings |
 | `admin.users` | Manage users and the API tokens issued to them. Making a token for someone lets you act as them (see below), so give it only to people you'd trust to sign in as any user who holds no more than they do |
 | `admin.roles` | Set users' roles, and view group-to-role mappings (changing them needs every permission) |

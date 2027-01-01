@@ -301,7 +301,7 @@ mod tests {
                 "poweruser",
                 Perm::ConnectionsAdhoc,
             ),
-            ("redact_share_url", "admin", Perm::SessionsViewAll),
+            ("redact_share_url", "admin", Perm::SessionsShadow),
             ("list_sessions ?all", "admin", Perm::SessionsViewAll),
             ("get_session (not owner)", "admin", Perm::SessionsViewAll),
             ("delete_session (own)", "operator", Perm::ConnectionsConnect),

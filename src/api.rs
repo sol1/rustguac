@@ -259,18 +259,25 @@ async fn session_owner_user(
     }
 }
 
-/// Strip share_url from session info unless the caller is the session creator or an admin.
+/// Whether `id` may have a session's share links. They join the session,
+/// the read-write one with control, so besides its creator only those who
+/// may shadow other users' sessions get them: seeing everyone's sessions
+/// (`sessions.view_all`) is not enough (GHSA-chw7-xhqg-8qjq).
+fn may_see_share_links(id: &AuthIdentity, created_by: &str) -> bool {
+    id.display_name() == created_by || id.has_perm(Perm::SessionsShadow)
+}
+
+/// Strip the share links from session info unless the caller may have them
+/// ([`may_see_share_links`]).
 fn redact_share_url(
     mut info: crate::session::SessionInfo,
     identity: &Option<Extension<AuthIdentity>>,
 ) -> crate::session::SessionInfo {
-    let is_owner_or_admin = match identity {
-        Some(Extension(id)) => {
-            id.has_perm(Perm::SessionsViewAll) || id.display_name() == info.created_by
-        }
+    let allowed = match identity {
+        Some(Extension(id)) => may_see_share_links(id, &info.created_by),
         None => false,
     };
-    if !is_owner_or_admin {
+    if !allowed {
         info.share_url = None;
         info.share_url_readonly = None;
     }
@@ -10240,6 +10247,36 @@ pub async fn admin_audit(
 
 #[cfg(test)]
 mod tests {
+    /// GHSA-chw7-xhqg-8qjq: a custom role that may list everyone's sessions
+    /// but not shadow them gets no share links; its creator and a role that
+    /// may shadow do.
+    #[test]
+    fn share_links_need_the_shadow_permission() {
+        let who = |email: &str, perms: &[Perm]| holding(email, &["helpdesk"], perms).unwrap().0;
+        let listing = who(
+            "helpdesk@example.com",
+            &[Perm::ConnectionsConnect, Perm::SessionsViewAll],
+        );
+        assert!(!may_see_share_links(&listing, "alice@example.com"));
+        let shadowing = who(
+            "helpdesk@example.com",
+            &[Perm::SessionsViewAll, Perm::SessionsShadow],
+        );
+        assert!(may_see_share_links(&shadowing, "alice@example.com"));
+        let alice = who("alice@example.com", &[Perm::ConnectionsConnect]);
+        assert!(may_see_share_links(&alice, "alice@example.com"));
+        assert!(!may_see_share_links(&alice, "bob@example.com"));
+        // The built-in admin still gets them.
+        let admin = holding(
+            "root@example.com",
+            &["admin"],
+            &crate::perms::role_perms("admin").iter().collect::<Vec<_>>(),
+        )
+        .unwrap()
+        .0;
+        assert!(may_see_share_links(&admin, "alice@example.com"));
+    }
+
     /// #294: an identity holding exactly `perms`, using `roles`.
     fn holding(email: &str, roles: &[&str], perms: &[Perm]) -> Option<Extension<AuthIdentity>> {
         Some(Extension(AuthIdentity::User {
