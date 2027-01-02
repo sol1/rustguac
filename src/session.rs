@@ -816,17 +816,19 @@ async fn check_rdp_session_network(
             ));
         }
 
-        let ip = allowed_address(gateway_host, gateway_port.unwrap_or(443), allowed)
-            .await
-            .map_err(|e| SessionError::ValidationError(format!("RD Gateway: {e}")))?;
-        // Preserve the hostname for trusted entries/admins so FreeRDP can
-        // verify the gateway certificate against its DNS name. Fenced
-        // ad-hoc callers must dial the exact address that passed the check.
-        let gateway = if fence_all_targets {
-            ip.to_string()
-        } else {
-            gateway_host.to_string()
-        };
+        // guacd dials the gateway itself, so it gets the same rule as a
+        // target (audit 2027-01, review of P8): a fenced caller's gateway is
+        // the checked address; an entry's or admin's keeps its name, which
+        // FreeRDP checks the gateway certificate against, only when every
+        // address the name resolves to is allowed.
+        let gateway = guacd_target(
+            gateway_host,
+            gateway_port.unwrap_or(443),
+            allowed,
+            fence_all_targets,
+        )
+        .await
+        .map_err(|e| SessionError::ValidationError(format!("RD Gateway: {e}")))?;
         tracing::debug!(
             target = %target_host,
             gateway = %gateway,
@@ -5829,6 +5831,30 @@ mod tests {
         .gateway
         .unwrap();
         assert!(pinned_gateway.parse::<std::net::IpAddr>().is_ok());
+    }
+
+    /// Audit 2027-01, review of P8: an entry's gateway name that also
+    /// resolves outside the allowlist is not handed to guacd, which would
+    /// resolve it again and could take the other address; guacd gets the
+    /// checked address, as for a target.
+    #[tokio::test]
+    async fn rdp_gateway_name_with_a_forbidden_address_is_pinned() {
+        if !localhost_is_dual_stack().await {
+            return;
+        }
+        let cidrs = vec!["127.0.0.0/8".into()];
+        let gateway = check_rdp_session_network(
+            "target-resolved-only-by-gateway.invalid",
+            3389,
+            Some("localhost"),
+            None,
+            &cidrs,
+            &[],
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(gateway.gateway.as_deref(), Some("127.0.0.1"));
     }
 
     #[tokio::test]

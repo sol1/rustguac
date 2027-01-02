@@ -106,7 +106,7 @@ Jump hosts and Proxmox clusters in connection entries, and in sessions created b
 
 SSH, VNC, RDP and SPICE connections, and the SPICE proxy that Proxmox VE returns, are made to the address that was checked rather than to the hostname, so a name cannot resolve to an allowed address for the check and to another address for the connection. A name with several addresses, or one whose DNS answer changes between lookups, is enough to try that, so it matters even for names nobody has tampered with.
 
-RDP and SPICE servers check their TLS certificate against the name they are given, and RDP's Kerberos builds the server's principal name from it, so for those two the name is kept where it can be:
+RDP and SPICE servers check their TLS certificate against the name they are given, and RDP's Kerberos builds the server's principal name from it, so for those two the name is kept where it can be. An RD Gateway is handled the same way as the RDP server (from 1.17.4; before, an entry's gateway name was always handed on):
 
 - **Connection entries and admin sessions** keep the hostname when every address it resolves to is inside the allowlist. If any address is outside it, rustguac connects to the checked address instead and logs a warning; list all of the host's addresses, or use an address in the entry, if the certificate or Kerberos then fails.
 - **Ad-hoc sessions from non-admins** always connect to the checked address. An RDP or SPICE server certificate issued for a name then does not match: enable **Ignore certificate** (or give the SPICE certificate subject), or use a connection entry. Kerberos (`auth_pkg = "kerberos"`) cannot work by address, so such a session is refused with a message saying so; use NTLM or negotiate, or a connection entry.
