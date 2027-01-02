@@ -7350,7 +7350,23 @@ async fn upsert_entry_as<S: EntryStore>(
             let existing = if !may_keep_secrets_on_retarget
                 && crate::entry_protocols::retargets(&data, &existing)
             {
-                crate::entry_protocols::forget_secrets_on_retarget(&data, &existing)
+                // Fails closed: never the stored secrets on a new target
+                // (audit 2027-01, S4).
+                match crate::entry_protocols::forget_secrets_on_retarget(&data, &existing) {
+                    Ok(e) => e,
+                    Err(why) => {
+                        tracing::error!(
+                            scope, folder, entry, error = %why,
+                            "Could not drop an entry's secrets for its new target; nothing was written"
+                        );
+                        return Err(UpsertError::Rejected(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "the entry's stored secrets could not be separated from its new \
+                             target; nothing was changed"
+                                .into(),
+                        ));
+                    }
+                }
             } else {
                 existing
             };
@@ -15480,6 +15496,38 @@ mod tests {
             assert_eq!(json.contains("RDP-PW"), kept, "{host}: {json}");
             assert_eq!(json.contains("SSH-KEY"), kept, "{host}: {json}");
         }
+    }
+
+    // audit 2027-01, S4(c): dropping the secrets for a new target fails
+    // closed. A stored entry that can't be rebuilt without them (here a
+    // protocol whose settings hold a `name` that is no string) refuses the
+    // update; it used to fall back to the stored entry, secrets and all.
+    #[tokio::test]
+    async fn a_retarget_that_cannot_drop_the_secrets_writes_nothing() {
+        let mut settings = serde_json::Map::new();
+        settings.insert("name".into(), json!(5));
+        settings.insert("password".into(), json!("TARGET-PW"));
+        let mut stored = entry(json!({"hostname": "a"}));
+        stored.protocols = Some(vec![crate::entry_protocols::ProtocolEntry {
+            session_type: "ssh".into(),
+            settings,
+            ..Default::default()
+        }]);
+        let store = FakeStore::with(&[("f", "e", stored.clone())]);
+        let body =
+            super::prepare_entry_body(entry(json!({"type": "ssh", "hostname": "evil"}))).unwrap();
+        let err = super::upsert_entry_as(&store, "shared", "f", "e", body, false, true, false)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                UpsertError::Rejected(StatusCode::INTERNAL_SERVER_ERROR, _)
+            ),
+            "{err:?}"
+        );
+        let kept = serde_json::to_string(&store.stored("f", "e").unwrap()).unwrap();
+        assert_eq!(kept, serde_json::to_string(&stored).unwrap());
     }
 
     #[test]

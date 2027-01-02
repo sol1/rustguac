@@ -612,72 +612,302 @@ pub fn keep_secrets(new: &mut Map<String, Value>, old: &Map<String, Value>) {
     }
 }
 
-/// The fields that decide where an entry connects. A stored secret belongs
-/// to the target it was entered for: when any of these changes, an update
-/// that leaves the secrets out does not carry them to the new target (see
-/// [`forget_secrets_on_retarget`]).
-pub const TARGET_KEYS: &[&str] = &[
-    "type",
-    "hostname",
-    "port",
-    "url",
-    "gateway_hostname",
-    "gateway_port",
-    "kdc_url",
-    "spice_proxy",
-    "proxmox_url",
-    "proxmox_node",
-    "proxmox_vmid",
-    "container_image",
+/// Where one protocol of an entry sends or uses its stored secrets: the
+/// fields that decide it (normalised, see [`target_of`]) and its jump hops.
+/// A stored secret belongs to the target it was entered for: when this
+/// changes, an update that leaves the secrets out does not carry them to
+/// the new target (see [`forget_secrets_on_retarget`]).
+#[derive(Debug, Clone, PartialEq)]
+struct Target {
+    fields: Map<String, Value>,
+    hops: Vec<Hop>,
+}
+
+/// Watched fields whose removal sends the secrets nowhere new: no login
+/// script types them, no site gets them filled in, and the browser runs
+/// with rustguac's own policy and the system's CA certificates. Dropping
+/// one is not a new target (the editor leaves out a login script it can't
+/// list, for one); setting or changing one is.
+const DROPPING_NARROWS: &[&str] = &[
+    "login_script",
+    "autofill",
+    "web_policy.extra_json",
+    "web_policy.ca_certs",
 ];
 
-/// Where each protocol of `e` connects: its [`TARGET_KEYS`] and its jump
-/// hops' addresses, with what it inherits from the host resolved.
-fn targets(e: &AddressBookEntry) -> Vec<Value> {
+/// A jump hop as a target: its address, and the host key it is pinned to.
+#[derive(Debug, Clone, PartialEq)]
+struct Hop {
+    host: String,
+    port: u16,
+    /// `None` in an update leaves the stored key in place (the merge keeps
+    /// it); stored `None` accepts any key the hop presents (TOFU).
+    host_key: Option<String>,
+}
+
+impl Target {
+    /// Whether `self` (from an update) points where `old` (stored) did.
+    /// The fields must be equal. Each hop must keep its address, and its
+    /// host key unless the update leaves it out or the stored hop pinned
+    /// none (pinning a key where any was accepted narrows the target).
+    fn within(&self, old: &Target) -> bool {
+        let fields_within = old.fields.keys().chain(self.fields.keys()).all(|k| {
+            match (self.fields.get(k), old.fields.get(k)) {
+                (None, Some(_)) if DROPPING_NARROWS.contains(&k.as_str()) => true,
+                (new, old) => new == old,
+            }
+        });
+        fields_within
+            && self.hops.len() == old.hops.len()
+            && self.hops.iter().zip(&old.hops).all(|(n, o)| n.same_hop(o))
+    }
+}
+
+impl Hop {
+    fn same_hop(&self, old: &Hop) -> bool {
+        self.host == old.host
+            && self.port == old.port
+            && match (&self.host_key, &old.host_key) {
+                (Some(new), Some(old)) => new.trim() == old.trim(),
+                _ => true,
+            }
+    }
+}
+
+/// A host name as a target: DNS names are case-insensitive, and a trailing
+/// dot names the same host. Empty is no host.
+fn norm_host(v: Option<&str>) -> Option<String> {
+    let h = v?.trim().trim_end_matches('.').to_ascii_lowercase();
+    (!h.is_empty()).then_some(h)
+}
+
+/// Free text as a target: surrounding space doesn't count, and empty is the
+/// same as unset (the editor leaves empty fields out).
+fn norm_text(v: Option<&str>) -> Option<String> {
+    let t = v?.trim();
+    (!t.is_empty()).then(|| t.to_string())
+}
+
+/// `norm_text`, ignoring ASCII case (Windows domain names, auth packages,
+/// RDP security modes).
+fn norm_lower(v: Option<&str>) -> Option<String> {
+    norm_text(v).map(|t| t.to_ascii_lowercase())
+}
+
+/// The URLs an `autofill` value fills credentials on, sorted. A value that
+/// doesn't parse counts as itself.
+fn autofill_urls(v: Option<&str>) -> Option<Value> {
+    let raw = norm_text(v)?;
+    let Ok(Value::Array(rows)) = serde_json::from_str::<Value>(&raw) else {
+        return Some(Value::String(raw));
+    };
+    let mut urls: Vec<String> = rows
+        .iter()
+        .filter_map(|r| norm_text(r.get("url").and_then(Value::as_str)))
+        .collect();
+    urls.sort();
+    urls.dedup();
+    // No URL fills nothing, as no autofill does (the editor leaves an empty
+    // list out).
+    (!urls.is_empty()).then(|| serde_json::json!(urls))
+}
+
+/// Where the effective single-type entry `e` sends or uses its stored
+/// secrets, per session type (audit 2027-01, P6 and its review S4). A
+/// field is watched when an editor changing it could have the secrets
+/// sent to, or used with, somewhere else: another host, another account
+/// realm, or a peer that no longer has to prove who it is. Values are
+/// normalised so that an unchanged entry saved again from the editor is
+/// the same target: a port left out is the type's standard port, host
+/// names ignore case, empty text is unset, and a flag left out is its
+/// default.
+fn target_of(e: &AddressBookEntry) -> Target {
+    let mut t = Map::new();
+    let mut put = |k: &str, v: Option<Value>| {
+        if let Some(v) = v.filter(|v| !v.is_null()) {
+            t.insert(k.to_string(), v);
+        }
+    };
+    let text = |v: &Option<String>| norm_text(v.as_deref()).map(Value::String);
+    let lower = |v: &Option<String>| norm_lower(v.as_deref()).map(Value::String);
+    let host = |v: &Option<String>| norm_host(v.as_deref()).map(Value::String);
+    let ty = e.session_type.as_str();
+    // The type decides how everything else is used.
+    put("type", Some(Value::String(ty.to_string())));
+    // Host and port: where the connection, and its password or key, goes.
+    // A port left out is the type's standard one, as when connecting, so an
+    // entry stored without a port and saved from the editor (which always
+    // sends one) is the same target.
+    let host_and_port = |put: &mut dyn FnMut(&str, Option<Value>)| {
+        put("hostname", host(&e.hostname));
+        put(
+            "port",
+            e.port
+                .or(crate::preconnect::standard_port(ty))
+                .map(Value::from),
+        );
+    };
+    match ty {
+        "ssh" | "vnc" => host_and_port(&mut put),
+        "rdp" => {
+            host_and_port(&mut put);
+            // The account realm the password is for. With Kerberos
+            // (auth_pkg), a new domain makes rustguac ask that realm's KDC
+            // for a ticket with the stored password: an attacker's realm
+            // gets crackable pre-authentication data. The KDC URL is where
+            // that request goes.
+            put("domain", lower(&e.domain));
+            put("auth_pkg", lower(&e.auth_pkg));
+            put("kdc_url", text(&e.kdc_url));
+            // The RD Gateway gets the gateway password (and, with the same
+            // account, often the main one).
+            let gateway = norm_host(e.gateway_hostname.as_deref());
+            if let Some(g) = gateway {
+                put("gateway_hostname", Some(Value::String(g)));
+                put(
+                    "gateway_port",
+                    Some(Value::from(e.gateway_port.unwrap_or(443))),
+                );
+            }
+            put("gateway_domain", lower(&e.gateway_domain));
+            // Security mode and certificate checking decide whether the
+            // server must prove it is the one named; without them anyone
+            // in the path can take the password.
+            put("security", lower(&e.security));
+            put(
+                "ignore_cert",
+                Some(Value::Bool(e.ignore_cert.unwrap_or(false))),
+            );
+        }
+        "spice" => {
+            host_and_port(&mut put);
+            // With TLS the password goes to the TLS port (the plain port
+            // when none is set), checked against the CA and subject given;
+            // without it, in the clear.
+            let tls = e.spice_tls.unwrap_or(false);
+            put("spice_tls", Some(Value::Bool(tls)));
+            if tls {
+                put(
+                    "spice_tls_port",
+                    e.spice_tls_port
+                        .or(e.port)
+                        .or(crate::preconnect::standard_port(ty))
+                        .map(Value::from),
+                );
+            }
+            put(
+                "ignore_cert",
+                Some(Value::Bool(e.ignore_cert.unwrap_or(false))),
+            );
+            put("spice_ca_cert", text(&e.spice_ca_cert));
+            put("spice_cert_subject", text(&e.spice_cert_subject));
+            // The proxy the connection (password included) goes through.
+            put("spice_proxy", text(&e.spice_proxy));
+        }
+        "proxmox" => {
+            // The API token goes to this URL; node and VM choose the
+            // console it opens with it. Certificate checking decides
+            // whether the URL's host must prove who it is.
+            put("proxmox_url", text(&e.proxmox_url));
+            put("proxmox_node", text(&e.proxmox_node));
+            put("proxmox_vmid", e.proxmox_vmid.map(Value::from));
+            put(
+                "proxmox_verify_tls",
+                Some(Value::Bool(e.proxmox_verify_tls.unwrap_or(true))),
+            );
+        }
+        "web" => {
+            // The page the browser opens.
+            put("url", text(&e.url));
+            // The sites the browser fills the username and password in on.
+            put("autofill", autofill_urls(e.autofill.as_deref()));
+            // The sites the browser may reach: with more of them, a page
+            // the login script or autofill visits can send the
+            // credentials on.
+            let mut domains: Vec<String> = e
+                .allowed_domains
+                .iter()
+                .flatten()
+                .filter_map(|d| norm_host(Some(d)))
+                .collect();
+            domains.sort();
+            domains.dedup();
+            if !domains.is_empty() {
+                put("allowed_domains", Some(serde_json::json!(domains)));
+            }
+            // Extra browser policy can send traffic through a proxy of
+            // its own or change password handling; CA certificates make
+            // the browser trust another server as the site.
+            if let Some(p) = &e.web_policy {
+                put("web_policy.extra_json", text(&p.extra_json));
+                put("web_policy.ca_certs", text(&p.ca_certs));
+            }
+            // The script that types the credentials into the page.
+            put("login_script", text(&e.login_script));
+            // Where the browser's traffic goes (an upstream proxy, or
+            // direct), whether rustguac's filter enforces allowed_domains
+            // on it, and whether the browser runs in a container behind
+            // that proxy or on the host.
+            put("web_proxy", text(&e.web_proxy));
+            put("web_proxy_filter", e.web_proxy_filter.map(Value::Bool));
+            put("web_mode", lower(&e.web_mode));
+        }
+        // The image the container password is used in. Changing the
+        // image or its environment needs a full admin anyway
+        // (audit 2027-01, F-P6).
+        "vdi" => put("container_image", text(&e.container_image)),
+        // A type this version doesn't know: everything that could be an
+        // address.
+        _ => {
+            host_and_port(&mut put);
+            put("url", text(&e.url));
+        }
+    }
+    let hops = e
+        .jump_hosts
+        .iter()
+        .flatten()
+        .map(|h| Hop {
+            host: norm_host(Some(&h.hostname)).unwrap_or_default(),
+            port: h.port,
+            host_key: norm_text(h.host_key.as_deref()),
+        })
+        .collect();
+    Target { fields: t, hops }
+}
+
+/// Where each protocol of `e` sends its secrets, with what it inherits
+/// from the host resolved. `None` for a protocol whose fields don't
+/// resolve, which is a target of its own.
+fn targets(e: &AddressBookEntry) -> Vec<Option<Target>> {
     let (host, protocols) = e.split();
     protocols
         .iter()
-        .map(|p| match effective_of(&host, p).ok() {
-            Some(eff) => {
-                let m = to_map(&eff);
-                let mut t = Map::new();
-                for k in TARGET_KEYS {
-                    if let Some(v) = m.get(*k).filter(|v| !v.is_null()) {
-                        t.insert((*k).to_string(), v.clone());
-                    }
-                }
-                t.insert(
-                    "jump_hosts".into(),
-                    Value::Array(hop_addresses(m.get("jump_hosts"))),
-                );
-                Value::Object(t)
-            }
-            // Fields that don't resolve: treat as a target of its own.
-            None => Value::String(format!("unresolved:{}", p.name())),
-        })
+        .map(|p| effective_of(&host, p).ok().map(|eff| target_of(&eff)))
         .collect()
 }
 
-fn hop_addresses(hops: Option<&Value>) -> Vec<Value> {
-    let Some(Value::Array(hops)) = hops else {
-        return Vec::new();
-    };
-    hops.iter()
-        .map(|h| {
-            serde_json::json!([
-                h.get("hostname").cloned().unwrap_or(Value::Null),
-                h.get("port").cloned().unwrap_or(Value::Null)
-            ])
-        })
-        .collect()
-}
-
-/// Whether `new` connects anywhere `old` did not: a protocol whose target
-/// (type, host, port, URL, gateway, proxy, image or jump hops) is not one of
-/// the stored entry's.
+/// Whether `new` sends secrets anywhere `old` did not: a protocol whose
+/// target (see [`target_of`]) is not one of the stored entry's.
 pub fn retargets(new: &AddressBookEntry, old: &AddressBookEntry) -> bool {
-    let before = targets(old);
-    targets(new).iter().any(|t| !before.contains(t))
+    let before: Vec<Target> = targets(old).into_iter().flatten().collect();
+    targets(new).iter().any(|t| match t {
+        Some(t) => !before.iter().any(|o| t.within(o)),
+        None => true,
+    })
+}
+
+/// A jump hop's stored address and host key from its JSON.
+fn hop_of(v: &Value) -> Hop {
+    Hop {
+        host: norm_host(v.get("hostname").and_then(Value::as_str)).unwrap_or_default(),
+        port: v
+            .get("port")
+            .and_then(Value::as_u64)
+            .and_then(|p| u16::try_from(p).ok())
+            .unwrap_or(22),
+        host_key: norm_text(v.get("host_key").and_then(Value::as_str)),
+    }
 }
 
 /// `old` without the secrets an update of it to `new` must not keep,
@@ -685,24 +915,28 @@ pub fn retargets(new: &AddressBookEntry, old: &AddressBookEntry) -> bool {
 /// someone who may edit entries, but not see their secrets, could repoint
 /// an entry at a host they run and collect its password. Every host and
 /// protocol secret goes; a jump hop keeps its credentials and host key only
-/// where the hop at the same position still has the same address.
+/// where the hop at the same position is still the same hop (address, and
+/// host key if the update sends one).
+///
+/// Fails closed: an entry that can't be rebuilt without its secrets is an
+/// error, never `old` with them (audit 2027-01, S4).
 pub fn forget_secrets_on_retarget(
     new: &AddressBookEntry,
     old: &AddressBookEntry,
-) -> AddressBookEntry {
+) -> Result<AddressBookEntry, String> {
     let mut stored = Value::Object(to_map(old));
     let fresh = Value::Object(to_map(new));
     fn strip(level: &mut Map<String, Value>, new_level: Option<&Map<String, Value>>) {
         for k in SECRET_KEYS {
             level.remove(*k);
         }
-        let new_hops = hop_addresses(new_level.and_then(|n| n.get("jump_hosts")));
+        let new_hops: Vec<Hop> = match new_level.and_then(|n| n.get("jump_hosts")) {
+            Some(Value::Array(hops)) => hops.iter().map(hop_of).collect(),
+            _ => Vec::new(),
+        };
         if let Some(Value::Array(hops)) = level.get_mut("jump_hosts") {
-            let old_addresses = hop_addresses(Some(&Value::Array(hops.clone())));
             for (i, hop) in hops.iter_mut().enumerate() {
-                let same = new_hops
-                    .get(i)
-                    .is_some_and(|a| Some(a) == old_addresses.get(i));
+                let same = new_hops.get(i).is_some_and(|n| n.same_hop(&hop_of(hop)));
                 if let (false, Some(hop)) = (same, hop.as_object_mut()) {
                     for k in ["password", "private_key", "host_key"] {
                         hop.remove(k);
@@ -729,7 +963,7 @@ pub fn forget_secrets_on_retarget(
             }
         }
     }
-    serde_json::from_value(stored).unwrap_or_else(|_| old.clone())
+    serde_json::from_value(stored).map_err(|e| e.to_string())
 }
 
 /// Whether `e` stores a working secret anywhere: a [`SECRET_KEYS`] field of
@@ -1275,5 +1509,249 @@ mod tests {
         );
         assert_eq!(out["jump_hosts"][0]["has_password"], json!(true));
         assert_eq!(out["username"], json!("u"));
+    }
+
+    /// `base` with `change` merged over its top level (a `null` removes a
+    /// field).
+    fn with(base: &Value, change: Value) -> AddressBookEntry {
+        let mut v = base.clone();
+        for (k, x) in change.as_object().unwrap() {
+            if x.is_null() {
+                v.as_object_mut().unwrap().remove(k);
+            } else {
+                v[k] = x.clone();
+            }
+        }
+        entry(v)
+    }
+
+    // audit 2027-01, S4(a): the editor always sends a port (its field
+    // defaults to the type's standard one) and may spell the host in
+    // another case. An entry stored without a port, saved again unchanged,
+    // is not a new target and keeps its password.
+    #[test]
+    fn a_plain_resave_is_not_a_new_target() {
+        for (ty, port) in [("ssh", 22), ("rdp", 3389), ("vnc", 5900), ("spice", 5900)] {
+            let stored = entry(json!({"type": ty, "hostname": "Web01.Corp.", "password": "pw"}));
+            let resaved = entry(json!({"type": ty, "hostname": "web01.corp", "port": port}));
+            assert!(!retargets(&resaved, &stored), "{ty}");
+            let moved = entry(json!({"type": ty, "hostname": "web01.corp", "port": port + 1}));
+            assert!(retargets(&moved, &stored), "{ty}");
+            let elsewhere = entry(json!({"type": ty, "hostname": "evil.corp", "port": port}));
+            assert!(retargets(&elsewhere, &stored), "{ty}");
+        }
+        // The same in the multi-protocol form: a protocol never inherits a
+        // port, so none means the standard one there too.
+        let stored = entry(json!({
+            "hostname": "h", "password": "pw",
+            "protocols": [{"type": "rdp"}, {"type": "ssh", "name": "ssh-2222", "port": 2222}]
+        }));
+        let resaved = entry(json!({
+            "hostname": "H",
+            "protocols": [{"type": "rdp", "port": 3389}, {"type": "ssh", "name": "ssh-2222", "port": 2222}]
+        }));
+        assert!(!retargets(&resaved, &stored));
+    }
+
+    // audit 2027-01, S4(b): every field that decides where a type sends or
+    // uses its stored secrets is watched. For each: the stored entry saved
+    // as the editor would send it is not a new target, and each change is.
+    #[test]
+    fn every_watched_field_is_a_new_target() {
+        struct Case {
+            base: Value,
+            same: Vec<Value>,
+            changed: Vec<Value>,
+        }
+        let cases = [
+            Case {
+                base: json!({"type": "ssh", "hostname": "h", "port": 22,
+                    "jump_hosts": [{"hostname": "jump", "port": 22, "username": "u",
+                                    "password": "jpw", "host_key": "ssh-ed25519 AAAA1"}]}),
+                same: vec![
+                    json!({"hostname": "H"}),
+                    json!({"port": null}),
+                    // The editor never sends the pinned key: the merge keeps it.
+                    json!({"jump_hosts": [{"hostname": "JUMP", "username": "u"}]}),
+                ],
+                changed: vec![
+                    json!({"hostname": "h2"}),
+                    json!({"port": 2222}),
+                    json!({"jump_hosts": [{"hostname": "jump2", "port": 22, "username": "u"}]}),
+                    json!({"jump_hosts": [{"hostname": "jump", "port": 2222, "username": "u"}]}),
+                    json!({"jump_hosts": [{"hostname": "jump", "username": "u",
+                                           "host_key": "ssh-ed25519 EVIL"}]}),
+                    json!({"jump_hosts": []}),
+                ],
+            },
+            Case {
+                base: json!({"type": "vnc", "hostname": "h"}),
+                same: vec![json!({"port": 5900})],
+                changed: vec![json!({"hostname": "h2"}), json!({"port": 5901})],
+            },
+            Case {
+                base: json!({"type": "rdp", "hostname": "h", "domain": "CORP",
+                    "auth_pkg": "kerberos", "kdc_url": "https://dc.corp/KdcProxy",
+                    "gateway_hostname": "gw.corp", "gateway_domain": "CORP",
+                    "security": "nla"}),
+                same: vec![
+                    json!({"domain": " corp "}),
+                    json!({"gateway_port": 443, "gateway_hostname": "GW.corp"}),
+                    json!({"ignore_cert": false, "port": 3389}),
+                    json!({"gateway_username": "other", "username": "other"}),
+                ],
+                changed: vec![
+                    json!({"domain": "EVIL.TEST"}),
+                    json!({"domain": null}),
+                    json!({"auth_pkg": "ntlm"}),
+                    json!({"auth_pkg": null}),
+                    json!({"kdc_url": "https://evil.test/KdcProxy"}),
+                    json!({"gateway_hostname": "evil.test"}),
+                    json!({"gateway_hostname": null}),
+                    json!({"gateway_port": 4443}),
+                    json!({"gateway_domain": "EVIL"}),
+                    json!({"security": "rdp"}),
+                    json!({"ignore_cert": true}),
+                ],
+            },
+            Case {
+                base: json!({"type": "spice", "hostname": "h", "spice_tls": true,
+                    "spice_ca_cert": "-----BEGIN CERTIFICATE-----A",
+                    "spice_cert_subject": "CN=h", "spice_proxy": "http://p:3128"}),
+                same: vec![
+                    json!({"spice_tls_port": 5900, "ignore_cert": false}),
+                    json!({"spice_cert_subject": "CN=h "}),
+                ],
+                changed: vec![
+                    json!({"spice_tls": false}),
+                    json!({"spice_tls_port": 5901}),
+                    json!({"ignore_cert": true}),
+                    json!({"spice_ca_cert": "-----BEGIN CERTIFICATE-----B"}),
+                    json!({"spice_ca_cert": null}),
+                    json!({"spice_cert_subject": "CN=evil"}),
+                    json!({"spice_proxy": "http://evil:3128"}),
+                    json!({"spice_proxy": null}),
+                ],
+            },
+            Case {
+                base: json!({"type": "proxmox", "proxmox_url": "https://pve:8006",
+                    "proxmox_node": "n1", "proxmox_vmid": 100}),
+                same: vec![
+                    json!({"proxmox_verify_tls": true, "proxmox_url": " https://pve:8006 "}),
+                ],
+                changed: vec![
+                    json!({"proxmox_url": "https://evil:8006"}),
+                    json!({"proxmox_node": "n2"}),
+                    json!({"proxmox_vmid": 101}),
+                    json!({"proxmox_verify_tls": false}),
+                ],
+            },
+            Case {
+                base: json!({"type": "web", "url": "https://app.corp/",
+                    "autofill": "[{\"url\":\"https://app.corp/login\",\"username\":\"$USERNAME\",\"password\":\"$PASSWORD\"},{\"url\":\"https://sso.corp/\"}]",
+                    "allowed_domains": ["app.corp", "sso.corp"],
+                    "web_policy": {"kiosk": true, "ca_certs": "PEM-A", "extra_json": "{\"a\":1}"},
+                    "login_script": "login.sh", "web_proxy": "corp-proxy",
+                    "web_proxy_filter": true, "web_mode": "container"}),
+                same: vec![
+                    // Other autofill fields and order, domain case and order,
+                    // kiosk and URL lists.
+                    json!({"autofill": "[{\"url\":\"https://sso.corp/\"},{\"url\":\"https://app.corp/login\",\"username\":\"$PASSWORD\"}]"}),
+                    json!({"allowed_domains": ["SSO.corp", "app.corp", " app.corp"]}),
+                    json!({"web_policy": {"kiosk": false, "url_blocklist": ["x"],
+                                          "ca_certs": "PEM-A\n", "extra_json": "{\"a\":1}"}}),
+                    json!({"browser": "firefox"}),
+                    // Dropping what fills or types the credentials, or the
+                    // extra policy and CAs, sends them nowhere new.
+                    json!({"login_script": null, "autofill": null, "web_policy": null}),
+                ],
+                changed: vec![
+                    json!({"url": "https://evil.test/"}),
+                    json!({"autofill": "[{\"url\":\"https://evil.test/\",\"password\":\"$PASSWORD\"}]"}),
+                    json!({"allowed_domains": ["app.corp", "sso.corp", "evil.test"]}),
+                    json!({"allowed_domains": null}),
+                    json!({"web_policy": {"ca_certs": "PEM-EVIL", "extra_json": "{\"a\":1}"}}),
+                    json!({"web_policy": {"ca_certs": "PEM-A", "extra_json": "{\"ProxyServer\":\"evil:3128\"}"}}),
+                    json!({"web_policy": {"ca_certs": "PEM-A", "extra_json": "{\"a\":1}", "kiosk": false}, "login_script": "other.sh"}),
+                    json!({"login_script": "other.sh"}),
+                    json!({"web_proxy": "direct"}),
+                    json!({"web_proxy_filter": false}),
+                    json!({"web_mode": "host"}),
+                ],
+            },
+            Case {
+                base: json!({"type": "vdi", "container_image": "corp/desktop:1"}),
+                same: vec![json!({"container_cpu_limit": 2.0})],
+                changed: vec![json!({"container_image": "evil/desktop:1"})],
+            },
+        ];
+        for case in cases {
+            let stored = entry(case.base.clone());
+            assert!(!retargets(&stored, &stored), "{}", case.base);
+            for change in case.same {
+                let new = with(&case.base, change.clone());
+                assert!(!retargets(&new, &stored), "{} + {change}", case.base);
+            }
+            for change in case.changed {
+                let new = with(&case.base, change.clone());
+                assert!(retargets(&new, &stored), "{} + {change}", case.base);
+            }
+        }
+        // An empty autofill list, stored, is none when the editor leaves it
+        // out.
+        let stored = entry(json!({"type": "web", "url": "https://a/", "autofill": "[]"}));
+        assert!(!retargets(
+            &entry(json!({"type": "web", "url": "https://a/"})),
+            &stored
+        ));
+        // Adding one where there was none is.
+        for added in [
+            json!({"autofill": "[{\"url\":\"https://evil.test/\"}]"}),
+            json!({"login_script": "login.sh"}),
+            json!({"web_policy": {"extra_json": "{\"ProxyServer\":\"evil:3128\"}"}}),
+            json!({"web_policy": {"ca_certs": "PEM-EVIL"}}),
+        ] {
+            let base = json!({"type": "web", "url": "https://a/"});
+            assert!(
+                retargets(&with(&base, added.clone()), &entry(base.clone())),
+                "{added}"
+            );
+        }
+        // Changing the type is always a new target.
+        let stored = entry(json!({"type": "ssh", "hostname": "h"}));
+        assert!(retargets(
+            &entry(json!({"type": "vnc", "hostname": "h"})),
+            &stored
+        ));
+        // A hop pinned to a key where any was accepted is not a new target.
+        let stored = entry(json!({"type": "ssh", "hostname": "h",
+            "jump_hosts": [{"hostname": "j", "username": "u", "password": "p"}]}));
+        let pinned = entry(json!({"type": "ssh", "hostname": "h",
+            "jump_hosts": [{"hostname": "j", "username": "u", "host_key": "ssh-ed25519 K"}]}));
+        assert!(!retargets(&pinned, &stored));
+    }
+
+    // audit 2027-01, S4(b): a hop whose pinned key the update changes loses
+    // its credentials with the rest.
+    #[test]
+    fn a_hop_with_a_new_host_key_loses_its_credentials() {
+        let stored = entry(json!({"type": "ssh", "hostname": "h", "password": "pw",
+        "jump_hosts": [
+            {"hostname": "j1", "username": "u", "password": "J1", "host_key": "ssh-ed25519 K1"},
+            {"hostname": "j2", "username": "u", "password": "J2", "host_key": "ssh-ed25519 K2"}
+        ]}));
+        let new = entry(json!({"type": "ssh", "hostname": "h",
+        "jump_hosts": [
+            {"hostname": "j1", "username": "u", "host_key": "ssh-ed25519 EVIL"},
+            {"hostname": "J2", "username": "u"}
+        ]}));
+        assert!(retargets(&new, &stored));
+        let kept =
+            serde_json::to_string(&forget_secrets_on_retarget(&new, &stored).unwrap()).unwrap();
+        assert!(
+            !kept.contains("\"pw\"") && !kept.contains("J1") && !kept.contains("K1"),
+            "{kept}"
+        );
+        assert!(kept.contains("J2") && kept.contains("K2"), "{kept}");
     }
 }
