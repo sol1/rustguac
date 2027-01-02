@@ -2022,7 +2022,18 @@ impl SessionManager {
                         "Proxmox sessions require proxmox_vmid".into(),
                     ));
                 }
-                let verify_tls = req.proxmox_verify_tls.unwrap_or(false);
+                // Verified unless the entry or request turns it off (audit
+                // 2027-01, P11): the API token goes to whoever answers.
+                let verify_tls = req.proxmox_verify_tls.unwrap_or(true);
+                if !verify_tls {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        "Proxmox TLS verification is off for this session (proxmox_verify_tls = \
+                         false): the API token and SPICE ticket go to whoever answers. Trust the \
+                         cluster with [proxmox] ca_file or tls_fingerprints instead."
+                    );
+                }
+                let trust = crate::pve::PveTrust::from_config(&self.config.proxmox);
 
                 // Only scheme://host[:port]: the API paths are rustguac's.
                 let api = parse_pve_url(&pve_url)?;
@@ -2046,10 +2057,9 @@ impl SessionManager {
                 };
 
                 // If jump hosts are configured, tunnel the PVE API endpoint so
-                // the broker call reaches it through the bastion. The tunnelled
-                // endpoint is 127.0.0.2, which no PVE cert matches, so cert
-                // verification is disabled for this hop (the SSH tunnel secures
-                // the transport). The SPICE server cert is still verified below.
+                // the broker call reaches it through the bastion. The call
+                // still names the API host, pinned to the tunnel's local end,
+                // so its certificate is verified as on a direct connection.
                 let broker = if !jump_hops.is_empty() {
                     let (mut tuns, api_local) =
                         tunnel::start_chain(&jump_hops, &api.host, api.tunnel_port)
@@ -2066,11 +2076,28 @@ impl SessionManager {
                         hops = jump_hops.len(),
                         "Tunnelled Proxmox PVE API through jump host(s)"
                     );
-                    crate::pve::PveBroker {
-                        base_url: format!("https://{api_local}"),
-                        pin: None,
-                        api_token,
-                        verify_tls: false,
+                    if api.host.parse::<std::net::IpAddr>().is_ok() {
+                        // An address literal cannot be pinned by name: dial
+                        // the tunnel and check the certificate against the
+                        // address in the URL.
+                        crate::pve::PveBroker {
+                            base_url: format!("{}://{api_local}", api.scheme),
+                            pin: None,
+                            api_token,
+                            verify_tls,
+                            trust: crate::pve::PveTrust {
+                                server_name: Some(api.host.clone()),
+                                ..trust
+                            },
+                        }
+                    } else {
+                        crate::pve::PveBroker {
+                            base_url: format!("{}://{}:{}", api.scheme, api.host, api_local.port()),
+                            pin: Some((api.host.clone(), api_local)),
+                            api_token,
+                            verify_tls,
+                            trust,
+                        }
                     }
                 } else {
                     // rustguac calls the PVE API itself, so the host is
@@ -2097,6 +2124,7 @@ impl SessionManager {
                             pin: None,
                             api_token,
                             verify_tls,
+                            trust,
                         }
                     } else {
                         crate::pve::PveBroker {
@@ -2104,6 +2132,7 @@ impl SessionManager {
                             pin: Some((api.host.clone(), addr)),
                             api_token,
                             verify_tls,
+                            trust,
                         }
                     }
                 };
@@ -5249,6 +5278,24 @@ mod tests {
                 other.map(|i| i.session_id)
             ),
         }
+    }
+
+    /// audit 2027-01, P11: a Proxmox session verifies the API certificate
+    /// unless `proxmox_verify_tls` is false, and says what to configure for
+    /// a self-signed cluster.
+    #[tokio::test]
+    async fn proxmox_verifies_the_api_certificate_by_default() {
+        use crate::pve::tests::{http_response, https_server, test_pki};
+        let pki = test_pki("pve.test");
+        let addr = https_server(&pki, http_response("403 Forbidden", "", "")).await;
+        let mgr = new_manager_for_tests();
+        let msg = proxmox_error(&mgr, fenced_proxmox(&format!("https://{addr}"))).await;
+        assert!(msg.contains("tls_fingerprints"), "got: {msg}");
+
+        let mut req = fenced_proxmox(&format!("https://{addr}"));
+        req.proxmox_verify_tls = Some(false);
+        let msg = proxmox_error(&mgr, req).await;
+        assert!(msg.contains("403"), "got: {msg}");
     }
 
     #[tokio::test]

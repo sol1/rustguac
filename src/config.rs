@@ -651,6 +651,9 @@ pub struct Config {
     pub recording: Option<RecordingConfig>,
     pub vdi: Option<VdiConfig>,
     pub rdp: Option<RdpConfig>,
+    /// How rustguac trusts Proxmox VE API certificates.
+    #[serde(default)]
+    pub proxmox: ProxmoxConfig,
     /// Web sessions (#365): container or host mode, images, proxy.
     /// Missing section = all defaults (container mode).
     #[serde(default)]
@@ -951,6 +954,24 @@ pub struct RdpConfig {
     /// Default: download.
     #[serde(default)]
     pub printing_method: RdpPrintingMethod,
+}
+
+/// `[proxmox]`: how the PVE API certificate is checked when an entry or
+/// session verifies it (`proxmox_verify_tls`, on unless set to false).
+/// Proxmox ships a self-signed cluster CA, so a site trusts it here:
+///
+/// - `ca_file`: PEM file of CA certificates to trust besides the system's,
+///   e.g. a copy of a node's `/etc/pve/pve-root-ca.pem`. The certificate
+///   must still match the host name in `proxmox_url`.
+/// - `tls_fingerprints`: SHA-256 fingerprints of API certificates that are
+///   accepted as they are, whatever their issuer or names (hex, colons
+///   optional).
+#[derive(Debug, Deserialize, Serialize, Clone, Default)]
+pub struct ProxmoxConfig {
+    #[serde(default)]
+    pub ca_file: Option<String>,
+    #[serde(default)]
+    pub tls_fingerprints: Vec<String>,
 }
 
 /// Browser delivery behavior for RDP print jobs.
@@ -2590,6 +2611,7 @@ impl Default for Config {
             recording: None,
             vdi: None,
             rdp: None,
+            proxmox: ProxmoxConfig::default(),
             web: WebConfig::default(),
         }
     }

@@ -47,10 +47,199 @@ pub struct PveBroker {
     pub pin: Option<(String, std::net::SocketAddr)>,
     /// API token, formatted `USER@REALM!TOKENID=SECRET`.
     pub api_token: String,
-    /// Verify the PVE API server's TLS certificate. Proxmox ships a
-    /// self-signed cluster cert by default, so this is often disabled unless
-    /// the cluster CA is trusted on the rustguac host.
+    /// Verify the PVE API server's TLS certificate (on by default, audit
+    /// 2027-01, P11). `false` sends the API token to whoever answers.
     pub verify_tls: bool,
+    /// How to verify it: extra CAs and pinned fingerprints (`[proxmox]`),
+    /// and the name the certificate must carry.
+    pub trust: PveTrust,
+}
+
+/// What a PVE API certificate is checked against when `verify_tls` is on.
+#[derive(Debug, Clone, Default)]
+pub struct PveTrust {
+    /// `[proxmox] ca_file`: PEM CA certificates trusted besides the system's.
+    pub ca_file: Option<String>,
+    /// `[proxmox] tls_fingerprints`: SHA-256 of API certificates accepted as
+    /// they are.
+    pub fingerprints: Vec<String>,
+    /// The name the certificate must match: the host in `proxmox_url`. Needed
+    /// when the connection goes to another address (a jump-host tunnel for
+    /// an address literal); otherwise the URL's host is used.
+    pub server_name: Option<String>,
+}
+
+impl PveTrust {
+    pub fn from_config(cfg: &crate::config::ProxmoxConfig) -> Self {
+        PveTrust {
+            ca_file: cfg.ca_file.clone().filter(|f| !f.trim().is_empty()),
+            fingerprints: cfg.tls_fingerprints.clone(),
+            server_name: None,
+        }
+    }
+}
+
+/// What to tell an admin whose PVE API certificate is not trusted.
+const TRUST_HINT: &str = "For a self-signed cluster, trust it in config.toml with \
+     [proxmox] ca_file = \"/etc/rustguac/pve-root-ca.pem\" (a copy of a node's \
+     /etc/pve/pve-root-ca.pem) or [proxmox] tls_fingerprints = [\"<SHA-256 fingerprint>\"], \
+     then restart rustguac";
+
+/// Parse a SHA-256 fingerprint: 64 hex digits, colons or spaces allowed,
+/// optionally prefixed `sha256:` / `SHA256:`.
+fn parse_fingerprint(s: &str) -> Option<[u8; 32]> {
+    let s = s.trim();
+    let s = s
+        .strip_prefix("sha256:")
+        .or_else(|| s.strip_prefix("SHA256:"))
+        .unwrap_or(s);
+    let hex_only: String = s
+        .chars()
+        .filter(|c| *c != ':' && !c.is_whitespace())
+        .collect();
+    let bytes = hex::decode(hex_only).ok()?;
+    bytes.try_into().ok()
+}
+
+/// A certificate's SHA-256 fingerprint as Proxmox shows it (`AB:CD:...`).
+fn fingerprint_of(der: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(der)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+/// Where a verifier records the fingerprint of the certificate it was shown.
+type SeenSlot = std::sync::Arc<std::sync::Mutex<Option<String>>>;
+
+/// The system's CA certificates, read once.
+fn native_roots() -> &'static [rustls::pki_types::CertificateDer<'static>] {
+    static ROOTS: std::sync::OnceLock<Vec<rustls::pki_types::CertificateDer<'static>>> =
+        std::sync::OnceLock::new();
+    ROOTS.get_or_init(|| rustls_native_certs::load_native_certs().certs)
+}
+
+/// Checks a PVE API certificate: accepted if its SHA-256 is pinned,
+/// otherwise verified normally (system CAs plus `[proxmox] ca_file`) against
+/// the expected name. Remembers the fingerprint it saw, so a refusal can
+/// name it.
+#[derive(Debug)]
+struct PveVerifier {
+    inner: std::sync::Arc<rustls::client::WebPkiServerVerifier>,
+    pins: Vec<[u8; 32]>,
+    name: Option<rustls::pki_types::ServerName<'static>>,
+    seen: SeenSlot,
+}
+
+impl rustls::client::danger::ServerCertVerifier for PveVerifier {
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        use sha2::{Digest, Sha256};
+        if let Ok(mut seen) = self.seen.lock() {
+            *seen = Some(fingerprint_of(end_entity));
+        }
+        let digest: [u8; 32] = Sha256::digest(end_entity.as_ref()).into();
+        if self.pins.contains(&digest) {
+            return Ok(rustls::client::danger::ServerCertVerified::assertion());
+        }
+        let name = self.name.as_ref().unwrap_or(server_name);
+        self.inner
+            .verify_server_cert(end_entity, intermediates, name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.inner.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.inner.supported_verify_schemes()
+    }
+}
+
+/// The rustls configuration for a verified PVE API connection, and the slot
+/// where its verifier records the certificate fingerprint it saw.
+fn tls_config(trust: &PveTrust) -> Result<(rustls::ClientConfig, SeenSlot), PveError> {
+    use std::sync::Arc;
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add_parsable_certificates(native_roots().iter().cloned());
+    if let Some(path) = &trust.ca_file {
+        let pem = std::fs::read(path)
+            .map_err(|e| PveError::Tls(format!("cannot read [proxmox] ca_file {path}: {e}")))?;
+        let certs: Vec<_> = rustls_pemfile::certs(&mut pem.as_slice())
+            .filter_map(Result::ok)
+            .collect();
+        let (added, _) = roots.add_parsable_certificates(certs);
+        if added == 0 {
+            return Err(PveError::Tls(format!(
+                "[proxmox] ca_file {path} holds no usable PEM certificate"
+            )));
+        }
+    }
+
+    let mut pins = Vec::new();
+    for fp in &trust.fingerprints {
+        pins.push(parse_fingerprint(fp).ok_or_else(|| {
+            PveError::Tls(format!(
+                "[proxmox] tls_fingerprints entry '{fp}' is not a SHA-256 fingerprint \
+                 (64 hex digits, colons allowed)"
+            ))
+        })?);
+    }
+
+    let name = match &trust.server_name {
+        Some(n) => Some(
+            rustls::pki_types::ServerName::try_from(n.clone())
+                .map_err(|_| PveError::Tls(format!("'{n}' is not a valid TLS server name")))?,
+        ),
+        None => None,
+    };
+
+    let inner = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(roots),
+        provider.clone(),
+    )
+    .build()
+    .map_err(|e| PveError::Tls(format!("no CA certificates to verify against: {e}")))?;
+    let seen = Arc::new(std::sync::Mutex::new(None));
+    let verifier = PveVerifier {
+        inner,
+        pins,
+        name,
+        seen: seen.clone(),
+    };
+    let config = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| PveError::Tls(e.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(verifier))
+        .with_no_client_auth();
+    Ok((config, seen))
 }
 
 #[derive(Debug)]
@@ -62,6 +251,9 @@ pub enum PveError {
     Api(u16, String),
     /// The response could not be parsed / was missing an expected field.
     Parse(String),
+    /// The TLS setup or the API certificate could not be used. The message
+    /// says what to configure.
+    Tls(String),
 }
 
 impl std::fmt::Display for PveError {
@@ -73,6 +265,7 @@ impl std::fmt::Display for PveError {
             }
             PveError::Api(code, msg) => write!(f, "PVE spiceproxy returned HTTP {code}: {msg}"),
             PveError::Parse(m) => write!(f, "PVE spiceproxy response parse error: {m}"),
+            PveError::Tls(m) => write!(f, "PVE API TLS: {m}"),
         }
     }
 }
@@ -132,6 +325,36 @@ pub fn valid_node_name(node: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_')
 }
 
+/// A PVE API client and, when it verifies certificates, the fingerprint of
+/// the last certificate it was shown.
+struct Client {
+    http: reqwest::Client,
+    seen: Option<SeenSlot>,
+}
+
+impl Client {
+    /// Send a request. A certificate that fails verification becomes a
+    /// `PveError::Tls` naming the certificate's fingerprint and what to set.
+    async fn send(&self, req: reqwest::RequestBuilder) -> Result<reqwest::Response, PveError> {
+        req.send().await.map_err(|e| {
+            let detail = err_chain(&e);
+            let fingerprint = self
+                .seen
+                .as_ref()
+                .and_then(|s| s.lock().ok().and_then(|g| g.clone()));
+            match fingerprint {
+                Some(fp) if detail.contains("certificate") => PveError::Tls(format!(
+                    "the certificate could not be verified ({detail}). Its SHA-256 \
+                     fingerprint is {fp}; compare it with the one the node shows under \
+                     System > Certificates. {TRUST_HINT}. proxmox_verify_tls = false turns \
+                     verification off and is not recommended."
+                )),
+                _ => PveError::Transport(detail),
+            }
+        })
+    }
+}
+
 impl PveBroker {
     /// Build an HTTP client for PVE API calls. PVE ships a self-signed cluster
     /// cert by default, so certificate verification follows `verify_tls`.
@@ -140,19 +363,29 @@ impl PveBroker {
     /// an allowed address would otherwise take the request (and the token)
     /// anywhere. No environment proxy is used either, and the host is pinned
     /// to the address rustguac checked (audit 2027-01, P7).
-    fn http_client(&self) -> Result<reqwest::Client, PveError> {
-        let mut builder = reqwest::Client::builder()
-            .danger_accept_invalid_certs(!self.verify_tls)
+    fn http_client(&self) -> Result<Client, PveError> {
+        let mut builder = reqwest::Client::builder();
+        let mut seen = None;
+        if self.verify_tls {
+            let (config, slot) = tls_config(&self.trust)?;
+            builder = builder.use_preconfigured_tls(config);
+            seen = Some(slot);
+        } else {
+            builder = builder.danger_accept_invalid_certs(true);
+        }
+        let builder = builder
             .redirect(reqwest::redirect::Policy::none())
             .no_proxy()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(15));
-        if let Some((host, addr)) = &self.pin {
-            builder = builder.resolve(host, *addr);
-        }
-        builder
+        let builder = match &self.pin {
+            Some((host, addr)) => builder.resolve(host, *addr),
+            None => builder,
+        };
+        let http = builder
             .build()
-            .map_err(|e| PveError::Transport(err_chain(&e)))
+            .map_err(|e| PveError::Transport(err_chain(&e)))?;
+        Ok(Client { http, seen })
     }
 
     /// Resolve which cluster node hosts a VM, via `/cluster/resources`. Lets a
@@ -163,13 +396,15 @@ impl PveBroker {
             "{}/api2/json/cluster/resources?type=vm",
             self.base_url.trim_end_matches('/')
         );
-        let resp = self
-            .http_client()?
-            .get(&url)
-            .header("Authorization", format!("PVEAPIToken={}", self.api_token))
-            .send()
-            .await
-            .map_err(|e| PveError::Transport(err_chain(&e)))?;
+        let client = self.http_client()?;
+        let resp = client
+            .send(
+                client
+                    .http
+                    .get(&url)
+                    .header("Authorization", format!("PVEAPIToken={}", self.api_token)),
+            )
+            .await?;
         let status = resp.status();
         if !status.is_success() {
             return Err(api_error(status.as_u16(), resp).await);
@@ -222,16 +457,14 @@ impl PveBroker {
         let client = self.http_client()?;
 
         let mut req = client
+            .http
             .post(&url)
             .header("Authorization", format!("PVEAPIToken={}", self.api_token));
         if let Some(p) = proxy {
             req = req.form(&[("proxy", p)]);
         }
 
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| PveError::Transport(err_chain(&e)))?;
+        let resp = client.send(req).await?;
         let status = resp.status();
         if !status.is_success() {
             return Err(api_error(status.as_u16(), resp).await);
@@ -325,7 +558,209 @@ pub(crate) mod tests {
             pin,
             api_token: "root@pam!t=secret".into(),
             verify_tls: false,
+            trust: PveTrust::default(),
         }
+    }
+
+    /// A test CA (PEM) and a server certificate it issued for `name`
+    /// (DER certificate, PKCS#8 key).
+    pub(crate) struct TestPki {
+        pub ca_pem: String,
+        pub leaf: Vec<u8>,
+        pub key: Vec<u8>,
+    }
+
+    pub(crate) fn test_pki(name: &str) -> TestPki {
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        ca_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "zz-fix-net test CA");
+        let ca_cert = ca_params.self_signed(&ca_key).unwrap();
+        let issuer = rcgen::Issuer::new(ca_params, ca_key);
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let leaf = rcgen::CertificateParams::new(vec![name.to_string()])
+            .unwrap()
+            .signed_by(&leaf_key, &issuer)
+            .unwrap();
+        TestPki {
+            ca_pem: ca_cert.pem(),
+            leaf: leaf.der().to_vec(),
+            key: leaf_key.serialize_der(),
+        }
+    }
+
+    /// An HTTPS server on 127.0.0.1 presenting `pki`'s certificate and
+    /// answering every request with `response`.
+    pub(crate) async fn https_server(pki: &TestPki, response: String) -> std::net::SocketAddr {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![rustls::pki_types::CertificateDer::from(pki.leaf.clone())],
+                rustls::pki_types::PrivateKeyDer::Pkcs8(pki.key.clone().into()),
+            )
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((sock, _)) = listener.accept().await {
+                let acceptor = acceptor.clone();
+                let response = response.clone();
+                tokio::spawn(async move {
+                    let Ok(mut tls) = acceptor.accept(sock).await else {
+                        return;
+                    };
+                    let mut buf = vec![0u8; 8192];
+                    let mut got = Vec::new();
+                    while !got.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match tls.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => got.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    let _ = tls.write_all(response.as_bytes()).await;
+                    let _ = tls.shutdown().await;
+                });
+            }
+        });
+        addr
+    }
+
+    fn resources_ok() -> String {
+        http_response(
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            r#"{"data":[{"vmid":100,"node":"n1"}]}"#,
+        )
+    }
+
+    fn verifying(
+        base_url: String,
+        pin: Option<(String, std::net::SocketAddr)>,
+        trust: PveTrust,
+    ) -> PveBroker {
+        PveBroker {
+            verify_tls: true,
+            trust,
+            ..broker(base_url, pin)
+        }
+    }
+
+    /// audit 2027-01, P11: an untrusted certificate is refused, and the
+    /// error names its fingerprint and what to configure.
+    #[tokio::test]
+    async fn untrusted_certificate_is_refused_with_its_fingerprint() {
+        let pki = test_pki("pve.test");
+        let addr = https_server(&pki, resources_ok()).await;
+        let pin = Some(("pve.test".to_string(), addr));
+        let url = format!("https://pve.test:{}", addr.port());
+        let err = verifying(url, pin, PveTrust::default())
+            .resolve_node(100)
+            .await
+            .unwrap_err();
+        let msg = err.to_string();
+        assert!(matches!(err, PveError::Tls(_)), "got: {msg}");
+        assert!(msg.contains(&fingerprint_of(&pki.leaf)), "got: {msg}");
+        assert!(
+            msg.contains("tls_fingerprints") && msg.contains("ca_file"),
+            "got: {msg}"
+        );
+    }
+
+    /// A pinned fingerprint, or the cluster CA with a matching name, is
+    /// enough for a self-signed cluster; the CA alone does not excuse a
+    /// wrong name. Turning verification off still connects.
+    #[tokio::test]
+    async fn pinned_fingerprint_or_ca_file_trusts_a_self_signed_cluster() {
+        let pki = test_pki("pve.test");
+        let addr = https_server(&pki, resources_ok()).await;
+        let pin = || Some(("pve.test".to_string(), addr));
+        let url = || format!("https://pve.test:{}", addr.port());
+
+        let fp = PveTrust {
+            fingerprints: vec![fingerprint_of(&pki.leaf).to_lowercase()],
+            ..Default::default()
+        };
+        assert_eq!(
+            verifying(url(), pin(), fp.clone())
+                .resolve_node(100)
+                .await
+                .unwrap(),
+            "n1"
+        );
+        // Pinned by fingerprint, so the address form of the URL works too.
+        assert_eq!(
+            verifying(format!("https://{addr}"), None, fp)
+                .resolve_node(100)
+                .await
+                .unwrap(),
+            "n1"
+        );
+
+        let dir = std::env::temp_dir().join(format!("zz-fix-net-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ca_file = dir.join("pve-root-ca.pem");
+        std::fs::write(&ca_file, &pki.ca_pem).unwrap();
+        let ca = PveTrust {
+            ca_file: Some(ca_file.to_string_lossy().into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            verifying(url(), pin(), ca.clone())
+                .resolve_node(100)
+                .await
+                .unwrap(),
+            "n1"
+        );
+        // Through a tunnel to an address literal: the name to check is given.
+        let named = PveTrust {
+            server_name: Some("pve.test".into()),
+            ..ca.clone()
+        };
+        assert_eq!(
+            verifying(format!("https://{addr}"), None, named)
+                .resolve_node(100)
+                .await
+                .unwrap(),
+            "n1"
+        );
+        let wrong_name = PveTrust {
+            server_name: Some("other.test".into()),
+            ..ca
+        };
+        assert!(verifying(url(), pin(), wrong_name)
+            .resolve_node(100)
+            .await
+            .is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(broker(url(), pin()).resolve_node(100).await.unwrap(), "n1");
+    }
+
+    #[test]
+    fn fingerprints_parse_in_the_usual_spellings() {
+        let hex64 = "ab".repeat(32);
+        let colons = vec!["AB"; 32].join(":");
+        for s in [
+            hex64.clone(),
+            colons.clone(),
+            format!("sha256:{hex64}"),
+            format!(" {colons} "),
+        ] {
+            assert_eq!(parse_fingerprint(&s), Some([0xab; 32]), "{s}");
+        }
+        assert!(parse_fingerprint("abcd").is_none());
+        assert!(parse_fingerprint(&"zz".repeat(32)).is_none());
     }
 
     /// audit 2027-01, P7: the call goes to the pinned address, not to

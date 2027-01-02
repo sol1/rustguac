@@ -56,6 +56,7 @@ rcgen = "0.14"
 tokio-rustls = "0.26"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-pemfile = "2"
+rustls-native-certs = "0.8"
 
 # OIDC
 openidconnect = "4"

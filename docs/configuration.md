@@ -251,6 +251,22 @@ RDP-specific defaults and administrative policy.
 | `allow_printing` | `false` | Allow RDP printer redirection. Print jobs deliver remote data to the browser, so this administrator-controlled policy applies even when file downloads are disabled. |
 | `printing_method` | `download` | How the browser handles print PDFs: `download` saves the PDF as a file; `trigger_print` opens the browser's local print dialog. The latter adds a `blob:` frame allowance only to print-enabled client pages. |
 
+## `[proxmox]` section
+
+How rustguac trusts the certificate of a Proxmox VE API. Proxmox sessions verify it unless the entry or request sets `proxmox_verify_tls = false`. Proxmox ships a self-signed cluster CA, so a cluster whose API certificate is not from a CA the rustguac machine already trusts needs one of these lines. See [TLS verification for Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox).
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `ca_file` | none | PEM file of CA certificates to trust besides the system's, e.g. a copy of a node's `/etc/pve/pve-root-ca.pem`. The API certificate must still carry the host name (or address) used in `proxmox_url`. |
+| `tls_fingerprints` | `[]` | SHA-256 fingerprints of API certificates to accept as they are, whatever their issuer or names, e.g. `["AB:CD:...:EF"]` (colons optional). One per node when `proxmox_url` points at different nodes. |
+
+```toml
+[proxmox]
+ca_file = "/etc/rustguac/pve-root-ca.pem"
+# or
+tls_fingerprints = ["AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89"]
+```
+
 ## `[theme]` section
 
 Customises the UI appearance — base preset, individual colours, and logo. All fields are optional. A minimal example:

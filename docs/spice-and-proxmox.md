@@ -82,7 +82,7 @@ Set **Type** to **Proxmox VE console**.
 | Token secret | `proxmox_token_secret` | API token secret (the UUID part), e.g. `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`. Write-only: see [How the token is stored](#how-the-token-is-stored). |
 | Color depth | `color_depth` | 8, 16, 24 or 32-bit. Default 24-bit. |
 | Monitors | `max_monitors` | 1 to 4 in the editor. The guest must support more than one SPICE display (head). See [Multi-monitor](#multi-monitor). |
-| Verify the PVE cluster TLS certificate | `proxmox_verify_tls` | Off by default. See [TLS verification for Proxmox](#tls-verification-for-proxmox). |
+| Verify the PVE cluster TLS certificate | `proxmox_verify_tls` | On by default (an entry without the field verifies). See [TLS verification for Proxmox](#tls-verification-for-proxmox). |
 
 In the entry list, the Host column shows the API URL and VM ID (`https://pve.example.internal:8006 · VM 100`). The User column shows the Token ID. Proxmox entries never prompt for credentials: the token is all they need.
 
@@ -187,14 +187,33 @@ The Active Sessions list shows a Proxmox session's hostname as Proxmox's routing
 
 ### TLS verification for Proxmox
 
-For Proxmox entries, one setting, **Verify the PVE cluster TLS certificate** (`proxmox_verify_tls`), controls both TLS connections:
+For Proxmox entries, one setting, **Verify the PVE cluster TLS certificate** (`proxmox_verify_tls`), controls both TLS connections. It is on unless the entry (or an API request) sets it to `false`:
 
-| | Off (default) | On |
-|-|---------------|----|
-| PVE API (`proxmox_url`) | Certificate not verified | Verified against the system trust store of the machine (or container) rustguac runs in |
-| SPICE console | Certificate not verified | Verified against the cluster CA (`ca`) and pinned to the certificate subject (`host-subject`), both from the `spiceproxy` response |
+| | On (default) | Off |
+|-|--------------|-----|
+| PVE API (`proxmox_url`) | Verified against the system trust store of the machine (or container) rustguac runs in, plus `[proxmox] ca_file`, or accepted by a pinned fingerprint in `[proxmox] tls_fingerprints` | Certificate not verified |
+| SPICE console | Verified against the cluster CA (`ca`) and pinned to the certificate subject (`host-subject`), both from the `spiceproxy` response | Certificate not verified |
 
-Proxmox ships a self-signed cluster certificate. Leave verification off unless the rustguac host trusts the cluster's CA, or the PVE API has a certificate from a CA the host already trusts.
+With verification off, the API token and the console ticket go to whoever answers at the API address, so anyone on the network path between rustguac and the cluster can collect the token. rustguac logs a warning for every session that runs with it off.
+
+Proxmox ships a self-signed cluster CA. If the PVE API does not have a certificate from a CA the rustguac host already trusts, add one line to `config.toml` (see [`[proxmox]` section](configuration.md#proxmox-section)) and restart rustguac:
+
+```toml
+[proxmox]
+# Either trust the cluster CA (copy /etc/pve/pve-root-ca.pem from any node):
+ca_file = "/etc/rustguac/pve-root-ca.pem"
+# or pin the API certificate itself (one fingerprint per node URL):
+tls_fingerprints = ["AB:CD:...:EF"]
+```
+
+With `ca_file`, the API certificate must carry the name or address used in `proxmox_url`. Proxmox's own node certificates carry the node name, its FQDN and its addresses. A pinned fingerprint is accepted whatever the certificate's names or issuer; find it on the node under **System > Certificates**, or with `openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256` on the node (use `pveproxy-ssl.pem` if a custom certificate is installed). When rustguac refuses a certificate, the error gives that certificate's fingerprint and these settings; compare the fingerprint with the node's before pinning it.
+
+#### Upgrading from 1.17.3 or earlier
+
+Verification used to be off by default. Now it is on for every Proxmox session whose entry or request does not say otherwise:
+
+- Entries saved in the Connections editor with the checkbox cleared store `proxmox_verify_tls: false`, so they keep connecting without verification, with a warning in the log. Tick the checkbox once the cluster is trusted.
+- Entries created through the API without the field, and ad-hoc API sessions without it, now verify. Against a self-signed cluster they fail with `Proxmox node lookup failed: PVE API TLS: the certificate could not be verified ...` (or `Proxmox SPICE broker failed: ...`) until `[proxmox] ca_file` or `tls_fingerprints` is set.
 
 ## SSH tunnels and jump hosts
 
@@ -204,7 +223,7 @@ Both session types can go through a chain of SSH jump hosts. Configure the chain
 
 **Proxmox VE.** rustguac builds the tunnels itself, two through the same chain:
 
-1. **The PVE API.** rustguac calls `cluster/resources` and `spiceproxy` through a tunnel to the API host and port (8006 when the URL has no port). The tunnel ends on `127.0.0.1`, which no PVE certificate matches, so rustguac does not verify the API certificate on this connection, even with **Verify** on. The SSH tunnel protects it instead.
+1. **The PVE API.** rustguac calls `cluster/resources` and `spiceproxy` through a tunnel to the API host and port (8006 when the URL has no port). The calls still name the API host, so the certificate is verified as on a direct connection (with **Verify** on, the default).
 2. **The SPICE proxy.** rustguac tunnels to the proxy host and port that Proxmox returns (3128 when it has no port), and points guacd at the local end. The SPICE TLS connection runs inside the proxy's CONNECT tunnel. With **Verify** on, the console's certificate is therefore still checked against the cluster CA and subject.
 
 Through jump hosts, the last bastion resolves the proxy's node name, so only the bastion needs to resolve it, not the rustguac host. Tunnel failures are reported as `Proxmox API tunnel failed: ...` or `Proxmox SPICE proxy tunnel failed: ...`.
@@ -277,12 +296,11 @@ curl -X POST https://rustguac.example.com/api/sessions \
     "proxmox_url": "https://pve.example.internal:8006",
     "proxmox_vmid": 100,
     "proxmox_token_id": "rustguac@pve!rustguac",
-    "proxmox_token_secret": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-    "proxmox_verify_tls": false
+    "proxmox_token_secret": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
   }'
 ```
 
-`proxmox_node` is left out, so rustguac auto-detects the node. The same request through a bastion:
+`proxmox_node` is left out, so rustguac auto-detects the node. The API certificate is verified (see [TLS verification for Proxmox](#tls-verification-for-proxmox)). The same request through a bastion:
 
 ```json
 {
@@ -328,12 +346,15 @@ The API returns failures as `400` with `{"error": "validation error: ..."}`. The
 - `VM <id> not found in the cluster (check the VM id, or that the token can see it)`: the VM ID is wrong, or the token has no `VM.Audit` on the VM.
 - `PVE spiceproxy returned HTTP 401` (or another status) during the lookup: the message comes from the same error type as the console call, so it can mention `spiceproxy` even though the failed call was `cluster/resources`. Check the Token ID and secret.
 
-**`Proxmox SPICE broker failed: PVE spiceproxy returned HTTP <code>: <message>`:**
-- The `spiceproxy` call failed. `<message>` is Proxmox's own explanation, for example a wrong node, a VM that is not running, a display not set to SPICE, or a missing `VM.Console` privilege.
+**`Proxmox SPICE broker failed: PVE spiceproxy returned HTTP <code>: <hint>`:**
+- The `spiceproxy` call failed. The error gives the status, with a hint for 401 (token) and 403 (privileges). Proxmox's own explanation (a wrong node, a VM that is not running, a display not set to SPICE, a missing `VM.Console` privilege) is in the rustguac log as `Proxmox VE API call refused`; it is not passed back to the caller, since the answer could come from any service at that address.
 - If you set **Node** by hand, it must match the node that hosts the VM. Leave it blank to auto-detect it.
 
+**`PVE API TLS: the certificate could not be verified ...`:**
+- **Verify the PVE cluster TLS certificate** is on (the default) and rustguac does not trust the API certificate. Set `[proxmox] ca_file` or `tls_fingerprints` in `config.toml` and restart rustguac; the error names the certificate's SHA-256 fingerprint. See [TLS verification for Proxmox](#tls-verification-for-proxmox).
+
 **`PVE API transport error: ...`:**
-- rustguac could not connect to the PVE API. Possible causes are a wrong host or port, a firewall, a timeout (10 seconds to connect, 15 seconds in total), or a TLS failure. If **Verify the PVE cluster TLS certificate** is on and the host does not trust the cluster CA, turn it off or install the CA. See [TLS verification for Proxmox](#tls-verification-for-proxmox).
+- rustguac could not connect to the PVE API. Possible causes are a wrong host or port, a firewall, or a timeout (10 seconds to connect, 15 seconds in total).
 
 **`PVE spiceproxy response parse error: ...`:**
 - The API answered, but without the expected `host`, `proxy`, `tls-port` or `password` fields.

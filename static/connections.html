@@ -1305,7 +1305,7 @@
                 <label style="margin-top:0.8em">
                     <input type="checkbox" id="em-proxmox-verify-tls" style="display:inline;width:auto;margin-right:0.4em"> <span data-i18n="connections.editor.verify_the_pve_cluster_tls">Verify the PVE cluster TLS certificate</span>
                 </label>
-                <div class="field-hint" data-i18n="connections.editor.opens_a_proxmox_ve_vm">Opens a Proxmox VE VM console via SPICE. rustguac calls the PVE <code data-i18n-slot="code">spiceproxy</code> API at connect to fetch a one-time ticket, so nothing sensitive is stored beyond the API token. Leave <strong data-i18n-slot="term" data-i18n="connections.editor.node">Node</strong> blank to auto-detect which cluster node hosts the VM. The token needs <code data-i18n-slot="code2">VM.Console</code> (and <code data-i18n-slot="code3">VM.Audit</code> for node auto-detect) on the target VM. PVE ships a self-signed cluster certificate, so leave TLS verification off unless the cluster CA is trusted.</div>
+                <div class="field-hint" data-i18n="connections.editor.opens_a_proxmox_ve_vm">Opens a Proxmox VE VM console via SPICE. rustguac calls the PVE <code data-i18n-slot="code">spiceproxy</code> API at connect to fetch a one-time ticket, so nothing sensitive is stored beyond the API token. Leave <strong data-i18n-slot="term" data-i18n="connections.editor.node">Node</strong> blank to auto-detect which cluster node hosts the VM. The token needs <code data-i18n-slot="code2">VM.Console</code> (and <code data-i18n-slot="code3">VM.Audit</code> for node auto-detect) on the target VM. PVE ships a self-signed cluster certificate: keep TLS verification on, and have the rustguac administrator trust the cluster CA or certificate fingerprint in the server configuration ([proxmox] in config.toml).</div>
             </div>
             <div id="em-web-fields" style="display:none">
                 <label><span data-i18n="connections.editor.url">URL</span>
@@ -6409,7 +6409,8 @@
                     document.getElementById('em-proxmox-vmid').value = entryData.proxmox_vmid || '';
                     document.getElementById('em-proxmox-color-depth').value = entryData.color_depth ? String(entryData.color_depth) : '';
                     document.getElementById('em-proxmox-monitors').value = entryData.max_monitors || 1;
-                    document.getElementById('em-proxmox-verify-tls').checked = !!entryData.proxmox_verify_tls;
+                    // Verified unless the entry says false (an entry without the field verifies).
+                    document.getElementById('em-proxmox-verify-tls').checked = entryData.proxmox_verify_tls !== false;
                     document.getElementById('em-proxmox-token-id').value = entryData.proxmox_token_id || '';
                     // Secret is never returned; show a hint if one is stored.
                     var secEl = document.getElementById('em-proxmox-token-secret');
@@ -6636,7 +6637,7 @@
             document.getElementById('em-proxmox-token-secret').placeholder = 'xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx';
             document.getElementById('em-proxmox-color-depth').value = '';
             document.getElementById('em-proxmox-monitors').value = '1';
-            document.getElementById('em-proxmox-verify-tls').checked = false;
+            document.getElementById('em-proxmox-verify-tls').checked = true;
             document.getElementById('em-ssh-font-size').value = '';
             document.getElementById('em-ssh-color-scheme').value = '';
             document.getElementById('em-ssh-command').value = '';

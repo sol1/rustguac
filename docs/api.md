@@ -312,7 +312,7 @@ Requests from admins, an admin API key included, are used as sent.
 | `proxmox_node` | string | Cluster node hosting the VM. Optional: auto-resolved from the VM id (via `/cluster/resources`) when left blank |
 | `proxmox_token_id` | string | API token id, formatted `user@realm!tokenname` |
 | `proxmox_token_secret` | string | API token secret (the UUID half) |
-| `proxmox_verify_tls` | boolean | Verify the PVE / SPICE-proxy TLS certificate (default false; PVE ships a self-signed cluster cert) |
+| `proxmox_verify_tls` | boolean | Verify the PVE / SPICE-proxy TLS certificate (default true). For a self-signed cluster, trust it with `[proxmox] ca_file` or `tls_fingerprints` in `config.toml` rather than setting this to false; see [TLS verification for Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox) |
 
 The token needs `VM.Console` (and `VM.Audit` for node auto-detect) on the target VM. rustguac calls the PVE `spiceproxy` API at connect to fetch a one-time SPICE ticket, so nothing sensitive is stored beyond the token. See [SPICE and Proxmox VE Sessions](spice-and-proxmox.md) for the connect flow, TLS options and troubleshooting.
 

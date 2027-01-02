@@ -601,7 +601,7 @@
     "connections.editor.one_pattern_per_line_e": "(one pattern per line, e.g. {code})",
     "connections.editor.only_for_vnc_servers_with": "Only for VNC servers with their own virtual screen, such as TigerVNC or Xvnc. Leave off for a physical console (UltraVNC, RealVNC, x11vnc): they can't resize, and the session stalls if asked to. When off, the screen is scaled to fit instead.",
     "connections.editor.open_in_fullscreen_on_connect": "Open in fullscreen on connect",
-    "connections.editor.opens_a_proxmox_ve_vm": "Opens a Proxmox VE VM console via SPICE. rustguac calls the PVE {code} API at connect to fetch a one-time ticket, so nothing sensitive is stored beyond the API token. Leave {term} blank to auto-detect which cluster node hosts the VM. The token needs {code2} (and {code3} for node auto-detect) on the target VM. PVE ships a self-signed cluster certificate, so leave TLS verification off unless the cluster CA is trusted.",
+    "connections.editor.opens_a_proxmox_ve_vm": "Opens a Proxmox VE VM console via SPICE. rustguac calls the PVE {code} API at connect to fetch a one-time ticket, so nothing sensitive is stored beyond the API token. Leave {term} blank to auto-detect which cluster node hosts the VM. The token needs {code2} (and {code3} for node auto-detect) on the target VM. PVE ships a self-signed cluster certificate: keep TLS verification on, and have the rustguac administrator trust the cluster CA or certificate fingerprint in the server configuration ([proxmox] in config.toml).",
     "connections.editor.optional": "(optional)",
     "connections.editor.optional_auto_detected_from_vm": "(optional, auto-detected from the VM ID)",
     "connections.editor.optional_comma_separated": "(optional, comma-separated)",

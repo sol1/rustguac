@@ -3153,6 +3153,7 @@ dependencies = [
  "rusqlite",
  "russh",
  "rustls",
+ "rustls-native-certs",
  "rustls-pemfile",
  "serde",
  "serde_json",
