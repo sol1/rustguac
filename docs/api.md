@@ -119,6 +119,8 @@ The response includes the public key in the `banner_text` field. The SSH connect
 
 `gateway_port` defaults to 443. When a gateway is configured, the RDP target is resolved from the gateway side, so rustguac does not resolve or check the inner target against its local RDP allowlist. The gateway itself must resolve inside `rdp_allowed_networks` for every session. Fenced ad-hoc sessions pin the gateway connection to the IP address that passed the check; FreeRDP then checks the gateway certificate against that IP, so certificate name validation may fail unless `ignore_cert` is enabled. Saved entries and admin sessions retain the gateway hostname for certificate validation. RD Gateway cannot currently be combined with SSH jump hosts.
 
+Without a gateway or jump hosts, the same applies to the RDP and SPICE target itself: ad-hoc sessions from non-admins connect to the IP address that passed the allowlist check, so a certificate issued for the name needs `ignore_cert` (or, for SPICE, `spice_cert_subject`), and `auth_pkg` `kerberos` is refused for a target given by name. Saved entries and admin sessions keep the name when every address it resolves to is allowed. See [Network allowlists](security.md#network-allowlists-ssrf-protection).
+
 **RDP session with Kerberos NLA:**
 
 ```json

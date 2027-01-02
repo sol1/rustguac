@@ -92,7 +92,14 @@ rustguac's own loopback address, `127.0.0.2`, is never a target, whatever the li
 
 Jump hosts and Proxmox clusters in connection entries, and in sessions created by admins, are not checked: admins configure those, and bastions and clusters commonly sit outside the target networks. The extra checks stop a poweruser from using an ad-hoc session or the host-key probe to reach arbitrary addresses.
 
-SSH and VNC connections are made to the address that was checked rather than to the hostname, so a name cannot resolve to an allowed address for the check and to another address for the connection. RDP, SPICE and web sessions keep the hostname, because TLS certificate names and Kerberos need it; for those, a user who controls a hostname's DNS could in principle answer differently between the check and the connection. Where that matters, use IP addresses in connection entries and keep the RDP list narrow. Targets reached through jump hosts are resolved by the bastion, so only the first jump host is checked locally.
+SSH, VNC, RDP and SPICE connections, and the SPICE proxy that Proxmox VE returns, are made to the address that was checked rather than to the hostname, so a name cannot resolve to an allowed address for the check and to another address for the connection. A name with several addresses, or one whose DNS answer changes between lookups, is enough to try that, so it matters even for names nobody has tampered with.
+
+RDP and SPICE servers check their TLS certificate against the name they are given, and RDP's Kerberos builds the server's principal name from it, so for those two the name is kept where it can be:
+
+- **Connection entries and admin sessions** keep the hostname when every address it resolves to is inside the allowlist. If any address is outside it, rustguac connects to the checked address instead and logs a warning; list all of the host's addresses, or use an address in the entry, if the certificate or Kerberos then fails.
+- **Ad-hoc sessions from non-admins** always connect to the checked address. An RDP or SPICE server certificate issued for a name then does not match: enable **Ignore certificate** (or give the SPICE certificate subject), or use a connection entry. Kerberos (`auth_pkg = "kerberos"`) cannot work by address, so such a session is refused with a message saying so; use NTLM or negotiate, or a connection entry.
+
+Web sessions in container mode are checked by rustguac's proxy for every connection, pinned to the address it checked. In host mode only the starting URL is checked and the browser resolves names itself. Targets reached through jump hosts are resolved by the bastion, so only the first jump host is checked locally.
 
 ### Ad-hoc sessions from non-admins
 

@@ -751,11 +751,21 @@ async fn check_session_network(
     Ok(())
 }
 
+/// Where guacd's RDP connection goes: the gateway (if any) and the target.
+#[derive(Debug)]
+struct RdpRoute {
+    /// The RD Gateway host guacd dials, when one is used.
+    gateway: Option<String>,
+    /// The `hostname` guacd is given.
+    target: String,
+}
+
 /// Validate the RDP endpoint that the daemon will dial. With RD Gateway, the
 /// target is resolved from the gateway's network, so only the gateway needs
 /// a local allowlist check. For untrusted ad-hoc callers, pin that gateway to
 /// the address returned by the check to prevent a second DNS lookup from
-/// changing the destination.
+/// changing the destination. Without a gateway or jump hosts the target is
+/// checked and pinned the same way (see [`guacd_target`]).
 async fn check_rdp_session_network(
     target_host: &str,
     target_port: u16,
@@ -764,7 +774,7 @@ async fn check_rdp_session_network(
     allowed: &[String],
     jump_hops: &[tunnel::JumpHost],
     fence_all_targets: bool,
-) -> Result<Option<String>, SessionError> {
+) -> Result<RdpRoute, SessionError> {
     if let Some(gateway_host) = gateway_host {
         if !jump_hops.is_empty() {
             return Err(SessionError::ValidationError(
@@ -788,11 +798,24 @@ async fn check_rdp_session_network(
             gateway = %gateway,
             "RDP target resolved by RD Gateway, not checked locally"
         );
-        return Ok(Some(gateway));
+        return Ok(RdpRoute {
+            gateway: Some(gateway),
+            target: target_host.to_string(),
+        });
     }
 
-    check_session_network(target_host, target_port, allowed, jump_hops).await?;
-    Ok(None)
+    if !jump_hops.is_empty() {
+        // The bastion resolves the target (see `check_session_network`).
+        return Ok(RdpRoute {
+            gateway: None,
+            target: target_host.to_string(),
+        });
+    }
+    let target = guacd_target(target_host, target_port, allowed, fence_all_targets).await?;
+    Ok(RdpRoute {
+        gateway: None,
+        target,
+    })
 }
 
 /// Check that a host resolves to an IP within the allowed CIDR networks.
@@ -848,21 +871,45 @@ pub(crate) async fn allowed_address(
     port: u16,
     allowed: &[String],
 ) -> Result<std::net::IpAddr, SessionError> {
-    let networks: Vec<IpNetwork> = allowed
-        .iter()
-        .filter_map(|s| s.parse::<IpNetwork>().ok())
-        .collect();
+    check_target(host, port, Some(allowed)).await.map(|c| c.ip)
+}
 
-    if networks.is_empty() {
+/// What [`check_target`] found.
+struct CheckedTarget {
+    /// The first address that passed: the one to dial.
+    ip: std::net::IpAddr,
+    /// Whether the host is an address literal rather than a name.
+    literal: bool,
+    /// Whether every address the name resolved to passed. Only then may the
+    /// name itself be handed to a daemon that resolves it again.
+    all_allowed: bool,
+}
+
+/// Resolve `host` once and check its addresses: against `allowed` when it is
+/// given, otherwise only against rustguac's own address (127.0.0.2), which is
+/// never a target whatever the allowlists say (GHSA-x9rq-pxm3-hqpx).
+async fn check_target(
+    host: &str,
+    port: u16,
+    allowed: Option<&[String]>,
+) -> Result<CheckedTarget, SessionError> {
+    let networks: Option<Vec<IpNetwork>> = allowed.map(|list| {
+        list.iter()
+            .filter_map(|s| s.parse::<IpNetwork>().ok())
+            .collect()
+    });
+
+    if networks.as_ref().is_some_and(|n| n.is_empty()) {
         return Err(SessionError::ValidationError(
             "no valid CIDR networks configured in allowlist".into(),
         ));
     }
 
-    // rustguac's own listeners are never a target, whatever the allowlist
-    // says (GHSA-x9rq-pxm3-hqpx).
     let allowed_ip = |ip: std::net::IpAddr| {
-        !crate::internal_addr::is_internal(ip) && networks.iter().any(|net| net.contains(ip))
+        !crate::internal_addr::is_internal(ip)
+            && networks
+                .as_ref()
+                .is_none_or(|n| n.iter().any(|net| net.contains(ip)))
     };
 
     // Try parsing host as an IP address directly first
@@ -874,7 +921,11 @@ pub(crate) async fn allowed_address(
             )));
         }
         if allowed_ip(ip) {
-            return Ok(ip);
+            return Ok(CheckedTarget {
+                ip,
+                literal: true,
+                all_allowed: true,
+            });
         }
         return Err(SessionError::ValidationError(format!(
             "host {} is not in the allowed network list",
@@ -892,16 +943,89 @@ pub(crate) async fn allowed_address(
         )));
     }
 
-    addrs
+    let ip = addrs
         .iter()
         .map(|a| a.ip())
         .find(|ip| allowed_ip(*ip))
         .ok_or_else(|| {
-            SessionError::ValidationError(format!(
-                "host '{}' resolves to addresses not in the allowed network list",
-                host
-            ))
-        })
+            SessionError::ValidationError(if networks.is_some() {
+                format!(
+                    "host '{}' resolves to addresses not in the allowed network list",
+                    host
+                )
+            } else {
+                format!(
+                    "host '{}' resolves only to addresses reserved for rustguac's own connections",
+                    host
+                )
+            })
+        })?;
+    Ok(CheckedTarget {
+        ip,
+        literal: false,
+        all_allowed: addrs.iter().all(|a| allowed_ip(a.ip())),
+    })
+}
+
+/// The host to hand guacd for a target it dials itself (RDP, SPICE), after
+/// checking it against `allowed` (audit 2027-01, P8).
+///
+/// guacd resolves a name again (FreeRDP, spice-gtk) and takes whichever
+/// address comes first, so a name with one allowed and one forbidden address,
+/// or one whose DNS answer changes between the two lookups, would let the
+/// check pass and the connection go elsewhere (a metadata service, an
+/// internal host). So guacd is given the checked address:
+///
+/// - always for a fenced caller (an ad-hoc session from a non-admin);
+/// - for a saved entry or an admin, the name is kept only when every address
+///   it resolves to is allowed, since FreeRDP checks the server certificate
+///   against the name it dials and Kerberos builds its SPN from it. Otherwise
+///   the checked address is used and a warning logged.
+async fn guacd_target(
+    host: &str,
+    port: u16,
+    allowed: &[String],
+    fence_all_targets: bool,
+) -> Result<String, SessionError> {
+    let checked = check_target(host, port, Some(allowed)).await?;
+    if checked.literal || fence_all_targets {
+        return Ok(checked.ip.to_string());
+    }
+    if checked.all_allowed {
+        return Ok(host.to_string());
+    }
+    tracing::warn!(
+        host = %host,
+        address = %checked.ip,
+        "Target name also resolves to addresses outside the allowlist; connecting to the \
+         checked address instead of the name. Certificate name checks and Kerberos see the \
+         address. List every address of the host, or use its address in the entry."
+    );
+    Ok(checked.ip.to_string())
+}
+
+/// A SPICE proxy URL (`http://host:port`, as Proxmox returns it) rewritten to
+/// the address that passed the check, so guacd connects where rustguac
+/// checked (audit 2027-01, P8). With `allowed` the address must be in that
+/// allowlist; without, it only may not be rustguac's own.
+async fn pinned_spice_proxy(
+    proxy: &str,
+    allowed: Option<&[String]>,
+) -> Result<String, SessionError> {
+    let (host, port) = parse_host_port(proxy, 3128)?;
+    let scheme = match Url::parse(proxy) {
+        Ok(u) if proxy.contains("://") => u.scheme().to_string(),
+        _ => "http".to_string(),
+    };
+    if scheme != "http" && scheme != "https" {
+        return Err(SessionError::ValidationError(format!(
+            "unsupported proxy scheme '{scheme}'"
+        )));
+    }
+    // `parse_host_port` keeps IPv6 literals in brackets; strip them to parse.
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let checked = check_target(bare, port, allowed).await?;
+    Ok(format!("{scheme}://{}:{port}", dial_host(checked.ip)))
 }
 
 /// Longest Wake-on-LAN wait rustguac will ask guacd for, in seconds.
@@ -1469,7 +1593,7 @@ impl SessionManager {
                 let port = req.port.unwrap_or(3389);
                 let username = req.username.clone().unwrap_or_default();
 
-                let gateway_hostname = check_rdp_session_network(
+                let route = check_rdp_session_network(
                     &hostname,
                     port,
                     req.gateway_hostname.as_deref(),
@@ -1479,6 +1603,28 @@ impl SessionManager {
                     fence_all_targets,
                 )
                 .await?;
+                let auth_pkg = resolve_rdp_auth_pkg(req.auth_pkg.as_deref(), &self.config);
+                // A fenced caller's target is pinned to its address (audit
+                // 2027-01, P8), and Kerberos builds the server's principal
+                // from the name guacd dials, so it cannot work. Say so now
+                // rather than let the login fail later.
+                if route.target != hostname && auth_pkg.as_deref() == Some("kerberos") {
+                    return Err(SessionError::ValidationError(format!(
+                        "Kerberos authentication needs the server's name, but this session \
+                         connects to {hostname} by its address ({}). Use NTLM or negotiate, \
+                         or a saved connection entry.",
+                        route.target
+                    )));
+                }
+                if route.target != hostname && !req.ignore_cert.unwrap_or(false) {
+                    tracing::info!(
+                        %session_id,
+                        host = %hostname,
+                        address = %route.target,
+                        "RDP target pinned to its checked address; FreeRDP checks the server \
+                         certificate against the address, not the name"
+                    );
+                }
 
                 tracing::info!(
                     session_id = %session_id,
@@ -1550,12 +1696,12 @@ impl SessionManager {
                     "RDP session params"
                 );
                 let params = guacd::ConnectionParams::Rdp(Box::new(guacd::RdpParams {
-                    hostname: hostname.clone(),
+                    hostname: route.target,
                     port,
                     username: username.clone(),
                     password: req.password.clone(),
                     domain: req.domain.clone(),
-                    gateway_hostname,
+                    gateway_hostname: route.gateway,
                     gateway_port: req.gateway_port,
                     gateway_username: req.gateway_username.clone(),
                     gateway_password: req.gateway_password.clone(),
@@ -1579,7 +1725,7 @@ impl SessionManager {
                         .unwrap_or_else(|| "rustguac".to_string()),
                     disable_download: !drive_cfg.allow_download,
                     disable_upload: !drive_cfg.allow_upload,
-                    auth_pkg: resolve_rdp_auth_pkg(req.auth_pkg.as_deref(), &self.config),
+                    auth_pkg,
                     kdc_url: req.kdc_url.clone(),
                     kerberos_cache: req.kerberos_cache.clone(),
                     remote_app: req.remote_app.clone(),
@@ -1668,16 +1814,28 @@ impl SessionManager {
                     SessionError::ValidationError("hostname is required for SPICE sessions".into())
                 })?;
                 let port = req.port.unwrap_or(5900);
-                check_session_network(
-                    &hostname,
-                    port,
-                    &self.config.vnc_allowed_networks,
-                    &jump_hops,
-                )
-                .await?;
+                // guacd is given the checked address, not a name spice-gtk
+                // would resolve again (audit 2027-01, P8). Through jump hosts
+                // the bastion resolves the target instead.
+                let connect_host = if jump_hops.is_empty() {
+                    let dial_port = if req.spice_tls.unwrap_or(false) {
+                        req.spice_tls_port.unwrap_or(port)
+                    } else {
+                        port
+                    };
+                    guacd_target(
+                        &hostname,
+                        dial_port,
+                        &self.config.vnc_allowed_networks,
+                        fence_all_targets,
+                    )
+                    .await?
+                } else {
+                    hostname.clone()
+                };
 
                 let spice = guacd::SpiceParams {
-                    hostname: hostname.clone(),
+                    hostname: connect_host,
                     port,
                     password: req.password.clone(),
                     username: req.username.clone(),
@@ -1798,17 +1956,18 @@ impl SessionManager {
                     .map_err(|e| {
                         SessionError::ValidationError(format!("Proxmox SPICE broker failed: {e}"))
                     })?;
-                if fence_all_targets && jump_hops.is_empty() {
-                    let (proxy_host, proxy_port) = parse_host_port(&cfg.proxy, 3128)?;
-                    check_allowed_network(
-                        &proxy_host,
-                        proxy_port,
-                        &self.config.vnc_allowed_networks,
-                    )
-                    .await
-                    .map_err(|e| {
-                        SessionError::ValidationError(format!("Proxmox SPICE proxy: {e}"))
-                    })?;
+                // guacd dials the SPICE proxy the API named. Hand it the
+                // checked address, never the name, which spice-gtk would
+                // resolve again (audit 2027-01, P8). Fenced callers are held
+                // to the allowlist; for everyone the proxy may not be
+                // rustguac's own address.
+                if jump_hops.is_empty() {
+                    let allowed = fence_all_targets.then_some(&self.config.vnc_allowed_networks);
+                    cfg.proxy = pinned_spice_proxy(&cfg.proxy, allowed.map(|v| v.as_slice()))
+                        .await
+                        .map_err(|e| {
+                            SessionError::ValidationError(format!("Proxmox SPICE proxy: {e}"))
+                        })?;
                 }
                 tracing::info!(
                     session_id = %session_id,
@@ -4554,6 +4713,176 @@ mod tests {
         }
     }
 
+    /// A stand-in for guacd: answers `select` with `names` as the parameters
+    /// it wants, sends the `connect` values it gets back (by name) down the
+    /// channel, and hangs up, so the session itself then fails.
+    async fn fake_guacd(
+        names: &[&str],
+    ) -> (
+        String,
+        tokio::sync::oneshot::Receiver<HashMap<String, String>>,
+    ) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        tokio::spawn(async move {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let mut parser = crate::protocol::InstructionParser::new();
+            let mut buf = vec![0u8; 16384];
+            loop {
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    return;
+                }
+                let text = String::from_utf8_lossy(&buf[..n]).to_string();
+                for ins in parser.receive(&text).into_iter().flatten() {
+                    match ins.opcode.as_str() {
+                        "select" => {
+                            let args = crate::protocol::Instruction::new("args", names.clone());
+                            let _ = sock.write_all(args.encode().as_bytes()).await;
+                        }
+                        "connect" => {
+                            let _ = tx.send(names.iter().cloned().zip(ins.args).collect());
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        });
+        (addr, rx)
+    }
+
+    /// A test manager whose guacd is `guacd_addr` and whose RDP and VNC
+    /// (SPICE) allowlists are `networks`.
+    fn manager_with_guacd(guacd_addr: &str, networks: &[&str]) -> SessionManager {
+        let list: Vec<String> = networks.iter().map(|n| n.to_string()).collect();
+        let config = crate::config::Config {
+            recording_path: std::env::temp_dir()
+                .join(format!("rustguac-sessmgr-test-{}", Uuid::new_v4())),
+            xvnc_path: "/bin/true".into(),
+            chromium_path: "/bin/true".into(),
+            login_scripts_dir: "/tmp".into(),
+            guacd_addr: guacd_addr.to_string(),
+            rdp_allowed_networks: list.clone(),
+            vnc_allowed_networks: list,
+            ..Default::default()
+        };
+        SessionManager::new(config, None)
+    }
+
+    /// What guacd is told to dial for `req`, against the given allowlist.
+    async fn guacd_hostname_for(req: CreateSessionRequest, networks: &[&str]) -> String {
+        let (addr, rx) = fake_guacd(&["hostname", "port", "proxy"]).await;
+        let mgr = manager_with_guacd(&addr, networks);
+        let _ = mgr.create_session(req, "pu@example.com".into()).await;
+        let args = tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+            .await
+            .expect("guacd was never asked to connect")
+            .unwrap();
+        args["hostname"].clone()
+    }
+
+    fn rdp_request(hostname: &str, fenced: bool) -> CreateSessionRequest {
+        let mut req: CreateSessionRequest = serde_json::from_value(serde_json::json!({
+            "session_type": "rdp",
+            "hostname": hostname,
+            "username": "u",
+            "password": "p",
+            "ignore_cert": true,
+        }))
+        .unwrap();
+        req.fence_all_targets = fenced;
+        req
+    }
+
+    /// audit 2027-01, P8: guacd used to get the RDP target's name and resolve
+    /// it again, so a name with an allowed and a forbidden address (or one
+    /// whose DNS answer changes) passed the check and connected elsewhere.
+    /// `localhost` has two addresses here, 127.0.0.1 (allowed) and ::1 (not).
+    #[tokio::test]
+    async fn fenced_rdp_target_is_pinned_to_the_checked_address() {
+        let host = guacd_hostname_for(rdp_request("localhost", true), &["127.0.0.0/8"]).await;
+        assert_eq!(host, "127.0.0.1");
+        // Fenced callers get the address even when every address is allowed.
+        let host =
+            guacd_hostname_for(rdp_request("localhost", true), &["127.0.0.0/8", "::1/128"]).await;
+        assert!(host == "127.0.0.1" || host == "::1", "got {host}");
+    }
+
+    /// audit 2027-01, P8: a saved entry or admin keeps the name (certificate
+    /// names, Kerberos) only when every address it resolves to is allowed.
+    #[tokio::test]
+    async fn unfenced_rdp_target_keeps_the_name_only_when_all_addresses_pass() {
+        let host = guacd_hostname_for(rdp_request("localhost", false), &["127.0.0.0/8"]).await;
+        assert_eq!(host, "127.0.0.1");
+        let host =
+            guacd_hostname_for(rdp_request("localhost", false), &["127.0.0.0/8", "::1/128"]).await;
+        assert_eq!(host, "localhost");
+    }
+
+    /// audit 2027-01, P8: the same for direct SPICE targets.
+    #[tokio::test]
+    async fn fenced_spice_target_is_pinned_to_the_checked_address() {
+        let mut req: CreateSessionRequest = serde_json::from_value(serde_json::json!({
+            "session_type": "spice",
+            "hostname": "localhost",
+            "port": 5900,
+        }))
+        .unwrap();
+        req.fence_all_targets = true;
+        let host = guacd_hostname_for(req, &["127.0.0.0/8"]).await;
+        assert_eq!(host, "127.0.0.1");
+    }
+
+    /// A pinned RDP target cannot use Kerberos (the SPN comes from the name
+    /// guacd dials), so the session is refused with a reason instead.
+    #[tokio::test]
+    async fn fenced_rdp_by_name_with_kerberos_is_refused() {
+        let mgr = new_manager_for_tests();
+        let mut req = rdp_request("localhost", true);
+        req.auth_pkg = Some("kerberos".into());
+        match mgr.create_session(req, "pu@example.com".into()).await {
+            Err(SessionError::ValidationError(msg)) => {
+                assert!(msg.contains("Kerberos"), "got: {msg}")
+            }
+            other => panic!(
+                "expected Kerberos refusal, got {:?}",
+                other.map(|i| i.session_id)
+            ),
+        }
+    }
+
+    /// audit 2027-01, P8: the SPICE proxy Proxmox names is handed to guacd as
+    /// the checked address, and never as rustguac's own.
+    #[tokio::test]
+    async fn spice_proxy_is_pinned_to_the_checked_address() {
+        let allowed = ["127.0.0.0/8".to_string()];
+        assert_eq!(
+            pinned_spice_proxy("http://localhost:3128", Some(&allowed))
+                .await
+                .unwrap(),
+            "http://127.0.0.1:3128"
+        );
+        assert_eq!(
+            pinned_spice_proxy("http://[::1]:3128", None).await.unwrap(),
+            "http://[::1]:3128"
+        );
+        assert!(pinned_spice_proxy("http://192.0.2.1:3128", Some(&allowed))
+            .await
+            .is_err());
+        assert!(pinned_spice_proxy("http://127.0.0.2:3128", None)
+            .await
+            .is_err());
+        assert!(pinned_spice_proxy("http://127.0.0.2:3128", Some(&allowed))
+            .await
+            .is_err());
+    }
+
     #[tokio::test]
     async fn fenced_proxmox_api_outside_allowlist_refused() {
         let mgr = new_manager_for_tests();
@@ -4715,7 +5044,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(gateway.as_deref(), Some("127.0.0.1"));
+        assert_eq!(gateway.gateway.as_deref(), Some("127.0.0.1"));
     }
 
     #[tokio::test]
@@ -4750,7 +5079,7 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(gateway.as_deref(), Some("localhost"));
+        assert_eq!(gateway.gateway.as_deref(), Some("localhost"));
 
         let pinned_gateway = check_rdp_session_network(
             "target-resolved-only-by-gateway.invalid",
@@ -4763,6 +5092,7 @@ mod tests {
         )
         .await
         .unwrap()
+        .gateway
         .unwrap();
         assert!(pinned_gateway.parse::<std::net::IpAddr>().is_ok());
     }
