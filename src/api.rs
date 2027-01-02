@@ -1359,11 +1359,29 @@ pub struct CredentialDefaultScope(pub String);
 /// list, the download and the MP4 routes (audit 2027-01, P5): before it,
 /// `recordings.view` read every recording, including sessions in folders
 /// the reader cannot open.
-fn may_see_recording(id: &AuthIdentity, meta: Option<&crate::recording::RecordingMeta>) -> bool {
+///
+/// "Opened" compares identity owner keys (`db::identity_owner`, given as
+/// `viewer_owner` for the caller), so a user created again with a deleted
+/// user's email, who has a suffix, does not see the deleted user's
+/// recordings. A recording from before 1.17.4 has no `owner` in its
+/// `.meta`: it matches on `user` alone, and only for a caller without a
+/// suffix (audit 2027-01, review of P14).
+fn may_see_recording(
+    id: &AuthIdentity,
+    meta: Option<&crate::recording::RecordingMeta>,
+    viewer_owner: &str,
+) -> bool {
     id.has_perm(Perm::RecordingsView)
         && (id.has_perm(Perm::SessionsViewAll)
-            || meta.and_then(|m| m.user.as_deref()).is_some_and(|u| {
-                crate::identity::key(u) == crate::identity::key(id.display_name())
+            || meta.is_some_and(|m| match m.owner.as_deref() {
+                Some(owner) => owner == viewer_owner,
+                None => {
+                    let viewer = crate::identity::key(id.display_name());
+                    viewer_owner == viewer
+                        && m.user
+                            .as_deref()
+                            .is_some_and(|u| crate::identity::key(u) == viewer)
+                }
             }))
 }
 
@@ -1385,6 +1403,7 @@ pub async fn list_recordings(
         }
     };
     let recording_path = manager.recording_path().to_path_buf();
+    let viewer_owner = manager.identity_owner(viewer.display_name());
     // Each recording's MP4 state (#241), when conversion is available here;
     // the field is left out otherwise, which is how the page knows.
     let mp4 = mp4.map(|Extension(c)| c).filter(|c| c.enabled());
@@ -1405,7 +1424,7 @@ pub async fn list_recordings(
                 None => continue,
             };
             let sidecar = crate::recording::read_meta(&path);
-            if !may_see_recording(&viewer, sidecar.as_ref()) {
+            if !may_see_recording(&viewer, sidecar.as_ref(), &viewer_owner) {
                 continue;
             }
             let meta = match std::fs::metadata(&path) {
@@ -1918,7 +1937,7 @@ pub async fn serve_recording(
     Path(name): Path<String>,
     identity: Option<Extension<AuthIdentity>>,
 ) -> impl IntoResponse {
-    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()).await {
+    if let Err(resp) = check_recording_read(&identity, &name, &manager).await {
         return resp;
     }
 
@@ -1957,8 +1976,9 @@ pub async fn serve_recording(
 async fn check_recording_read(
     identity: &Option<Extension<AuthIdentity>>,
     name: &str,
-    recording_dir: &std::path::Path,
+    manager: &SessionManager,
 ) -> Result<(), Response> {
+    let recording_dir = manager.recording_path();
     let id = match identity {
         Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => id,
         _ => {
@@ -1981,7 +2001,11 @@ async fn check_recording_read(
         .await
         .ok()
         .flatten();
-    if !may_see_recording(id, meta.as_ref()) {
+    if !may_see_recording(
+        id,
+        meta.as_ref(),
+        &manager.identity_owner(id.display_name()),
+    ) {
         return Err((
             StatusCode::NOT_FOUND,
             Json(json!({"error": "recording not found"})),
@@ -2013,7 +2037,7 @@ pub async fn start_recording_mp4(
     Path(name): Path<String>,
 ) -> impl IntoResponse {
     use crate::recording_mp4::StartOutcome;
-    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()).await {
+    if let Err(resp) = check_recording_read(&identity, &name, &manager).await {
         return resp;
     }
     let who = identity
@@ -2058,7 +2082,7 @@ pub async fn recording_mp4_status(
     identity: Option<Extension<AuthIdentity>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()).await {
+    if let Err(resp) = check_recording_read(&identity, &name, &manager).await {
         return resp;
     }
     Json(mp4_state_json(&mp4.state(&name))).into_response()
@@ -2072,7 +2096,7 @@ pub async fn serve_recording_mp4(
     Path(name): Path<String>,
 ) -> impl IntoResponse {
     use crate::recording_mp4::Mp4State;
-    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()).await {
+    if let Err(resp) = check_recording_read(&identity, &name, &manager).await {
         return resp;
     }
     let not_yet = || {
@@ -14285,9 +14309,9 @@ mod tests {
             }
         };
         let mp4_check = |who: AuthIdentity, name: &'static str| {
-            let dir = dir.clone();
+            let manager = manager.clone();
             async move {
-                check_recording_read(&Some(Extension(who)), name, &dir)
+                check_recording_read(&Some(Extension(who)), name, &manager)
                     .await
                     .err()
                     .map(|r| r.status())
@@ -14316,6 +14340,85 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Audit 2027-01, review of P14: a user created again with a deleted
+    /// user's email (so with an identity suffix) does not see the deleted
+    /// user's recordings, whether their `.meta` predates the owner key or
+    /// names the deleted user's; they see their own. A user without a
+    /// suffix still sees their recordings from before the owner key.
+    #[tokio::test]
+    async fn a_reused_identity_does_not_see_the_deleted_users_recordings() {
+        let dir = std::env::temp_dir().join(format!("rustguac-rec-reuse-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = db::init_db(&dir.join("t.db")).unwrap();
+        db::create_user(&db, "kate@corp.test", "", "poweruser").unwrap();
+        db::create_user(&db, "tom@corp.test", "", "poweruser").unwrap();
+        let old_owner = db::identity_owner(&db, "kate@corp.test").unwrap();
+        assert!(db::delete_user(&db, "kate@corp.test").unwrap());
+        db::create_user_reusing(&db, "kate@corp.test", "", "poweruser", true).unwrap();
+        let new_owner = db::identity_owner(&db, "kate@corp.test").unwrap();
+        assert_ne!(new_owner, old_owner);
+
+        let meta = |user: &str, owner: Option<&str>| {
+            let mut m = json!({"created_at": "2027-01-01T00:00:00Z", "user": user});
+            if let Some(o) = owner {
+                m["owner"] = json!(o);
+            }
+            m.to_string()
+        };
+        for (name, m) in [
+            ("legacy-kate", meta("kate@corp.test", None)),
+            ("old-kate", meta("kate@corp.test", Some(&old_owner))),
+            ("new-kate", meta("kate@corp.test", Some(&new_owner))),
+            ("legacy-tom", meta("Tom@corp.test", None)),
+        ] {
+            std::fs::write(dir.join(format!("{name}.guac")), "4.sync,1.0;").unwrap();
+            std::fs::write(dir.join(format!("{name}.meta")), m).unwrap();
+        }
+        let config = crate::config::Config {
+            recording_path: dir.clone(),
+            ..Default::default()
+        };
+        let manager: AppState = Arc::new(SessionManager::new_with_db(config, None, db.clone()));
+        let listed = |who: AuthIdentity| {
+            let manager = manager.clone();
+            async move {
+                let resp = super::list_recordings(State(manager), Some(Extension(who)), None)
+                    .await
+                    .into_response();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let mut names: Vec<String> = v
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["name"].as_str().unwrap().to_string())
+                    .collect();
+                names.sort();
+                names
+            }
+        };
+        let kate = user("kate@corp.test", "poweruser");
+        assert_eq!(listed(kate.clone()).await, vec!["new-kate.guac"]);
+        assert_eq!(
+            listed(user("tom@corp.test", "poweruser")).await,
+            vec!["legacy-tom.guac"]
+        );
+        for (name, want) in [
+            ("legacy-kate.guac", Some(StatusCode::NOT_FOUND)),
+            ("old-kate.guac", Some(StatusCode::NOT_FOUND)),
+            ("new-kate.guac", None),
+        ] {
+            let got = check_recording_read(&Some(Extension(kate.clone())), name, &manager)
+                .await
+                .err()
+                .map(|r| r.status());
+            assert_eq!(got, want, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn recording_mp4_access_matches_recording_download() {
         // The MP4 endpoints (#241) share the download's check: poweruser or
@@ -14337,10 +14440,17 @@ mod tests {
                 perms: crate::perms::role_perms(role),
             }))
         };
+        let manager: AppState = Arc::new(SessionManager::new(
+            crate::config::Config {
+                recording_path: dir.clone(),
+                ..Default::default()
+            },
+            None,
+        ));
         let status = |id: Option<Extension<AuthIdentity>>, name: &'static str| {
-            let dir = dir.clone();
+            let manager = manager.clone();
             async move {
-                check_recording_read(&id, name, &dir)
+                check_recording_read(&id, name, &manager)
                     .await
                     .err()
                     .map(|r| r.status())

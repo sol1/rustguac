@@ -3543,6 +3543,20 @@ impl SessionManager {
         to_remove.len()
     }
 
+    /// The identity owner key of `who` (`db::identity_owner`): their
+    /// identity key, with the `#<suffix>` of a user who reused a deleted
+    /// identity. Without a database (some tests), the identity key alone.
+    /// A database error gives a key no user has, so nothing matches it.
+    pub fn identity_owner(&self, who: &str) -> String {
+        match &self.db {
+            Some(db) => crate::db::identity_owner(db, who).unwrap_or_else(|e| {
+                tracing::warn!("identity owner lookup failed: {e}");
+                format!("{}#unknown", crate::identity::key(who))
+            }),
+            None => crate::identity::key(who),
+        }
+    }
+
     pub fn recording_path(&self) -> &std::path::Path {
         self.config.effective_recording_path()
     }

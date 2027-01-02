@@ -24,6 +24,14 @@ pub struct RecordingMeta {
     /// User who created the session (email).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
+    /// The session owner's identity owner key (`db::identity_owner`): the
+    /// identity key of `user`, plus `#<suffix>` for a user who reused a
+    /// deleted identity. Who may see the recording is decided on this, so
+    /// a user created again with a deleted user's email never sees the
+    /// deleted user's recordings (audit 2027-01, review of P14). Absent in
+    /// recordings made before 1.17.4.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner: Option<String>,
     /// Address book folder name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder: Option<String>,
@@ -424,6 +432,7 @@ mod tests {
             address_book_entry: Some(entry.into()),
             created_at: String::new(),
             user: None,
+            owner: None,
             folder: None,
             entry_display_name: None,
             session_type: None,

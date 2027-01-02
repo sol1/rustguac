@@ -452,7 +452,7 @@ To build your own client, open the WebSocket at `ws_url` with the `guacamole` su
 
 ### `GET /api/recordings`
 
-List the recordings the caller may see. Requires `recordings.view` (poweruser and up). A recording is listed for the user who opened its session (the `user` in its `.meta` sidecar), and for callers with `sessions.view_all` (admins), who see every recording. A recording made for a share-link or shadow joiner (`<session id>.<n>.guac`) belongs to the session's owner like the main one, and has a `joiner` field naming who joined; see [Security: shared sessions](security.md#shared-sessions). When MP4 conversion is available on the server, each recording has an `mp4` field with the state of its MP4 (see below); without it, the field is left out.
+List the recordings the caller may see. Requires `recordings.view` (poweruser and up). A recording is listed for the user who opened its session (the `owner` identity in its `.meta` sidecar; a recording from before 1.17.4 has only `user`, and is not listed for a user created again with a deleted user's email), and for callers with `sessions.view_all` (admins), who see every recording. A recording made for a share-link or shadow joiner (`<session id>.<n>.guac`) belongs to the session's owner like the main one, and has a `joiner` field naming who joined; see [Security: shared sessions](security.md#shared-sessions). When MP4 conversion is available on the server, each recording has an `mp4` field with the state of its MP4 (see below); without it, the field is left out.
 
 ### `GET /api/recordings/:name`
 

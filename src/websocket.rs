@@ -299,6 +299,9 @@ async fn handle_ws(
                         address_book_entry: ab_entry,
                         created_at: chrono::Utc::now().to_rfc3339(),
                         user: session_info.as_ref().map(|s| s.created_by.clone()),
+                        owner: session_info
+                            .as_ref()
+                            .map(|s| manager.identity_owner(&s.created_by)),
                         folder: session_info
                             .as_ref()
                             .and_then(|s| s.address_book_folder.clone()),
