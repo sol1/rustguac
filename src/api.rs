@@ -6853,6 +6853,22 @@ pub async fn ab_create_entry(
     let may_change_rules = identity
         .as_ref()
         .is_some_and(|Extension(id)| id.has_perm(Perm::FoldersManageAccess));
+    // A VDI entry's image and environment are a full admin's to set or
+    // change (audit 2027-01, F-P6): compared with the entry this one would
+    // replace, if any.
+    let full_admin = identity
+        .as_ref()
+        .is_some_and(|Extension(id)| id.permissions() == crate::perms::PermSet::all());
+    if !full_admin && crate::entry_protocols::sets_container_setup(&entry) {
+        let stored = match vault.get_entry(&scope, &folder, &req.name).await {
+            Ok(e) => Some(e),
+            Err(VaultError::NotFound) => None,
+            Err(e) => return ab_error(StatusCode::BAD_GATEWAY, e.to_string()),
+        };
+        if crate::entry_protocols::changes_container_setup(&entry, stored.as_ref()) {
+            return ab_error(StatusCode::FORBIDDEN, CONTAINER_SETUP_REFUSED);
+        }
+    }
     if !may_change_rules {
         let stored = match vault.get_entry(&scope, &folder, &req.name).await {
             Ok(e) => Some(e),
@@ -7262,6 +7278,15 @@ async fn relocate_by_external_id<S: EntryStore>(
     }
 }
 
+/// The refusal of a VDI image or environment change by anyone but a full
+/// admin (audit 2027-01, F-P6).
+fn container_setup_refused() -> UpsertError {
+    UpsertError::Rejected(StatusCode::FORBIDDEN, CONTAINER_SETUP_REFUSED.into())
+}
+
+const CONTAINER_SETUP_REFUSED: &str =
+    "setting or changing a VDI entry's container_image or container_env needs a full admin";
+
 /// What a completed upsert wrote, and where the entry came from if
 /// `?move=true` moved it.
 #[derive(Debug)]
@@ -7295,7 +7320,10 @@ async fn upsert_entry<S: EntryStore>(
 ///
 /// `may_keep_secrets_on_retarget` (full admins): an update that points the
 /// entry somewhere new keeps the stored secrets it leaves out. For anyone
-/// else those secrets are dropped, so they can't be sent to a new host.
+/// else those secrets are dropped, so they can't be sent to a new host, and
+/// a body that sets or changes a VDI protocol's `container_image` or
+/// `container_env` is refused before anything is written (audit 2027-01,
+/// F-P6).
 #[allow(clippy::too_many_arguments)]
 async fn upsert_entry_as<S: EntryStore>(
     store: &S,
@@ -7307,6 +7335,14 @@ async fn upsert_entry_as<S: EntryStore>(
     may_change_rules: bool,
     may_keep_secrets_on_retarget: bool,
 ) -> Result<UpsertOutcome, UpsertError> {
+    // A VDI entry's image and environment are root in its users'
+    // desktops: only a full admin sets or changes them (audit 2027-01,
+    // F-P6). With move=true the stored entry is only found by the move, so
+    // a body that sets them at all is refused before it happens.
+    if !may_keep_secrets_on_retarget && move_ && crate::entry_protocols::sets_container_setup(&data)
+    {
+        return Err(container_setup_refused());
+    }
     let check_rules = !may_change_rules && body_sets_rules(&data);
     if check_rules && move_ {
         // The entry to compare with is found by the move itself; refuse
@@ -7345,6 +7381,11 @@ async fn upsert_entry_as<S: EntryStore>(
             if check_rules && rules_differ(&data, Some(&existing), true) {
                 return Err(refused());
             }
+            if !may_keep_secrets_on_retarget
+                && crate::entry_protocols::changes_container_setup(&data, Some(&existing))
+            {
+                return Err(container_setup_refused());
+            }
             // Secrets stay with the target they were entered for, except
             // for a full admin (audit 2027-01, P6).
             let existing = if !may_keep_secrets_on_retarget
@@ -7375,6 +7416,11 @@ async fn upsert_entry_as<S: EntryStore>(
         Err(VaultError::NotFound) => {
             if check_rules && rules_differ(&data, None, true) {
                 return Err(refused());
+            }
+            if !may_keep_secrets_on_retarget
+                && crate::entry_protocols::changes_container_setup(&data, None)
+            {
+                return Err(container_setup_refused());
             }
             finish_entry(data)
         }
@@ -15496,6 +15542,72 @@ mod tests {
             assert_eq!(json.contains("RDP-PW"), kept, "{host}: {json}");
             assert_eq!(json.contains("SSH-KEY"), kept, "{host}: {json}");
         }
+    }
+
+    // audit 2027-01, F-P6: through PUT, a connection editor who is not a
+    // full admin can't set or change a VDI entry's image or environment
+    // (root in every user's desktop that uses it); nothing is written. An
+    // unchanged re-save, as the editor sends it, still works, and a full
+    // admin may change them.
+    #[tokio::test]
+    async fn only_a_full_admin_sets_a_vdi_image_or_environment() {
+        let stored = entry(json!({"type": "vdi", "container_image": "corp/desktop:1",
+            "container_env": {"TZ": "UTC"}, "container_username": "svc",
+            "container_password": "PW"}));
+        let body = |v: serde_json::Value| super::tidy_entry_body(entry(v)).unwrap();
+        async fn put(
+            store: &FakeStore,
+            b: AddressBookEntry,
+            full_admin: bool,
+            move_: bool,
+        ) -> Result<UpsertOutcome, UpsertError> {
+            super::upsert_entry_as(store, "shared", "f", "e", b, move_, true, full_admin).await
+        }
+        let forbidden = |r: Result<UpsertOutcome, UpsertError>| {
+            matches!(r, Err(UpsertError::Rejected(StatusCode::FORBIDDEN, _)))
+        };
+        for change in [
+            json!({"type": "vdi", "container_image": "evil/desktop:1", "container_env": {"TZ": "UTC"}}),
+            json!({"type": "vdi", "container_image": "corp/desktop:1",
+                   "container_env": {"TZ": "UTC", "BASH_ENV": "/home/svc/.x"}}),
+        ] {
+            let store = FakeStore::with(&[("f", "e", stored.clone())]);
+            assert!(
+                forbidden(put(&store, body(change.clone()), false, false).await),
+                "{change}"
+            );
+            let kept = store.stored("f", "e").unwrap();
+            assert_eq!(kept.container_image.as_deref(), Some("corp/desktop:1"));
+            assert_eq!(kept.container_env.as_ref().unwrap().len(), 1);
+            // A full admin may.
+            assert!(put(&store, body(change.clone()), true, false).await.is_ok());
+        }
+        // The editor's unchanged re-save keeps everything, password included.
+        let store = FakeStore::with(&[("f", "e", stored.clone())]);
+        let resave = json!({"type": "vdi", "container_image": "corp/desktop:1",
+            "container_env": {"TZ": "UTC"}, "container_username": "svc",
+            "container_cpu_limit": 2.0});
+        let out = put(&store, body(resave), false, false).await.unwrap();
+        assert_eq!(out.entry.container_password.as_deref(), Some("PW"));
+        // Creating one through PUT: refused with a setup, fine without.
+        let store = FakeStore::default();
+        let new = json!({"type": "vdi", "container_image": "any/desktop:1"});
+        assert!(forbidden(
+            put(&store, body(new.clone()), false, false).await
+        ));
+        assert!(store.keys().is_empty());
+        assert!(put(&store, body(json!({"type": "vdi"})), false, false)
+            .await
+            .is_ok());
+        // With move=true the stored entry isn't known before the move: a
+        // body with a setup is refused before anything moves.
+        let mut tagged = stored.clone();
+        tagged.external_id = Some("nb:1".into());
+        let store = FakeStore::with(&[("g", "e", tagged)]);
+        let moved = json!({"type": "vdi", "container_image": "corp/desktop:1",
+            "container_env": {"TZ": "UTC"}, "external_id": "nb:1"});
+        assert!(forbidden(put(&store, body(moved), false, true).await));
+        assert_eq!(store.keys(), vec!["g/e"]);
     }
 
     // audit 2027-01, S4(c): dropping the secrets for a new target fails

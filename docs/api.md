@@ -796,6 +796,8 @@ Create a connection entry. The body includes a `name` field plus all entry field
 | `protocols` | array | All | The ways to connect to the host, primary first, in place of `type` (see [Multi-protocol entries](#multi-protocol-entries)) |
 | `allowed_groups`, `allowed_users` | array | All | Narrow who can see and use the entry within the folder (see [Entry and protocol access](roles-and-access-control.md#entry-and-protocol-access)). Setting them needs `folders.manage_access`; without it a body with a rule is refused with `403` |
 
+For `vdi` entries: `container_image`, `container_env` (an object of environment variables), `container_cpu_limit`, `container_memory_limit`, `container_idle_timeout_mins`, `container_username` and `container_password` (see [VDI: Per-entry settings](vdi.md#per-entry-settings)). Setting or changing `container_image` or `container_env` needs a full admin (every permission); anyone else gets `403` and nothing is written, though saving an entry again with both unchanged works (see [Custom roles](roles-and-access-control.md#custom-roles)).
+
 For `spice` and `proxmox` entries, the `spice_*` and `proxmox_*` fields listed under [`POST /api/sessions`](#post-apisessions) apply here too. The `proxmox_token_secret` is write-only: it is never returned by the read endpoints (a `has_proxmox_token_secret` boolean indicates whether one is stored), and it is preserved on update when omitted. See [SPICE and Proxmox VE Sessions](spice-and-proxmox.md) for the editor fields and how the token is stored.
 
 #### Multi-protocol entries

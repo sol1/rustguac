@@ -966,6 +966,72 @@ pub fn forget_secrets_on_retarget(
     serde_json::from_value(stored).map_err(|e| e.to_string())
 }
 
+/// The image and environment of each VDI protocol of `e`, with what it
+/// inherits from the host resolved: (image, environment), either `None`
+/// when unset or empty. A protocol whose fields don't resolve is
+/// `Err`, which no other setup matches.
+#[allow(clippy::type_complexity)]
+fn container_setups(
+    e: &AddressBookEntry,
+) -> Vec<
+    Result<
+        (
+            Option<String>,
+            Option<std::collections::BTreeMap<String, String>>,
+        ),
+        (),
+    >,
+> {
+    let (host, protocols) = e.split();
+    protocols
+        .iter()
+        .filter_map(|p| match effective_of(&host, p) {
+            Ok(eff) if eff.session_type == "vdi" => Some(Ok((
+                norm_text(eff.container_image.as_deref()),
+                eff.container_env
+                    .filter(|m| !m.is_empty())
+                    .map(|m| m.into_iter().collect()),
+            ))),
+            Ok(_) => None,
+            Err(_) => (p.session_type == "vdi").then_some(Err(())),
+        })
+        .collect()
+}
+
+/// Whether `new` sets a VDI protocol's `container_image` or
+/// `container_env` to something `old` (the stored entry, if any) does not
+/// have. The image is what runs, and the environment goes into a container
+/// whose entrypoint runs as root (`BASH_ENV` alone runs a command): either
+/// is root in the desktop of everyone who uses the entry, with their home
+/// directory mounted. Connection editors are not admin-equivalent, so only
+/// a full admin may set or change them (audit 2027-01, F-P6).
+///
+/// Unchanged values pass, so an editor can save an entry again, rename or
+/// add a protocol with the same setup, or drop the image or environment
+/// (the site's default image and no extra environment are the admin's
+/// own). A VDI protocol passes when some stored VDI protocol has its image
+/// (or it has none) and its environment (or it has none).
+pub fn changes_container_setup(new: &AddressBookEntry, old: Option<&AddressBookEntry>) -> bool {
+    let before: Vec<_> = old
+        .map(container_setups)
+        .unwrap_or_default()
+        .into_iter()
+        .flatten()
+        .collect();
+    container_setups(new).into_iter().any(|setup| match setup {
+        Ok((None, None)) => false,
+        Ok((image, env)) => !before.iter().any(|(old_image, old_env)| {
+            (image.is_none() || image == *old_image) && (env.is_none() || env == *old_env)
+        }),
+        Err(()) => true,
+    })
+}
+
+/// Whether `e` sets a VDI protocol's image or environment at all.
+pub fn sets_container_setup(e: &AddressBookEntry) -> bool {
+    changes_container_setup(e, None)
+}
+
 /// Whether `e` stores a working secret anywhere: a [`SECRET_KEYS`] field of
 /// the host or of a protocol, or a jump hop's password or private key. A
 /// `$variable` reference is not one: it is filled in from the connecting
@@ -1753,5 +1819,77 @@ mod tests {
             "{kept}"
         );
         assert!(kept.contains("J2") && kept.contains("K2"), "{kept}");
+    }
+
+    // audit 2027-01, F-P6: a VDI entry's image and environment are root in
+    // its users' desktops, so only a full admin sets or changes them. What
+    // the rule lets through, and what it doesn't.
+    #[test]
+    fn container_setup_changes_are_told_apart() {
+        let stored = entry(json!({"type": "vdi", "container_image": "corp/desktop:1",
+            "container_env": {"TZ": "UTC", "LANG": "C.UTF-8"}, "container_password": "pw"}));
+        let body = |v: Value| entry(v);
+        // Saved again unchanged (key order and surrounding space don't
+        // count), or with other fields changed.
+        for same in [
+            json!({"type": "vdi", "container_image": "corp/desktop:1",
+                   "container_env": {"LANG": "C.UTF-8", "TZ": "UTC"}}),
+            json!({"type": "vdi", "container_image": " corp/desktop:1 ",
+                   "container_env": {"TZ": "UTC", "LANG": "C.UTF-8"}, "container_cpu_limit": 2.0}),
+            // Dropping either, or both, grants nothing.
+            json!({"type": "vdi", "container_image": "corp/desktop:1"}),
+            json!({"type": "vdi", "container_env": {"TZ": "UTC", "LANG": "C.UTF-8"}}),
+            json!({"type": "vdi"}),
+            // The same setup in the multi-protocol form, under a new name too.
+            json!({"hostname": "h", "protocols": [
+                {"type": "vdi", "name": "desk", "container_image": "corp/desktop:1",
+                 "container_env": {"TZ": "UTC", "LANG": "C.UTF-8"}},
+                {"type": "ssh"}]}),
+        ] {
+            assert!(
+                !changes_container_setup(&body(same.clone()), Some(&stored)),
+                "{same}"
+            );
+        }
+        for changed in [
+            json!({"type": "vdi", "container_image": "evil/desktop:1",
+                   "container_env": {"TZ": "UTC", "LANG": "C.UTF-8"}}),
+            json!({"type": "vdi", "container_image": "corp/desktop:1",
+                   "container_env": {"TZ": "UTC", "LANG": "C.UTF-8", "BASH_ENV": "/tmp/x"}}),
+            json!({"type": "vdi", "container_image": "corp/desktop:1",
+                   "container_env": {"TZ": "$(id)", "LANG": "C.UTF-8"}}),
+            // A second protocol with a new setup beside the unchanged one.
+            json!({"hostname": "h", "protocols": [
+                {"type": "vdi", "container_image": "corp/desktop:1",
+                 "container_env": {"TZ": "UTC", "LANG": "C.UTF-8"}},
+                {"type": "vdi", "name": "vdi-2", "container_image": "evil/desktop:1"}]}),
+            // Inherited from the host counts the same.
+            json!({"container_env": {"BASH_ENV": "/tmp/x"},
+                   "protocols": [{"type": "vdi", "container_image": "corp/desktop:1"}]}),
+            // Another type turned into VDI with a setup of its own.
+            json!({"type": "vdi", "container_image": "other/desktop:1"}),
+        ] {
+            assert!(
+                changes_container_setup(&body(changed.clone()), Some(&stored)),
+                "{changed}"
+            );
+        }
+        // A new entry (nothing stored) may have no setup; non-VDI types
+        // carry none that counts.
+        assert!(sets_container_setup(&body(
+            json!({"type": "vdi", "container_image": "i"})
+        )));
+        assert!(sets_container_setup(&body(
+            json!({"type": "vdi", "container_env": {"A": "b"}})
+        )));
+        assert!(!sets_container_setup(&body(json!({"type": "vdi"}))));
+        assert!(!sets_container_setup(&body(
+            json!({"type": "ssh", "hostname": "h"})
+        )));
+        let ssh = body(json!({"type": "ssh", "hostname": "h"}));
+        assert!(changes_container_setup(
+            &body(json!({"type": "vdi", "container_image": "i"})),
+            Some(&ssh)
+        ));
     }
 }

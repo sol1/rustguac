@@ -226,6 +226,10 @@ Each VDI connections entry can override:
 - **Environment variables** — custom `KEY=VALUE` pairs passed to the container
 - **Banner** — message shown before session starts
 
+The image (`container_image`) and the environment variables (`container_env`) can only be set or changed by a full admin (every permission): the container's entrypoint runs as root with them, and the user's home directory is mounted, so either is root in the desktop of everyone who uses the entry. A connection editor (`connections.edit`) without every permission can change the other settings and save the entry again as it is, but an image or environment change is refused with `403`. See [Roles and access control](roles-and-access-control.md#custom-roles).
+
+**Upgrading from 1.17.3 or earlier:** connection editors who are not full admins can no longer create VDI entries with an image or environment, or change them; a full admin does that, and editors keep managing the rest.
+
 ## Ad-hoc VDI sessions
 
 A poweruser (anyone with `connections.adhoc` but not `connections.unrestricted`) can start a VDI desktop without an entry. Such a session never takes an image or environment variables from the caller: the image is the one asked for only when `allowed_images` lists it, and otherwise `default_image`. With neither set, ad-hoc VDI is refused for non-admins. An empty `allowed_images` still means "any image" for entries and admins, but never for an ad-hoc caller. Environment variables come only from entries.
