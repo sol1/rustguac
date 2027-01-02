@@ -79,9 +79,15 @@ If your image has a hardcoded user account that does not honour `VDI_USERNAME` /
 
 **`VDI_USERNAME` / `VDI_PASSWORD` are still injected** with the override values, so an image that *also* happens to read them gets consistent state. Images that ignore the env vars simply continue to use their baked-in account; rustguac just makes sure the RDP login matches.
 
-The container name is still deterministic from the resolved username, so multiple operators connecting via an entry that uses a fixed `container_username` will share the same container instance, and the same home directory under `home_base`. Confirm this is what you want before using Pattern B at scale. A fixed `container_username` that is also a user's own account name gives everyone using the entry that user's home directory, so pick names no user has.
+The container name is still deterministic from the resolved username, so multiple operators connecting via an entry that uses a fixed `container_username` will share the same container instance, and the same home directory under `home_base`. Confirm this is what you want before using Pattern B at scale.
 
-Both `container_username` and `container_password` support [credential variables](credential-variables.md), so the actual credential value can be sourced from each operator's saved credentials rather than stored in plain in the entry.
+A fixed `container_username` is refused when connecting if it:
+
+- is, or was, a user's own VDI account name (see [Account names](#account-names)), as everyone using the entry would get that user's home directory and desktop;
+- is a system account or group name, such as `root`, `daemon`, `xrdp`, `sudo` or `systemd-*`, whose password the image's entrypoint would set;
+- is a [credential variable](credential-variables.md). Neither `container_username` nor `container_password` can be one: an operator could otherwise name any account, another user's or `root`.
+
+**Upgrading from 1.17.3 or earlier:** an entry whose `container_username` or `container_password` is a `$variable`, or names a user's account or a system account, no longer connects. Give it a fixed account name no user has.
 
 ### Example entrypoint
 
@@ -166,6 +172,7 @@ Each identity (login email, ignoring case, or admin API key name) gets its own V
 
 - The usual name is the part of the email before `@`, lowercased, with anything but letters and digits replaced with `_` (`j.doe@example.com` gets `j_doe`).
 - When another known user's email gives the same name (`j.doe@example.com` and `j_doe@example.com`, or `alice@corp.com` and `alice@gmail.com`), when the name is already recorded for someone else, or when a home directory of that name already exists under `home_base` without being recorded for anyone, the user gets the usual name followed by `_` and 8 hex characters from their email instead (`alice_3f2a9c1e`).
+- A system account name (`root`, `daemon`, `sshd` and the like) is never used: `root@example.com` gets `root_` and 8 hex characters. A user an earlier version gave such a name gets a new one the next time they start a VDI, with a warning in the log naming the old one.
 - A recorded name is never given to anyone else, even after its user is deleted, so a user created later can't take over an existing user's home directory. A user deleted and created again with the same email gets the same name back.
 
 Earlier versions derived the name from the email alone, so two such users shared one container and one home directory.

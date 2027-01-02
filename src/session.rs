@@ -1204,25 +1204,86 @@ struct VdiIdentity {
     legacy_home_left: Option<String>,
 }
 
+/// Check the fixed VDI account fields of a request (from an entry or an
+/// admin). The username names the container and the home directory under
+/// `home_base`, so it must be a plain name: a `../` here would bind-mount
+/// any host directory. Neither field may be a credential variable, and the
+/// name is never a system account such as `root`, whose password the
+/// image's entrypoint would set (audit 2027-01, P15).
+fn check_vdi_account_fields(
+    username: Option<&str>,
+    password: Option<&str>,
+) -> Result<(), SessionError> {
+    for (field, value) in [
+        ("container_username", username),
+        ("container_password", password),
+    ] {
+        if value.is_some_and(crate::vault::is_credential_variable) {
+            return Err(SessionError::ValidationError(format!(
+                "{field} cannot be a credential variable: the VDI account is fixed per entry \
+                 (see docs/vdi.md, Pattern B)"
+            )));
+        }
+    }
+    if let Some(name) = username.filter(|s| !s.is_empty()) {
+        if !valid_vdi_username(name) {
+            return Err(SessionError::ValidationError(
+                "container_username must be 1-32 letters, digits, '.', '_' or '-', \
+                 not starting with '.' or '-'"
+                    .into(),
+            ));
+        }
+        if crate::vdi::is_reserved_account(name) {
+            return Err(SessionError::ValidationError(format!(
+                "container_username '{name}' is a system account name"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Why `vdi_identity` gave no identity.
+#[derive(Debug)]
+enum VdiIdentityError {
+    Db(rusqlite::Error),
+    /// The fixed `container_username` is (or was) a user's own account.
+    UserAccount(String),
+}
+
+impl From<rusqlite::Error> for VdiIdentityError {
+    fn from(e: rusqlite::Error) -> Self {
+        Self::Db(e)
+    }
+}
+
 /// The VDI identity of a session: the request's `container_username` when
 /// set (only a saved entry or an admin can set it, see
 /// `apply_adhoc_policy`), shared by everyone connecting with it; otherwise
 /// the creator's own account, recorded in the database so that no two
 /// identities share one (`db::vdi_account`). `home_taken` says whether a
 /// home directory of a given name already exists.
+///
+/// A fixed name that is, or was, a user's own account is refused: it
+/// would mount that user's home directory for everyone using the entry
+/// (audit 2027-01, P15).
 fn vdi_identity(
     db: &crate::db::Db,
     container_username: Option<&str>,
     created_by: &str,
     home_taken: impl Fn(&str) -> bool,
-) -> rusqlite::Result<VdiIdentity> {
+) -> Result<VdiIdentity, VdiIdentityError> {
     if let Some(name) = container_username.filter(|s| !s.is_empty()) {
-        // A container an older version made under this name is the entry's
-        // only if no user's account has (or had) the name.
+        if crate::db::vdi_account_name_in_use(db, name)?
+            || crate::db::vdi_account_name_in_use(db, &name.to_ascii_lowercase())?
+        {
+            return Err(VdiIdentityError::UserAccount(name.to_string()));
+        }
+        // No user's account has (or had) the name, so a container an older
+        // version made under it is the entry's.
         return Ok(VdiIdentity {
             username: name.to_string(),
             owner: crate::vdi::account_owner(name),
-            adopt_unlabeled: !crate::db::vdi_account_name_in_use(db, name)?,
+            adopt_unlabeled: true,
             legacy_home_left: None,
         });
     }
@@ -2443,15 +2504,10 @@ impl SessionManager {
                 // The username names the container and the home directory
                 // under `home_base`, so an override must be a plain name: a
                 // `../` here would bind-mount any host directory.
-                if let Some(name) = req.container_username.as_deref().filter(|s| !s.is_empty()) {
-                    if !valid_vdi_username(name) {
-                        return Err(SessionError::ValidationError(
-                            "container_username must be 1-32 letters, digits, '.', '_' or '-', \
-                             not starting with '.' or '-'"
-                                .into(),
-                        ));
-                    }
-                }
+                check_vdi_account_fields(
+                    req.container_username.as_deref(),
+                    req.container_password.as_deref(),
+                )?;
                 let db = self.db.as_ref().ok_or_else(|| {
                     SessionError::VdiError("VDI needs the database for account names".into())
                 })?;
@@ -2460,8 +2516,17 @@ impl SessionManager {
                     vdi_identity(db, req.container_username.as_deref(), &created_by, |name| {
                         home_base.is_some_and(|b| b.join(name).exists())
                     })
-                    .map_err(|e| {
-                        SessionError::VdiError(format!("could not find the VDI account: {e}"))
+                    .map_err(|e| match e {
+                        VdiIdentityError::Db(e) => {
+                            SessionError::VdiError(format!("could not find the VDI account: {e}"))
+                        }
+                        VdiIdentityError::UserAccount(name) => {
+                            SessionError::ValidationError(format!(
+                                "container_username '{name}' is a user's own VDI account; an \
+                                 entry may not use it, as it would share that user's home \
+                                 directory and desktop"
+                            ))
+                        }
                     })?;
                 if let (Some(left), Some(base)) = (&identity.legacy_home_left, home_base) {
                     tracing::warn!(
@@ -4189,16 +4254,52 @@ mod tests {
         // Nobody holds the name, so an older unlabelled container under it
         // was the entry's.
         assert!(a.adopt_unlabeled);
-        // Once a user's own account has the name, it might have been theirs.
+        // Once a user's own account has the name, the entry may no longer
+        // use it: everyone connecting would share that user's home.
         vdi_identity(&db, None, "svc@example.com", |_| false).unwrap();
-        let c = vdi_identity(&db, Some("svc"), "c@example.com", |_| false).unwrap();
-        assert!(!c.adopt_unlabeled);
-        assert_ne!(
-            c.owner,
-            vdi_identity(&db, None, "svc@example.com", |_| false)
-                .unwrap()
-                .owner
-        );
+        assert!(matches!(
+            vdi_identity(&db, Some("svc"), "c@example.com", |_| false),
+            Err(VdiIdentityError::UserAccount(_))
+        ));
+    }
+
+    // audit 2027-01, P15: an entry with container_username "$vdi_user" let
+    // every operator name another user's account (their home directory and
+    // running desktop) or root.
+    #[test]
+    fn a_fixed_vdi_account_never_names_a_user_or_a_system_account() {
+        let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
+        crate::db::create_user(&db, "kate@corp.com", "", "admin").unwrap();
+        let alice = vdi_identity(&db, None, "alice@corp.test", |_| false).unwrap();
+        assert_eq!(alice.username, "alice");
+        for name in ["alice", "ALICE", "kate"] {
+            assert!(
+                matches!(
+                    vdi_identity(&db, Some(name), "bob@corp.test", |_| false),
+                    Err(VdiIdentityError::UserAccount(_))
+                ),
+                "{name}"
+            );
+        }
+
+        for (user, pass) in [
+            (Some("$vdi_user"), Some("pw1")),
+            (Some("svc"), Some("$vdi_pass")),
+            (Some("root"), None),
+            (Some("Root"), None),
+            (Some("daemon"), None),
+            (Some("xrdp"), None),
+            (Some("_apt"), None),
+            (Some("systemd-network"), None),
+            (Some("../etc"), None),
+        ] {
+            assert!(
+                check_vdi_account_fields(user, pass).is_err(),
+                "{user:?} {pass:?}"
+            );
+        }
+        assert!(check_vdi_account_fields(Some("svc"), Some("pw1")).is_ok());
+        assert!(check_vdi_account_fields(None, None).is_ok());
     }
 
     #[test]

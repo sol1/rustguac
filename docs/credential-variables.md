@@ -50,10 +50,8 @@ Credential variables are expanded at connect time in the following entry fields:
 | `password` | SSH, RDP, VNC, Web | Authentication password for the target |
 | `domain` | RDP | AD/Windows domain |
 | `private_key` | SSH | SSH private key contents |
-| `container_username` | VDI | Username used to log into the VDI container (only when set on the entry; otherwise auto-derived from the operator identity) |
-| `container_password` | VDI | Password used to log into the VDI container (only when set on the entry; otherwise ephemerally generated) |
 
-VDI entries that auto-derive credentials (the default for images that honour `VDI_USERNAME`/`VDI_PASSWORD`) do not need credential variables. They only apply when an admin has set explicit `container_username` / `container_password` overrides for an image with a baked-in account.
+VDI entries cannot use credential variables: `container_username` and `container_password` are fixed on the entry or derived per user, and an entry with a `$variable` in either is refused when connecting. The account name picks the container and the home directory, so a variable would let any operator name another user's account, or `root` (see [VDI Pattern B](vdi.md#pattern-b-baked-in-account-for-images-with-fixed-credentials)).
 
 Your values are sent to the host the entry names when you connect, so they are only as safe as the people who can edit that entry: anyone with `connections.edit` (or write access to the Vault path) decides where an entry connects. Keep variables for credentials you would type into that host anyway, and give `connections.edit` only to people you trust with them (see [Roles and access control](roles-and-access-control.md)).
 

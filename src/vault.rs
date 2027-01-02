@@ -2570,8 +2570,6 @@ pub fn entry_credential_variables(entry: &AddressBookEntry) -> Vec<String> {
         &entry.gateway_domain,
         &entry.load_balance_info,
         &entry.private_key,
-        &entry.container_username,
-        &entry.container_password,
     ]
     .iter()
     .filter_map(|field| field.as_deref())
@@ -2615,8 +2613,11 @@ pub fn resolve_credential_variables(
     resolve_field(&mut resolved.gateway_domain, user_creds, &mut missing);
     resolve_field(&mut resolved.load_balance_info, user_creds, &mut missing);
     resolve_field(&mut resolved.private_key, user_creds, &mut missing);
-    resolve_field(&mut resolved.container_username, user_creds, &mut missing);
-    resolve_field(&mut resolved.container_password, user_creds, &mut missing);
+    // The VDI account fields are never filled from the caller's variables:
+    // the account name picks the container and the home directory under
+    // home_base, so any operator could have named another user's account,
+    // or root (audit 2027-01, P15). A `$var` left in them is refused when
+    // the session is made.
 
     if missing.is_empty() {
         Ok(resolved)
@@ -4352,6 +4353,27 @@ mod tests {
         assert_eq!(resolved.password.as_deref(), Some("s3cret"));
         assert_eq!(resolved.domain.as_deref(), Some("CORP")); // unchanged
         assert_eq!(resolved.hostname.as_deref(), Some("rdp.example.com")); // unchanged
+    }
+
+    // audit 2027-01, P15: a VDI entry with container_username "$vdi_user"
+    // took the account name (container, home directory) from the caller.
+    #[test]
+    fn vdi_account_fields_are_never_filled_from_variables() {
+        let entry = AddressBookEntry {
+            session_type: "vdi".into(),
+            container_username: Some("$vdi_user".into()),
+            container_password: Some("$vdi_pass".into()),
+            ..AddressBookEntry::default()
+        };
+        assert!(entry_credential_variables(&entry).is_empty());
+        let creds: HashMap<String, String> = [("vdi_user", "alice"), ("vdi_pass", "pw")]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let resolved = resolve_credential_variables(&entry, &creds).unwrap();
+        // Left as written; making the session refuses it.
+        assert_eq!(resolved.container_username.as_deref(), Some("$vdi_user"));
+        assert_eq!(resolved.container_password.as_deref(), Some("$vdi_pass"));
     }
 
     #[test]

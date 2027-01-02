@@ -44,6 +44,93 @@ pub struct ContainerSpec {
 /// The label naming a VDI container's owner.
 pub const OWNER_LABEL: &str = "rustguac.owner";
 
+/// System accounts and groups of common Linux desktop images. A VDI account
+/// of one of these names would be set up by the image's entrypoint as
+/// that account: `root` gets the caller's password, `daemon` or `xrdp` a
+/// login (audit 2027-01, P15).
+const RESERVED_ACCOUNTS: &[&str] = &[
+    "root",
+    "daemon",
+    "bin",
+    "sys",
+    "sync",
+    "games",
+    "man",
+    "lp",
+    "mail",
+    "news",
+    "uucp",
+    "proxy",
+    "www-data",
+    "backup",
+    "list",
+    "irc",
+    "gnats",
+    "nobody",
+    "nogroup",
+    "messagebus",
+    "sshd",
+    "xrdp",
+    "polkitd",
+    "avahi",
+    "colord",
+    "pulse",
+    "rtkit",
+    "lightdm",
+    "gdm",
+    "sddm",
+    "halt",
+    "shutdown",
+    "operator",
+    "adm",
+    "ftp",
+    "tss",
+    "uuidd",
+    "tcpdump",
+    "dnsmasq",
+    "usbmux",
+    "geoclue",
+    "saned",
+    "sudo",
+    "wheel",
+    "users",
+    "staff",
+    "disk",
+    "tty",
+    "kmem",
+    "dialout",
+    "shadow",
+    "utmp",
+    "video",
+    "audio",
+    "plugdev",
+    "netdev",
+    "input",
+    "render",
+    "kvm",
+    "docker",
+    "dbus",
+    "postfix",
+    "ntp",
+    "chrony",
+    "statd",
+    "syslog",
+    "cups",
+    "lpadmin",
+    "_apt",
+    "_rpc",
+    "_chrony",
+    "_flatpak",
+];
+
+/// Whether a VDI account name is a system account or group name, which no
+/// VDI session may log in as: the names in `RESERVED_ACCOUNTS`, and every
+/// name starting with `systemd-`. Compared without regard to ASCII case.
+pub fn is_reserved_account(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.starts_with("systemd-") || RESERVED_ACCOUNTS.contains(&name.as_str())
+}
+
 /// The owner of a container whose account is derived from the session
 /// creator: their login email (or API key name), ignoring case.
 pub fn user_owner(created_by: &str) -> String {

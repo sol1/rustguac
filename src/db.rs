@@ -534,6 +534,9 @@ fn backfill_vdi_accounts(conn: &Connection) -> rusqlite::Result<()> {
         }
     }
     for (name, owners) in by_name {
+        if crate::vdi::is_reserved_account(&name) {
+            continue;
+        }
         if let [owner] = owners.as_slice() {
             conn.execute(
                 "INSERT INTO vdi_accounts (account, owner, legacy) VALUES (?1, ?2, 1)",
@@ -2268,13 +2271,27 @@ pub fn vdi_account(
     let owner = vdi_owner_key(created_by);
     let conn = db.lock().unwrap();
     if let Some(found) = recorded_vdi_account(&conn, &owner)? {
-        return Ok(found);
+        if !crate::vdi::is_reserved_account(&found.name) {
+            return Ok(found);
+        }
+        // Recorded by an older version for an email such as root@..., whose
+        // desktop then logged in as the container's root. The owner gets
+        // a hashed name instead; the old home directory is left for an
+        // admin (audit 2027-01, P15).
+        conn.execute("DELETE FROM vdi_accounts WHERE owner = ?1", params![owner])?;
+        tracing::warn!(
+            user = %owner,
+            account = %found.name,
+            "This user's VDI account name is a system account, so they get a new one; move \
+             the contents of the old home directory if they need them (see docs/vdi.md, \
+             Account names)"
+        );
     }
     let taken = |name: &str| account_recorded(&conn, name);
 
     let legacy = legacy_vdi_account(&owner);
     let mut legacy_home_left = None;
-    if !legacy.is_empty() && !taken(&legacy)? {
+    if !legacy.is_empty() && !crate::vdi::is_reserved_account(&legacy) && !taken(&legacy)? {
         let shared = known_vdi_owners(&conn)?
             .iter()
             .any(|o| *o != owner && legacy_vdi_account(o) == legacy);
@@ -3439,6 +3456,39 @@ mod tests {
         for name in [h, long] {
             assert!(crate::session::valid_vdi_username(&name), "{name}");
         }
+    }
+
+    // audit 2027-01, P15: root@corp.com's VDI account was "root", so its
+    // desktop logged in as the container's root.
+    #[test]
+    fn a_vdi_account_is_never_a_system_account() {
+        let db = test_db();
+        let none = |_: &str| false;
+        for who in [
+            "root@corp.com",
+            "daemon@corp.com",
+            "sshd@corp.com",
+            "_apt@corp.com",
+        ] {
+            let a = vdi_account(&db, who, none).unwrap();
+            assert!(
+                !crate::vdi::is_reserved_account(&a.name),
+                "{who}: {}",
+                a.name
+            );
+            assert_eq!(a.name, hashed_vdi_account(who, 8));
+        }
+        // One an older version recorded is replaced.
+        db.lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO vdi_accounts (account, owner) VALUES ('xrdp', 'xrdp@corp.com')",
+                [],
+            )
+            .unwrap();
+        let a = vdi_account(&db, "xrdp@corp.com", none).unwrap();
+        assert_eq!(a.name, hashed_vdi_account("xrdp@corp.com", 8));
+        assert_eq!(vdi_account(&db, "xrdp@corp.com", none).unwrap(), a);
     }
 
     #[test]
