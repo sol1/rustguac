@@ -1,5 +1,5 @@
 ---
-source_sha256: 07eaa64832ef3e08dd6969bb789582034a5aa88a291a6d904dcfe264773bfbd2
+source_sha256: 12b790a2c23e6d59dc815f852461f5039ea3b554a2bac76e5f52ac9a4174a14d
 ---
 
 # Sicherheit
@@ -74,6 +74,14 @@ Die Lücke sind SSH-Sitzungen von guacd zu ihren Zielen. Sie zu schließen erfor
 
 Alle Sitzungsziele werden gegen CIDR-Allowlists geprüft, bevor Verbindungen aufgebaut werden. Ein Hostname besteht die Prüfung, wenn er auf mindestens eine Adresse innerhalb eines zugelassenen Bereichs auflöst; Adressen außerhalb der Allowlist werden ignoriert, sodass ein Dual-Stack-Host, dessen IPv6-Adresse nicht eingetragen ist, weiterhin über IPv4 funktioniert.
 
+Eingebaute Regeln gelten für jede Liste, für jeden Sitzungstyp und für den Web-Proxy von rustguac:
+
+- **Ein Sammeleintrag deckt keine Loopback-, Link-Local- oder unspezifizierten Adressen ab.** `0.0.0.0/0` und `::/0` bedeuten „jeder Host da draußen“, nicht die Dienste auf dem rustguac-Rechner oder die Anmeldedaten der Cloud-Instanz: Sie lassen `127.0.0.0/8`, `::1`, `169.254.0.0/16` (darin liegt der Cloud-Metadatendienst unter `169.254.169.254`), `fe80::/10`, die IPv6-Metadatenadresse von AWS `fd00:ec2::254`, `0.0.0.0/8` und `::` nicht zu. Um eine dieser Adressen zu erreichen, führen Sie sie ausdrücklich auf, zum Beispiel `127.0.0.0/8` (die Standardlisten tun das).
+- **IPv4-gemappte IPv6-Adressen werden als IPv4 geprüft.** `::ffff:10.0.0.5` wird gegen die IPv4-Einträge abgeglichen, weil eine Verbindung dorthin zu `10.0.0.5` geht. `::/0` lässt daher nur IPv6 zu, nicht jede IPv4-Adresse in gemappter Form.
+- **`127.0.0.2` ist nie ein Ziel**, unabhängig von den Listen (siehe unten).
+
+**Upgrade von 1.17.3 oder älter:** Eine Liste, die sich auf `0.0.0.0/0` oder `::/0` verlassen hat, um Loopback- oder Link-Local-Adressen zu erreichen (etwa eine Websitzung zu einem Dienst auf dem rustguac-Host), lehnt diese nun ab. Fügen Sie den Bereich ausdrücklich hinzu, z. B. `web_allowed_networks = ["0.0.0.0/0", "::/0", "127.0.0.0/8", "::1/128"]`. Eine Liste, die nur `::ffff:`-gemappte Formen von IPv4-Adressen nannte, braucht stattdessen die IPv4-Bereiche. Listen, die bestimmte Bereiche nennen, einschließlich der Standardlisten, verhalten sich wie bisher.
+
 ```toml
 ssh_allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8"]
 rdp_allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8"]
@@ -90,19 +98,29 @@ Was jede Liste abdeckt:
 | `ssh_allowed_networks` | SSH-Ziele. Bei Ad-hoc-Sitzungen von Nicht-Admins außerdem der erste Jump-Host (rustguac verbindet sich direkt mit ihm) und die Abfrage des SSH-Hostschlüssels |
 | `rdp_allowed_networks` | RDP-Ziele |
 | `vnc_allowed_networks` | VNC- und SPICE-Ziele. Bei Ad-hoc-Sitzungen von Nicht-Admins außerdem die Proxmox-VE-API-URL und der SPICE-Proxy, den Proxmox zurückgibt |
-| `web_allowed_networks` | Der Host in der Start-URL einer Websitzung |
+| `web_allowed_networks` | Websitzungen. Container-Modus: jede Adresse, mit der sich eine Seite verbindet, geprüft vom Proxy von rustguac. Host-Modus: der Host in der Start-URL |
 
 rustguacs eigene Loopback-Adresse, `127.0.0.2`, ist nie ein Ziel, unabhängig von den Listen. Die VNC-Server der Browser von Web-Sitzungen, die DevTools-Relays für Anmeldeskripte im Container-Modus und Jump-Host-Tunnel lauschen dort statt auf `127.0.0.1`, sodass keine Sitzung auf den Browser oder Tunnel eines anderen Benutzers zeigen kann. Betreiben Sie auf einem rustguac-Rechner nichts anderes auf `127.0.0.2`.
 
-Jump-Hosts und Proxmox-Cluster in Verbindungseinträgen und in von Admins erstellten Sitzungen werden nicht geprüft: Admins konfigurieren sie, und Bastion-Hosts und Cluster liegen häufig außerhalb der Zielnetze. Die zusätzlichen Prüfungen verhindern, dass ein poweruser über eine Ad-hoc-Sitzung oder die Hostschlüssel-Abfrage beliebige Adressen erreicht.
+Der Host-Modus ist die Ausnahme, die besondere Sorgfalt braucht: Chromium bindet seinen DevTools-Port (für Anmeldeskripte, `cdp_port_range_start`..`cdp_port_range_end`, Standard 9200-9299) nur an `127.0.0.1` und hält ihn während der gesamten Lebensdauer des Browsers offen, und ein Browser im Host-Modus teilt sich die Loopback-Schnittstelle des Rechners. Daher wird jeder Browser im Host-Modus mit `--host-rules` gestartet, die ihn vom DevTools-Bereich auf `127.0.0.1`, `localhost` (und `*.localhost`) und `::1` fernhalten, von `127.0.0.2` außer seinem eigenen Jump-Host-Tunnel sowie von `0.0.0.0`, `::` und IPv4-gemappten Adressen, für die Start-URL und für alles, was eine Seite oder der Benutzer später öffnet. Der Proxy der Browser im Container-Modus lehnt denselben DevTools-Bereich ab. Vor 1.17.4 konnte ein Browser im Host-Modus die DevTools-Seite einer anderen Sitzung öffnen und den Browser dieses Benutzers übernehmen sowie die Tunnel anderer Sitzungen auf `127.0.0.2` erreichen.
 
-SSH- und VNC-Verbindungen werden zur geprüften Adresse statt zum Hostnamen aufgebaut, sodass ein Name nicht für die Prüfung auf eine zugelassene Adresse und für die Verbindung auf eine andere Adresse auflösen kann. RDP-, SPICE- und Websitzungen behalten den Hostnamen, weil TLS-Zertifikatsnamen und Kerberos ihn benötigen; bei diesen könnte ein Benutzer, der das DNS eines Hostnamens kontrolliert, grundsätzlich zwischen Prüfung und Verbindung unterschiedlich antworten. Wo das wichtig ist, verwenden Sie IP-Adressen in Verbindungseinträgen und halten Sie die RDP-Liste eng. Ziele, die über Jump-Hosts erreicht werden, löst der Bastion-Host auf, daher wird lokal nur der erste Jump-Host geprüft.
+Jump-Hosts und Proxmox-Cluster in Verbindungseinträgen und in von Admins erstellten Sitzungen werden nicht gegen die Listen geprüft (sie dürfen trotzdem nicht `127.0.0.2` sein): Admins konfigurieren sie, und Bastion-Hosts und Cluster liegen häufig außerhalb der Zielnetze. Die zusätzlichen Prüfungen verhindern, dass ein poweruser über eine Ad-hoc-Sitzung oder die Hostschlüssel-Abfrage beliebige Adressen erreicht.
+
+SSH-, VNC-, RDP- und SPICE-Verbindungen sowie der SPICE-Proxy, den Proxmox VE zurückgibt, werden zur geprüften Adresse statt zum Hostnamen aufgebaut, sodass ein Name nicht für die Prüfung auf eine zugelassene Adresse und für die Verbindung auf eine andere Adresse auflösen kann. Ein Name mit mehreren Adressen oder einer, dessen DNS-Antwort sich zwischen zwei Abfragen ändert, genügt, um das zu versuchen; es spielt also auch bei Namen eine Rolle, die niemand manipuliert hat.
+
+RDP- und SPICE-Server prüfen ihr TLS-Zertifikat gegen den Namen, den sie erhalten, und Kerberos bildet bei RDP den Prinzipalnamen des Servers daraus; bei diesen beiden wird der Name daher beibehalten, wo es möglich ist:
+
+- **Verbindungseinträge und Admin-Sitzungen** behalten den Hostnamen, wenn jede Adresse, zu der er auflöst, innerhalb der Allowlist liegt. Liegt eine Adresse außerhalb, verbindet sich rustguac stattdessen mit der geprüften Adresse und protokolliert eine Warnung; führen Sie alle Adressen des Hosts auf oder verwenden Sie im Eintrag eine Adresse, wenn das Zertifikat oder Kerberos dann fehlschlägt.
+- **Ad-hoc-Sitzungen von Nicht-Admins** verbinden sich immer mit der geprüften Adresse. Ein auf einen Namen ausgestelltes Zertifikat eines RDP- oder SPICE-Servers passt dann nicht: Aktivieren Sie **Zertifikat ignorieren** (oder geben Sie für SPICE den Zertifikatsinhaber an), oder verwenden Sie einen Verbindungseintrag. Kerberos (`auth_pkg = "kerberos"`) funktioniert nicht mit einer Adresse, daher wird eine solche Sitzung mit einer entsprechenden Meldung abgelehnt; verwenden Sie NTLM oder Negotiate oder einen Verbindungseintrag.
+
+Websitzungen im Container-Modus werden vom Proxy von rustguac für jede Verbindung geprüft, festgelegt auf die geprüfte Adresse. Im Host-Modus wird nur die Start-URL geprüft, und der Browser löst Namen selbst auf. Ziele, die über Jump-Hosts erreicht werden, löst der Bastion-Host auf, daher wird lokal nur der erste Jump-Host geprüft.
 
 ### Ad-hoc-Sitzungen von Nicht-Admins
 
 Eine Sitzung, die ein poweruser auf eigene Anfrage erstellt (**Mit Host verbinden** (neben dem Suchfeld auf jeder Seite), `POST /api/addressbook/adhoc/connect`, `POST /api/sessions` oder `GET /api/connect` ohne Eintrag), ist kein Verbindungseintrag und erhält daher nichts vom Vertrauen eines Eintrags. Zusätzlich zu den obigen Prüfungen der Allowlists, die jedes Ziel abdecken, das der Eintragseditor benennen kann, einschließlich SPICE, Proxmox VE und Jump-Hosts, gilt:
 
-- Einstellungen, die ein Admin an einem Eintrag vornimmt, werden ignoriert, wenn ein poweruser sie sendet: Zuordnung und Rotation von Aufzeichnungen (`address_book_entry`, `max_recordings`), Terminalprotokoll-Aufzeichnung, Freigabe, Wake-on-LAN, ein Pfad zu einem Kerberos-Credential-Cache auf dem rustguac-Host und ein festes VDI-Konto (`container_username` / `container_password`). Eine VDI-Sitzung läuft immer im eigenen Container des Aufrufers, mit dessen eigenem Home-Verzeichnis.
+- Einstellungen, die ein Admin an einem Eintrag vornimmt, werden ignoriert, wenn ein poweruser sie sendet: Zuordnung und Rotation von Aufzeichnungen (`address_book_entry`, `max_recordings`), Terminalprotokoll-Aufzeichnung, Freigabe, Wake-on-LAN, ein Pfad zu einem Kerberos-Credential-Cache auf dem rustguac-Host, eine Kerberos-KDC-URL (`kdc_url`), ein SPICE-Proxy (`spice_proxy`) und ein festes VDI-Konto (`container_username` / `container_password`). guacd verbindet sich selbst mit einem KDC oder SPICE-Proxy, und keine Allowlist deckt diese ab, daher darf nur ein Eintrag oder ein Admin einen nennen, und selbst dann nicht `127.0.0.2`. Eine VDI-Sitzung läuft immer im eigenen Container des Aufrufers, mit dessen eigenem Home-Verzeichnis.
+- Eine VDI-Sitzung übernimmt keine Umgebungsvariablen vom Aufrufer, und ihr Image ist eines aus `[vdi] allowed_images` oder sonst `[vdi] default_image`, nie ein beliebiges Image, das der Aufrufer nennt (siehe [Ad-hoc-VDI-Sitzungen](vdi.md#ad-hoc-vdi-sessions)).
 - Die seitenweite Aufzeichnung kann für die Sitzung nicht abgeschaltet werden, und ein in `[drive]` deaktiviertes Laufwerk kann nicht eingeschaltet werden.
 - CPU, Arbeitsspeicher und Leerlauf-Timeout von VDI sind auf die Standardwerte aus `[vdi]` begrenzt.
 
@@ -253,6 +271,17 @@ Zusätzlich werden Vorgänge mit Benutzer-API-Tokens in einer dauerhaften Datenb
 - **Sitzungseigentum**: Benutzer ohne Admin-Rechte können nur ihre eigenen Sitzungen beenden. Nur der Benutzer, der eine Sitzung erstellt hat, kann ihre erste Verbindung (die des Eigentümers) herstellen; Admins können die ausstehende Sitzung eines anderen Benutzers nicht übernehmen und sehen laufende Sitzungen stattdessen über Shadow-Tokens an
 - **Freigabe-Tokens**: Jede freigebbare Sitzung hat zwei Freigabe-URLs, eine nur zum Ansehen und eine mit Tastatur- und Maussteuerung, gültig bis zum Ende der Sitzung. Das reine Ansehen setzt guacd durch, indem es Eingaben eines Teilnehmers mit reiner Ansichtsberechtigung ignoriert
 
+### Geteilte Sitzungen
+
+Eine Sitzung läuft weiter, solange noch jemand mit ihr verbunden ist. Verlässt der Eigentümer sie, kann ein Teilnehmer, der über einen Freigabelink oder ein Shadow-Token beigetreten ist, weitermachen; daher wird auch alles aufgezeichnet, was ein Teilnehmer tut:
+
+- Die Verbindung des Eigentümers wird wie bisher in `<session id>.guac` aufgezeichnet.
+- Ein Teilnehmer mit Tastatur- und Maussteuerung (der Freigabelink zum gemeinsamen Steuern oder ein Shadow-Token) erhält eine eigene Aufzeichnung, `<session id>.<n>.guac`, die geschrieben wird, solange er verbunden ist, und in der Reihenfolge des Beitritts nummeriert ist. Sie beginnt mit dem ganzen Bildschirm, wie er beim Beitritt war, und lässt sich daher für sich allein abspielen. Ihre `.meta` nennt den Teilnehmer (`share link from <address>` oder `shadow by <admin> from <address>`), und die Liste der Aufzeichnungen gibt das als `joiner` zurück. Der Eigentümer bleibt der `user` der Aufzeichnung.
+- Ein Teilnehmer nur zum Ansehen wird nicht separat aufgezeichnet: guacd ignoriert seine Eingaben, daher kann er die Sitzung nicht verändern.
+- Die Zeile im Sitzungsverlauf bleibt offen, bis der letzte Teilnehmer gegangen ist, und zählt die Teilnehmer (siehe [Berichte](reports.md#session-history)).
+
+Aufzeichnungen von Teilnehmern folgen denselben Einstellungen unter `[recording]` und derselben Rotation wie die des Eigentümers und werden nie wegrotiert, während sie geschrieben werden. Damit eine Sitzung ihren Eigentümer nicht überdauert, beenden Sie sie unter **Aktive Sitzungen** (oder mit `DELETE /api/sessions/:id`), was jeden Teilnehmer trennt.
+
 ## Steuerung der Zwischenablage
 
 Kopieren aus der Zwischenablage (Server → Client) und Einfügen (Client → Server) können pro Verbindungseintrag unabhängig voneinander deaktiviert werden. Dafür werden die nativen guacd-Parameter `disable-copy` und `disable-paste` verwendet, die für alle Sitzungstypen funktionieren (SSH, RDP, VNC und Websitzungen im Browser).
@@ -281,7 +310,8 @@ Angewendete Richtlinien:
 | `AllowFileSelectionDialogs` | `false` | Sperrt Dialoge zum Öffnen/Speichern von Dateien (verhindert das Durchsuchen des Dateisystems) |
 | `PasswordManagerEnabled` | `false` | Kein Angebot, Passwörter zu speichern (das Profil jeder Sitzung wird verworfen); Passwörter aus dem automatischen Ausfüllen werden weiterhin eingesetzt |
 | `ImportSavedPasswords` | `false` | Sperrt die Oberfläche zum Passwortimport (die einen Dateibrowser öffnet) |
-| `DeveloperToolsAvailability` | `0` | DevTools/CDP erlaubt (für Login-Skripte nötig). Benutzer kommen nicht an die DevTools-Oberfläche: `chrome://*` steht in der URLBlocklist. |
+| `DeveloperToolsAvailability` | `0` | DevTools/CDP erlaubt (für Login-Skripte nötig). Benutzer können die DevTools-Oberfläche nicht öffnen: `chrome://*` steht in der URLBlocklist, und `--host-rules` halten jeden Browser im Host-Modus von den DevTools-Ports fern (siehe [Netzwerk-Allowlists](#network-allowlists-ssrf-protection)). |
+| `CommandLineFlagSecurityWarningsEnabled` | `false` | Blendet die Chromium-Leiste „unsupported command-line flag“ aus, die `--host-rules` sonst in jeder Sitzung im Host-Modus anzeigen würde |
 | `DownloadRestrictions` | `3` | Sperrt alle Downloads |
 | `PrintingEnabled` | `false` | Deaktiviert das Drucken |
 | `EditBookmarksEnabled` | `false` | Verhindert das Bearbeiten von Lesezeichen |
@@ -292,7 +322,7 @@ Angewendete Richtlinien:
 
 ### Domain-Allowlist pro Eintrag
 
-Verbindungseinträge können eine Liste `allowed_domains` angeben. Ist sie gesetzt, kann Chromium nur diese Domains erreichen (plus localhost). Alle anderen Domains werden über das Chromium-Flag `--host-rules` gesperrt, das die DNS-Auflösung nicht zugelassener Hosts verhindert.
+Verbindungseinträge können eine Liste `allowed_domains` angeben. Ist sie gesetzt, kann Chromium nur diese Domains erreichen (plus localhost, abgesehen von den DevTools-Ports). Alle anderen Domains werden über das Chromium-Flag `--host-rules` gesperrt, das die DNS-Auflösung nicht zugelassener Hosts verhindert.
 
 Subdomains sind automatisch eingeschlossen: Wenn Sie `example.com` hinzufügen, ist auch `*.example.com` erlaubt.
 
@@ -336,6 +366,14 @@ Die Weboberfläche verwendet für vom Benutzer gelieferte Inhalte DOM-API-Method
 ## Begrenzung der Body-Größe
 
 HTTP-Request-Bodys sind auf 64 KB begrenzt, um Angriffe durch Speichererschöpfung zu verhindern.
+
+## Verbindungslimits
+
+Eine Verbindung, die geöffnet wird und dann nichts sendet oder ihren Request-Kopf Byte für Byte sendet, wird nach `http_header_timeout_secs` (Standard 30) geschlossen. Dasselbe Limit gilt zwischen Anfragen auf einer per Keep-Alive offen gehaltenen HTTP/1.1-Verbindung, sodass auch eine untätige Verbindung nach dieser Zeit geschlossen wird; Browser und Proxys öffnen eine neue, wenn sie eine brauchen. Ist eine Verbindung einmal eine WebSocket-Sitzung, hat sie ihren Request-Kopf hinter sich, und das Limit gilt nicht mehr. Über HTTPS hat der TLS-Handshake ein eigenes Limit von 10 Sekunden. Vor 1.17.4 hatte keiner der beiden Listener diese Limits, sodass jeder, der den Port erreichen konnte, Verbindungen offen halten konnte, bis rustguac keine Dateideskriptoren mehr hatte und keine neuen mehr annahm.
+
+Jede Verbindung und der guacd-Stream jeder Sitzung ist ein Dateideskriptor. Beim Start hebt rustguac sein weiches Limit für offene Dateien auf das harte Limit an und protokolliert das Ergebnis (`Open file limit`). Die mitgelieferte systemd-Unit und `install.sh` setzen `LimitNOFILE=65536`. Unter Docker ist das harte Limit das, was der Daemon Containern gibt; setzen Sie es ausdrücklich mit `--ulimit nofile=65536:65536` (Compose: `ulimits: { nofile: 65536 }`).
+
+Hinter einem Reverse-Proxy, der Upstream-Verbindungen wiederverwendet (nginx `keepalive` in einem `upstream`-Block, Verbindungswiederverwendung bei HAProxy), halten Sie die Leerlaufzeit des Proxys für Upstream-Verbindungen unter `http_header_timeout_secs`, sonst schickt der Proxy womöglich eine Anfrage über eine Verbindung, die rustguac gerade geschlossen hat.
 
 ## Unterstützung vertrauenswürdiger Proxys
 

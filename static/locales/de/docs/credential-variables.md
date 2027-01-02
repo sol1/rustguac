@@ -1,5 +1,5 @@
 ---
-source_sha256: dd1e8aa225dce1e4fd0eb59affb87a7d87cbc9d2eae678753dcffb3962821277
+source_sha256: 758355f63d6928cb590feda753114345fb72530036f20f519425ef3b8637d929
 ---
 
 # Anmeldedaten-Variablen
@@ -54,10 +54,10 @@ Anmeldedaten-Variablen werden beim Verbinden in den folgenden Feldern eines Eint
 | `password` | SSH, RDP, VNC, Web | Passwort für die Authentifizierung am Ziel |
 | `domain` | RDP | AD-/Windows-Domäne |
 | `private_key` | SSH | Inhalt des privaten SSH-Schlüssels |
-| `container_username` | VDI | Benutzername für die Anmeldung am VDI-Container (nur wenn er im Eintrag gesetzt ist; sonst automatisch aus der Identität des Operators abgeleitet) |
-| `container_password` | VDI | Passwort für die Anmeldung am VDI-Container (nur wenn es im Eintrag gesetzt ist; sonst für jede Sitzung neu erzeugt) |
 
-VDI-Einträge, die ihre Anmeldedaten automatisch ableiten (der Standard für Images, die `VDI_USERNAME`/`VDI_PASSWORD` berücksichtigen), brauchen keine Anmeldedaten-Variablen. Diese gelten nur, wenn ein Admin für ein Image mit fest eingebautem Konto ausdrücklich `container_username` / `container_password` gesetzt hat.
+VDI-Einträge können keine Anmeldedaten-Variablen verwenden: `container_username` und `container_password` sind im Eintrag fest gesetzt oder werden pro Benutzer abgeleitet, und ein Eintrag mit einer `$variable` in einem der beiden Felder wird beim Verbinden abgewiesen. Der Kontoname bestimmt den Container und das Home-Verzeichnis, daher könnte jeder Operator mit einer Variablen das Konto eines anderen Benutzers angeben, oder `root` (siehe [VDI Muster B](vdi.md#pattern-b-baked-in-account-for-images-with-fixed-credentials)).
+
+Ihre Werte werden beim Verbinden an den Host gesendet, den der Eintrag nennt, daher sind sie nur so sicher wie die Personen, die diesen Eintrag bearbeiten können: Wer `connections.edit` hat (oder Schreibzugriff auf den Vault-Pfad), bestimmt, wohin sich ein Eintrag verbindet. Verwenden Sie Variablen nur für Anmeldedaten, die Sie ohnehin an diesem Host eingeben würden, und geben Sie `connections.edit` nur Personen, denen Sie diese anvertrauen (siehe [Rollen und Zugriffssteuerung](roles-and-access-control.md)).
 
 ### Ad-hoc-Verbindungen
 
@@ -150,6 +150,8 @@ Fälle, die Sie kennen sollten:
 ### Einen Benutzer löschen
 
 Anmeldedaten-Variablen liegen in Vault, das sich andere rustguac-Instanzen teilen können, daher werden sie beim Löschen eines Benutzers (über die Admin-Seite, die API oder `rustguac delete-user`) nicht gelöscht. Ein Admin entfernt `users/<key>` (und den alten Schlüssel des Benutzers, sofern kein anderer Benutzer ihn noch verwendet) von Hand, sobald der Benutzer von jeder Instanz entfernt ist. `rustguac delete-user` gibt den Schlüssel aus.
+
+Ein Benutzer, der mit der E-Mail-Adresse eines gelöschten Benutzers neu angelegt wird (dafür ist ein vollständiger Admin nötig, siehe [Benutzer löschen](roles-and-access-control.md#deleting-users)), erhält einen neuen Schlüssel, `users/<key>~r<id>`, sodass die Anmeldedaten-Variablen des gelöschten Benutzers nie die seinen werden.
 
 ### Erforderliche Vault-Policy
 

@@ -1,5 +1,5 @@
 ---
-source_sha256: 6103f7606de1382aced9d13f03a2af04995d47e07b9f5f3d124220c736f72018
+source_sha256: f17dfd610ac98f2c831c4e43c4875a5880ce1d40e14150086b4b0e4dc890bcd0
 ---
 
 # Berichte
@@ -19,6 +19,8 @@ Oben auf der Berichtsseite stehen vier zusammenfassende Kennzahlen:
 
 Eine durchsuchbare, sortierbare Tabelle aller vergangenen und aktuellen Sitzungen. Jede Zeile enthält den Benutzer, der die Sitzung erstellt hat, den Verbindungseintrag und Ordner (falls zutreffend), den Sitzungstyp (SSH, RDP, VNC, Web), den Hostnamen, die Startzeit, die Dauer, den Status und einen Link zur Aufzeichnung, sofern eine existiert.
 
+Eine Sitzung bleibt im Verlauf offen, bis ihr letzter Teilnehmer sie verlässt, einschließlich Teilnehmern über Freigabelinks und Shadow-Tokens, die nach dem Eigentümer noch bleiben, und ihre Dauer reicht von der ersten Verbindung des Eigentümers bis dahin. `joiners` in `/api/reports/sessions` (und die CSV-Spalte **Joiners**) zählt, wie oft jemand der Sitzung über einen Freigabelink oder ein Shadow-Token beigetreten ist, Beitritte nur zum Ansehen eingeschlossen. Die Aufzeichnungen für diese Teilnehmer sind unter [Sicherheit: geteilte Sitzungen](security.md#shared-sessions) beschrieben.
+
 Die Tabelle unterstützt:
 
 - **Textfilter**: Tippen Sie in das Filterfeld, um die Ergebnisse über alle sichtbaren Spalten einzugrenzen
@@ -29,7 +31,7 @@ Die Tabelle unterstützt:
 
 Klicken Sie auf die Schaltfläche **CSV exportieren** neben dem Filterfeld, um den vollständigen Sitzungsverlauf als CSV-Datei herunterzuladen. Der Export berücksichtigt dieselben Filter, die über die API verfügbar sind (Benutzer, Eintrag, Typ, Zeitraum), und liefert alle passenden Zeilen (bis zu 100.000).
 
-Die CSV-Spalten sind: Session ID, Type, Hostname, Username, User, Entry, Folder, Started, Ended, Duration (secs), Status, Recording.
+Die CSV-Spalten sind: Session ID, Type, Hostname, Username, User, Entry, Folder, Started, Ended, Duration (secs), Status, Recording, Joiners.
 
 ## Bestenlisten
 

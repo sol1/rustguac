@@ -1,5 +1,5 @@
 ---
-source_sha256: 2e8e7c5cd5db2b9b558bd39e54afa02d7c1265a12d94bfa6abfd3375b76f3250
+source_sha256: 3794073db6bf65bcb2d86682d67757b37c674e152b923d6b746bfc5bb3f2f73f
 ---
 
 # Integracje
@@ -789,7 +789,7 @@ Dla każdego skoku należy podać co najmniej jedno z pól `password` lub `priva
 
 **Przepisywanie adresów URL w sesjach webowych:** Gdy dla sesji przeglądarki webowej skonfigurowano hosty pośrednie, tunel SSH przekierowuje do hosta i portu z adresu URL (wywnioskowanego ze schematu: 80 dla HTTP, 443 dla HTTPS, lub podanego jawnie). Adres URL przekazywany do Chromium jest przepisywany na `{scheme}://127.0.0.1:{tunnel_port}{path}`. Oznacza to, że cele HTTPS będą wyświetlać ostrzeżenia o certyfikacie, ponieważ nazwa hosta nie zgadza się już z certyfikatem. Na liście sesji nadal wyświetlany jest oryginalny URL.
 
-**Proxmox VE przez hosty pośrednie:** rustguac otwiera jeden łańcuch tuneli do API PVE (`proxmox_url`, port 8006, jeśli URL go nie podaje) na potrzeby żądania konsoli, a następnie drugi łańcuch do serwera proxy SPICE wskazanego w odpowiedzi konsoli (port 3128, jeśli go nie podaje), i kieruje guacd na to lokalne przekierowanie. API jest osiągane pod adresem loopback, do którego nie pasuje żaden certyfikat PVE, więc dla wywołania API weryfikacja certyfikatu jest wyłączona; ten odcinek zabezpiecza tunel SSH. Połączenie TLS SPICE jest przenoszone wewnątrz `CONNECT` serwera proxy, więc gdy `proxmox_verify_tls` jest włączone, certyfikat serwera SPICE nadal jest weryfikowany względem CA klastra.
+**Proxmox VE przez hosty pośrednie:** rustguac otwiera jeden łańcuch tuneli do API PVE (`proxmox_url`, port 8006, jeśli URL go nie podaje) na potrzeby żądania konsoli, a następnie drugi łańcuch do serwera proxy SPICE wskazanego w odpowiedzi konsoli (port 3128, jeśli go nie podaje), i kieruje guacd na to lokalne przekierowanie. Wywołanie API nadal podaje nazwę hosta API, więc jego certyfikat jest weryfikowany tak samo jak przy połączeniu bezpośrednim (zob. [Weryfikacja TLS dla Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox)). Połączenie TLS SPICE jest przenoszone wewnątrz `CONNECT` serwera proxy, więc gdy `proxmox_verify_tls` jest włączone, certyfikat serwera SPICE nadal jest weryfikowany względem CA klastra.
 
 **Listy dozwolonych:** przy skonfigurowanych hostach pośrednich cel jest rozwiązywany przez bastion, a nie przez rustguac, więc cel nie jest sprawdzany względem lokalnych list dozwolonych sieci. W przypadku sesji ad hoc tworzonych przez użytkowników niebędących administratorami względem `ssh_allowed_networks` sprawdzany jest natomiast pierwszy host pośredni; hosty pośrednie we wpisach połączeń i w sesjach tworzonych przez administratorów nie są sprawdzane. Zob. [Listy dozwolonych sieci](security.md#network-allowlists-ssrf-protection).
 

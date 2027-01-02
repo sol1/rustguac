@@ -1,5 +1,5 @@
 ---
-source_sha256: 6103f7606de1382aced9d13f03a2af04995d47e07b9f5f3d124220c736f72018
+source_sha256: f17dfd610ac98f2c831c4e43c4875a5880ce1d40e14150086b4b0e4dc890bcd0
 ---
 
 # Raporty
@@ -19,6 +19,8 @@ U góry strony raportów wyświetlane są cztery wskaźniki zbiorcze:
 
 Przeszukiwalna, sortowalna tabela wszystkich minionych i bieżących sesji. Każdy wiersz zawiera użytkownika, który utworzył sesję, wpis połączenia i folder (jeśli dotyczy), typ sesji (SSH, RDP, VNC, Web), nazwę hosta, czas rozpoczęcia, czas trwania, stan oraz link do nagrania, jeśli istnieje.
 
+Sesja pozostaje otwarta w historii, dopóki nie wyjdzie jej ostatni uczestnik, łącznie z osobami dołączającymi przez link udostępniania i token shadow, które zostają po wyjściu właściciela, a czas jej trwania liczy się od pierwszego połączenia właściciela do tej chwili. `joiners` w `/api/reports/sessions` (oraz kolumna CSV **Joiners**) podaje, ile razy ktoś dołączył do sesji przez link udostępniania lub token shadow, łącznie z dołączeniami tylko do podglądu. Nagrania tworzone dla tych osób opisuje [Bezpieczeństwo: sesje współdzielone](security.md#shared-sessions).
+
 Tabela obsługuje:
 
 - **Filtr tekstowy** -- wpisanie tekstu w polu filtra zawęża wyniki we wszystkich widocznych kolumnach
@@ -29,7 +31,7 @@ Tabela obsługuje:
 
 Kliknij przycisk **Eksportuj CSV** obok pola filtra, aby pobrać pełną historię sesji jako plik CSV. Eksport uwzględnia te same filtry, które są dostępne przez API (użytkownik, wpis, typ, zakres dat), i zwraca wszystkie pasujące wiersze (do 100 000).
 
-Kolumny CSV to: Session ID, Type, Hostname, Username, User, Entry, Folder, Started, Ended, Duration (secs), Status, Recording.
+Kolumny CSV to: Session ID, Type, Hostname, Username, User, Entry, Folder, Started, Ended, Duration (secs), Status, Recording, Joiners.
 
 ## Rankingi
 

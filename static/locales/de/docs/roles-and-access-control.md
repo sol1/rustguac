@@ -1,5 +1,5 @@
 ---
-source_sha256: 70175572f9265c9c02531ad3c99d8810b5b3e26f31050deb1704a2eb4721d16b
+source_sha256: 0e696a955e008aa51a8ed318efdf639c6020980117e79875cdeeacd89ab1af26
 ---
 
 # Rollen und Zugriffssteuerung
@@ -12,7 +12,7 @@ Jede Prüfung auf dem Server fragt nach einer **Berechtigung**, und eine Rolle i
 |------|------|-------------|
 | **viewer** | `docs.view` | Dokumentation lesen. Kann sich anmelden, aber Verbindungen nicht öffnen. |
 | **operator** | `connections.connect`, `credentials.self` | Verbindungen öffnen, sich mit Einträgen in Ordnern verbinden, auf die der Benutzer Zugriff hat, und eigene Anmeldedaten-Variablen speichern. |
-| **poweruser** | `connections.adhoc`, `recordings.view`, `reports.view`, `tokens.self` | Ad-hoc-Verbindungen (**Mit Host verbinden**), Aufzeichnungen, Berichte und eigene API-Token. |
+| **poweruser** | `connections.adhoc`, `recordings.view`, `reports.view`, `tokens.self` | Ad-hoc-Verbindungen (**Mit Host verbinden**), Aufzeichnungen der eigenen Sitzungen, Berichte und eigene API-Token. |
 | **admin** | jede Berechtigung | Alles, einschließlich jeder Berechtigung, die in einer späteren Version hinzukommt. |
 
 Die Berechtigungen und was sie erlauben:
@@ -22,13 +22,13 @@ Die Berechtigungen und was sie erlauben:
 | `connections.connect` | Ordner und Einträge unter Verbindungen sehen, sich mit ihnen verbinden sowie eigene Sitzungen und VDI-Container auflisten und beenden |
 | `credentials.self` | Eigene Anmeldedaten-Variablen speichern |
 | `connections.adhoc` | Ad-hoc-Sitzungen zu beliebigen Hosts, Ad-hoc-Links über `/api/connect` und die dafür genutzte Abfrage des SSH-Hostschlüssels |
-| `recordings.view` | Aufzeichnungen und Terminalprotokolle auflisten und abspielen |
+| `recordings.view` | Aufzeichnungen der eigenen Sitzungen auflisten und abspielen (zusammen mit `sessions.view_all` die aller Benutzer) und Terminalprotokolle auflisten |
 | `reports.view` | Berichte |
 | `tokens.self` | Eigene API-Token erstellen und widerrufen |
 | `connections.edit` | Einträge und Ordner sowie Standard-Anmeldedaten von Ordnern erstellen, bearbeiten, verschieben, kopieren und löschen. Sieht jeden Ordner und kann sich mit allem darin verbinden |
 | `folders.manage_access` | Ändern, wer einen Ordner öffnen darf (wer diese Berechtigung hat, kann sich selbst jeden Ordner freigeben) |
 | `connections.unrestricted` | Ad-hoc- und Link-Sitzungen umgehen die [Ad-hoc-Richtlinie](api.md#post-apisessions) |
-| `sessions.view_all` | Sitzungen beliebiger Benutzer sehen, deren Vorschaubilder abrufen und sie beenden |
+| `sessions.view_all` | Sitzungen beliebiger Benutzer sehen, deren Vorschaubilder abrufen und sie beenden. Zusammen mit `recordings.view` auch die Aufzeichnungen beliebiger Benutzer auflisten und abspielen |
 | `sessions.shadow` | Die Sitzung eines anderen Benutzers mitsteuern und ihre Freigabe-Links sehen |
 | `recordings.delete` | Aufzeichnungen löschen |
 | `admin.users` | Benutzer und die für sie ausgestellten API-Token verwalten. Wer für jemanden ein Token erstellt, kann als diese Person handeln (siehe unten); vergeben Sie diese Berechtigung also nur an Personen, denen Sie zutrauen würden, sich als jeder Benutzer anzumelden, der nicht mehr Rechte hat als sie selbst |
@@ -45,8 +45,10 @@ Admins können aus diesen Berechtigungen eigene Rollen zusammenstellen: unter **
 
 | Vorlage | Berechtigungen | Für |
 |---|---|---|
-| Verbindungseditor | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Verbindungen standortweit verwalten, ohne Einstellungen für Ordnerzugriff, Berichte, Aufzeichnungen oder Administration |
+| Verbindungseditor | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Verbindungen standortweit verwalten, ohne Einstellungen für Ordnerzugriff, Berichte, Aufzeichnungen oder Administration. Siehe den Hinweis unten dazu, was ein Editor erreichen kann |
 | Nur verbinden | `connections.connect` | Externe Dienstleister, die nur die ihnen freigegebenen Ordner sehen und sich verbinden. Einträge, die sie nutzen, brauchen gespeicherte oder abgefragte Anmeldedaten, da sie keine eigenen speichern können. |
+
+`connections.edit` ist eine heikle Berechtigung: Ein Editor kann gespeicherte Passwörter und Schlüssel nicht lesen, bestimmt aber, wohin sich Einträge verbinden. Standard-Anmeldedaten eines Ordners werden jedem Eintrag im Ordner ohne eigene Anmeldedaten geliehen, auch einem, den ein Editor anlegt, und ein Eintrag, der [Anmeldedaten-Variablen](credential-variables.md) verwendet, sendet die Werte jedes sich verbindenden Benutzers an den Host, den er nennt. Ein Editor, der einen Eintrag auf einen eigenen Host richtet, erhält diese. Gespeicherte Geheimnisse eines Eintrags werden nicht auf ein neues Ziel übertragen: Eine Aktualisierung durch jemand anderen als einen Voll-Admin, die ändert, wohin sich ein Eintrag verbindet, verwirft die Geheimnisse, die sie weglässt (siehe [`PUT .../entries/:entry`](api.md)). Netzwerk-Allowlists gelten weiterhin für die Ziele von Einträgen, und rustguacs eigene Adresse wird überall abgelehnt. Geben Sie `connections.edit` nur Personen, denen Sie die Anmeldedaten anvertrauen würden, die die Ordner verwenden.
 
 Regeln, die dies sicher halten:
 
@@ -180,7 +182,9 @@ Mit `auto_create_users = false` in `[oidc]` legt rustguac bei der Anmeldung kein
 rustguac add-user --email jsmith@example.com --role operator --name "J Smith"
 ```
 
-E-Mail-Adressen werden ohne Beachtung der Groß-/Kleinschreibung abgeglichen; es spielt also keine Rolle, ob der Anbieter `JSmith@Example.com` oder `jsmith@example.com` sendet, und zwei Benutzer können sich nicht nur in der Schreibweise unterscheiden.
+E-Mail-Adressen werden ohne Beachtung der Groß-/Kleinschreibung abgeglichen; es spielt also keine Rolle, ob der Anbieter `JSmith@Example.com` oder `jsmith@example.com` sendet, und zwei Benutzer können sich nicht nur in der Schreibweise unterscheiden. Der Vergleich ignoriert auch ähnlich aussehende Unicode-Zeichen: E-Mail-Adressen werden nach NFKC-Normalisierung und vollständiger Unicode-Kleinschreibung verglichen, sodass `ZOË@example.com` und `zoë@example.com` oder eine E-Mail-Adresse, die statt `k` das Kelvin-Zeichen (U+212A) enthält, eine Identität sind; umgebende Leerzeichen werden ignoriert. Derselbe Vergleich entscheidet über VDI-Desktops, `allowed_users` von Ordnern, Sitzungseigentum und Favoriten.
+
+Benutzer, die vor 1.17.4 angelegt wurden und nun dieselbe Identität sind (nur möglich bei E-Mail-Adressen, die sich in der Schreibweise von Nicht-ASCII-Zeichen oder in ähnlich aussehenden Zeichen unterscheiden), werden beim Start als Warnung protokolliert; löschen oder deaktivieren Sie den, den es nicht geben sollte.
 
 #### Wie eine Anmeldung einem Benutzer zugeordnet wird
 
@@ -202,6 +206,18 @@ rustguac reset-oidc-subject --email jsmith@example.com
 
 Rolle, Gruppenzuordnungen, Token und Anmeldedaten bleiben erhalten. Das geht absichtlich nur per CLI: Es erfordert Shell-Zugriff auf den rustguac-Host, und jede Verwendung wird ins CLI-Audit-Protokoll geschrieben. Derselbe Befehl behebt auch den Fall eines einzelnen Benutzers, dessen Anbieterkonto gelöscht und neu angelegt wurde.
 
+#### Benutzer löschen
+
+Das Löschen eines Benutzers (Admin-Seite, `DELETE /api/users/:email` oder `rustguac delete-user`) vermerkt seine E-Mail-Adresse als gelöscht. Sein VDI-Home-Verzeichnis und seine Anmeldedaten-Variablen bleiben, wo sie sind, bis ein Admin sich darum kümmert, und manche Ordner nennen die E-Mail-Adresse vielleicht noch in `allowed_users`; daher wird die E-Mail-Adresse nicht einfach dem Nächsten übergeben, der mit ihr angelegt wird:
+
+- Einen Benutzer mit dieser E-Mail-Adresse (oder einer ähnlich aussehenden, siehe oben) anzulegen wird abgelehnt, über die Admin-Seite, die API und `rustguac add-user`.
+- Eine OIDC-Anmeldung mit dieser E-Mail-Adresse legt kein Konto an, auch nicht mit `auto_create_users = true`; die Person sieht „Sie haben hier kein Konto“, und das Log vermerkt, dass die E-Mail-Adresse gelöscht wurde. Das deckt den Fall ab, dass eine Organisation die Adresse eines früheren Mitarbeiters an jemand anderen vergibt.
+- Ein Voll-Admin kann den Benutzer absichtlich neu anlegen: `rustguac add-user ... --reuse-deleted-identity` oder `"reuse_deleted_identity": true` in `POST /api/users`. Der neue Benutzer ist eine neue Identität: ein neuer VDI-Kontoname (also ein neues, leeres Home-Verzeichnis; das alte bleibt unter seinem alten Namen und wird nie wieder vergeben), keine Anmeldedaten-Variablen (sie werden unter einem neuen Schlüssel gespeichert; die alten bleiben zur manuellen Bereinigung in Vault), und die VDI-Container des gelöschten Benutzers werden entfernt. Die Listen `allowed_users` von Ordnern und Einträgen sind Standortkonfiguration und werden nicht geändert: Ein Ordner, der die E-Mail-Adresse nannte, lässt auch den neuen Benutzer zu, prüfen Sie sie also. Die Wiederverwendung wird ins Audit-Protokoll geschrieben.
+
+Beim Upgrade auf 1.17.4 werden früher gelöschte Benutzer als gelöscht vermerkt, wenn sie ein VDI-Konto oder eine Sitzung im aufbewahrten Verlauf hinterlassen haben.
+
+Wenn Sie jemanden vielleicht zurückhaben möchten, deaktivieren Sie ihn, statt ihn zu löschen: Ein deaktivierter Benutzer behält seine E-Mail-Adresse, niemand sonst kann sie übernehmen, und eine erneute Aktivierung stellt alles wieder her.
+
 ## Zugriffssteuerung der Endpunkte
 
 ### Sitzungsverwaltung
@@ -221,21 +237,24 @@ Rolle, Gruppenzuordnungen, Token und Anmeldedaten bleiben erhalten. Das geht abs
 | `GET /api/addressbook/folders/:scope/:folder/entries` | operator | Erfordert Gruppenzugriff auf den Ordner |
 | `POST .../entries/:entry/connect` | operator | Erstellt eine Sitzung aus einem Verbindungseintrag |
 | `POST /api/addressbook/adhoc/connect` | poweruser | Ad-hoc-Verbindung, beschrieben als Eintrag (Mit Host verbinden); nur die eigenen Anmeldedaten-Variablen des Aufrufers, keine Ordner-Standards. Funktioniert ohne Vault |
-| `POST /api/addressbook/folders` | admin | Ordner erstellen |
+| `POST /api/addressbook/folders` | admin | Ordner erstellen. `409`, wenn der Ordner existiert; ein vorhandener Ordner wird mit `PUT` geändert |
 | `PUT /api/addressbook/folders/:scope/:folder` | admin | Ordnerkonfiguration aktualisieren |
 | `DELETE /api/addressbook/folders/:scope/:folder` | admin | Ordner löschen |
 | `POST /api/addressbook/folders/:scope/:folder/move` | admin | Einen Ordner mit allem darunter verschieben oder umbenennen. Erfordert zusätzlich `folders.manage_access` |
 | `POST .../entries` | admin | Einträge erstellen. Das Setzen von `allowed_groups` / `allowed_users` erfordert `folders.manage_access` |
 | `PUT .../entries/:entry` | admin | Einträge aktualisieren. Das Ändern von `allowed_groups` / `allowed_users` erfordert `folders.manage_access` |
 | `DELETE .../entries/:entry` | admin | Einträge löschen |
+| `POST .../entries/:entry/move`, `.../copy`, `POST /api/addressbook/bulk`, `PUT .../entries/:entry?move=true` | admin | Einträge mit ihren Anmeldedaten verschieben oder kopieren. Gespeicherte Anmeldedaten in einen Ordner mit einem größeren Personenkreis oder in einen anderen Bereich zu bringen erfordert `folders.manage_access` (siehe [Vererbung](#inheritance)) |
 
 ### Aufzeichnungen
 
 | Endpunkt | Erforderliche Rolle | Hinweise |
 |----------|--------------|-------|
-| `GET /api/recordings` | operator | Aufzeichnungen auflisten |
-| `GET /api/recordings/:name` | operator | Aufzeichnung herunterladen/abspielen |
-| `DELETE /api/recordings/:name` | admin | Aufzeichnung löschen |
+| `GET /api/recordings` | `recordings.view` | Listet die Aufzeichnungen der eigenen Sitzungen des Aufrufers auf; die aller Benutzer mit `sessions.view_all` |
+| `GET /api/recordings/:name`, `.../mp4` | `recordings.view` | Eine Aufzeichnung herunterladen oder konvertieren, die der Aufrufer auflisten darf; jede andere ergibt `404` |
+| `DELETE /api/recordings/:name` | `recordings.delete` | Aufzeichnung löschen |
+
+Eine Aufzeichnung gehört dem Benutzer, der ihre Sitzung geöffnet hat, wie es ihre `.meta`-Begleitdatei festhält. Vor 1.17.4 hat `recordings.view` jede Aufzeichnung aufgelistet und abgespielt, auch von Sitzungen in Ordnern, die der Betrachter nicht öffnen kann. Eine eigene Rolle, die die Aufzeichnungen aller prüfen soll (etwa für einen Auditor), braucht nun zusätzlich `sessions.view_all`; Aufzeichnungen ohne `.meta`-Datei oder ohne einen darin genannten Benutzer werden nur mit `sessions.view_all` angezeigt. [Berichte](reports.md) listen weiterhin jede Sitzung auf, mit einem Link zu ihrer Aufzeichnung, der nur für diejenigen abspielt, die sie sehen dürfen.
 
 ### Benutzerverwaltung
 
@@ -311,6 +330,8 @@ Ein Unterordner, der mit `inherit_from_parent: true` angelegt wurde (der Standar
 
 Das Verschieben eines Ordners (**Ordner verschieben** unter Verbindungen oder [`POST .../move`](api.md#post-apiaddressbookfoldersscopefoldermove-admin)) behält seine eigenen Regeln bei, aber ein erbender Ordner übernimmt den Personenkreis seines neuen übergeordneten Ordners; daher erfordert das `folders.manage_access`, und es wird angezeigt, wer den Ordner vor und nach dem Verschieben öffnen kann.
 
+Das Verschieben oder Kopieren eines Eintrags, der Anmeldedaten speichert (ein Passwort, einen Schlüssel, ein Gateway-, Container- oder Proxmox-Geheimnis oder das Passwort oder den Schlüssel eines Jump-Hosts), folgt demselben Gedanken: Ohne `folders.manage_access` darf er nur in einen Ordner im selben Bereich, dessen Personenkreis nicht größer ist als der seines aktuellen Ordners, das heißt, jede Gruppe und jeder Benutzer, die der Zielordner zulässt (auch über Vererbung), wird auch vom Quellordner zugelassen. Alles andere wird mit `403` abgelehnt, und nichts wird geschrieben. Das gilt für Verschieben, Klonen, Massenverschieben und -kopieren sowie `PUT ...?move=true`. Einträge ohne gespeicherte Anmeldedaten und `$variable`-Referenzen (die jeweils dem sich verbindenden Benutzer gehören) lassen sich frei verschieben. Das Anlegen eines Ordners ändert nie einen vorhandenen (`409`).
+
 Dieselben Regeln begrenzen die [Standard-Anmeldedaten von Ordnern](credential-variables.md#folder-default-credentials): Auf einem übergeordneten Ordner festgelegte Standards fließen nur in einen Unterordner, der erbt und selbst keine Gruppen oder Benutzer freigibt. Wird ein Ordner isoliert oder mit jemandem geteilt, den der übergeordnete Ordner nicht einschließt, bleiben die Geheimnisse des übergeordneten Ordners draußen.
 
 ### Beispiele
@@ -362,7 +383,7 @@ Mit einer Host-Regel und einer Protokoll-Regel, die einen Benutzer jeweils zulas
 
 `sysadmins` sehen RDP und die Weboberfläche, `netops` sehen SSH und die Weboberfläche, und alle anderen, die den Ordner öffnen können, sehen nur die Weboberfläche.
 
-Die Regeln werden auf dem Server überall dort geprüft, wo ein Eintrag ihn verlässt: in den Ordnerlisten, `GET /api/addressbook`, dem Suchindex, der Liste der Anmeldedaten-Variablen, dem Verbindungsendpunkt und `/api/connect`. Ein Protokoll, das ein Benutzer nicht nutzen darf, wird so beantwortet, als gäbe es es nicht. Der Änderungs-Feed des Adressbuchs nennt nur Ordner, und aktive Sitzungen, Vorschaubilder und Aufzeichnungen sind nur für den Benutzer sichtbar, der sie geöffnet hat (und für Admins); keines davon zeigt also ein Protokoll jemandem, der es nicht öffnen könnte. Die Regeln eines Eintrags oder Protokolls werden nur denjenigen mit `connections.edit` angezeigt, also denselben Personen, die die zugelassenen Benutzer eines Ordners sehen.
+Die Regeln werden auf dem Server überall dort geprüft, wo ein Eintrag ihn verlässt: in den Ordnerlisten, `GET /api/addressbook`, dem Suchindex, der Liste der Anmeldedaten-Variablen, dem Verbindungsendpunkt und `/api/connect`. Ein Protokoll, das ein Benutzer nicht nutzen darf, wird so beantwortet, als gäbe es es nicht. Der Änderungs-Feed des Adressbuchs nennt nur Ordner, und aktive Sitzungen, Vorschaubilder und Aufzeichnungen sind nur für den Benutzer sichtbar, der sie geöffnet hat (und für `sessions.view_all`, das Admins haben); keines davon zeigt also ein Protokoll jemandem, der es nicht öffnen könnte. Die Regeln eines Eintrags oder Protokolls werden nur denjenigen mit `connections.edit` angezeigt, also denselben Personen, die die zugelassenen Benutzer eines Ordners sehen.
 
 ### Regeln für Einträge und Protokolle ändern
 

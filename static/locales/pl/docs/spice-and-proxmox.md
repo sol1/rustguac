@@ -1,5 +1,5 @@
 ---
-source_sha256: 75e024e738d628b0e3fe6b21b002d89d039dd88fcd81a51b2461b5f594f4ea54
+source_sha256: 6c6011856b3a4a2f4dccad7a7daaa64c338f8c287d13828190e989cf2b1d48a0
 ---
 
 # Sesje SPICE i Proxmox VE
@@ -66,7 +66,7 @@ Administratorzy tworzą wpisy w edytorze Połączeń: należy wybrać **Nowy wpi
 | Ignoruj certyfikat | `ignore_cert` | Akceptowanie dowolnego certyfikatu TLS (niebezpieczne) |
 | Certyfikat CA | `spice_ca_cert` | Certyfikat CA w formacie PEM do weryfikacji certyfikatu TLS serwera (opcjonalne) |
 | Podmiot certyfikatu | `spice_cert_subject` | Oczekiwany podmiot certyfikatu TLS, np. `OU=..., CN=...` (opcjonalne) |
-| Proxy | `spice_proxy` | Adres URL proxy SPICE, np. `http://proxy.example.com:3128` (opcjonalne) |
+| Proxy | `spice_proxy` | Adres URL proxy SPICE, np. `http://proxy.example.com:3128` (opcjonalne). Tylko wpisy i administratorzy: ignorowane w sesjach ad hoc od użytkowników niebędących administratorami. Proxy `http://` jest przekazywane do guacd jako adres, na który się rozwiązuje. |
 | Pytaj o dane logowania przy łączeniu | `prompt_credentials` | Pytanie o dane logowania w chwili łączenia zamiast używania zapisanych |
 
 Wpis SPICE bez zapisanego hasła również pyta o dane logowania w chwili łączenia: jego przycisk ma etykietę **Zaloguj...** zamiast **Połącz**. Podane w ten sposób dane logowania są używane tylko w tej sesji i nigdy nie są zapisywane (zob. [Pytanie o dane logowania](integrations.md#credential-prompting)).
@@ -79,14 +79,14 @@ Należy ustawić **Typ** na **Konsola Proxmox VE**.
 
 | Pole | Pole wpisu | Opis |
 |-------|-------------|-------------|
-| Adres URL API PVE | `proxmox_url` | Bazowy adres URL API PVE ze schematem i portem, np. `https://pve.example.internal:8006` (wymagane) |
+| Adres URL API PVE | `proxmox_url` | Bazowy adres URL API PVE ze schematem i portem, np. `https://pve.example.internal:8006` (wymagane). Tylko schemat, host i port: adres URL ze ścieżką, zapytaniem lub nazwą użytkownika jest odrzucany. |
 | Węzeł | `proxmox_node` | Węzeł klastra, na którym działa maszyna wirtualna. Opcjonalne: pozostawienie pustego pola powoduje [automatyczne wykrycie węzła](#node-auto-detection). |
 | ID maszyny wirtualnej | `proxmox_vmid` | ID maszyny wirtualnej QEMU, której konsolę należy otworzyć (wymagane) |
 | ID tokenu | `proxmox_token_id` | ID tokenu API, `user@realm!tokenid`, np. `rustguac@pve!rustguac` |
 | Sekret tokenu | `proxmox_token_secret` | Sekret tokenu API (część UUID), np. `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`. Tylko do zapisu: zob. [Jak przechowywany jest token](#how-the-token-is-stored). |
 | Głębia kolorów | `color_depth` | 8, 16, 24 lub 32 bity. Domyślnie 24 bity. |
 | Monitory | `max_monitors` | Od 1 do 4 w edytorze. System gościa musi obsługiwać więcej niż jeden ekran SPICE (head). Zob. [Wiele monitorów](#multi-monitor). |
-| Weryfikuj certyfikat TLS klastra PVE | `proxmox_verify_tls` | Domyślnie wyłączone. Zob. [Weryfikacja TLS dla Proxmox](#tls-verification-for-proxmox). |
+| Weryfikuj certyfikat TLS klastra PVE | `proxmox_verify_tls` | Domyślnie włączone (wpis bez tego pola weryfikuje). Zob. [Weryfikacja TLS dla Proxmox](#tls-verification-for-proxmox). |
 
 Na liście wpisów kolumna Host pokazuje adres URL API i ID maszyny wirtualnej (`https://pve.example.internal:8006 · VM 100`). Kolumna Użytkownik pokazuje ID tokenu. Wpisy Proxmox nigdy nie pytają o dane logowania: wystarcza im token.
 
@@ -191,14 +191,33 @@ Lista Aktywne sesje pokazuje nazwę hosta sesji Proxmox jako token routingu Prox
 
 ### Weryfikacja TLS dla Proxmox
 
-W przypadku wpisów Proxmox jedno ustawienie, **Weryfikuj certyfikat TLS klastra PVE** (`proxmox_verify_tls`), steruje oboma połączeniami TLS:
+W przypadku wpisów Proxmox jedno ustawienie, **Weryfikuj certyfikat TLS klastra PVE** (`proxmox_verify_tls`), steruje oboma połączeniami TLS. Jest włączone, chyba że wpis (lub żądanie API) ustawia je na `false`:
 
-| | Wyłączone (domyślnie) | Włączone |
-|-|---------------|----|
-| API PVE (`proxmox_url`) | Certyfikat nie jest weryfikowany | Weryfikowany względem systemowego magazynu zaufanych certyfikatów maszyny (lub kontenera), na której działa rustguac |
-| Konsola SPICE | Certyfikat nie jest weryfikowany | Weryfikowany względem CA klastra (`ca`) i przypięty do podmiotu certyfikatu (`host-subject`), obu pochodzących z odpowiedzi `spiceproxy` |
+| | Włączone (domyślnie) | Wyłączone |
+|-|--------------|-----|
+| API PVE (`proxmox_url`) | Weryfikowany względem systemowego magazynu zaufanych certyfikatów maszyny (lub kontenera), na której działa rustguac, oraz `[proxmox] ca_file`, albo akceptowany na podstawie przypiętego odcisku z `[proxmox] tls_fingerprints` | Certyfikat nie jest weryfikowany |
+| Konsola SPICE | Weryfikowany względem CA klastra (`ca`) i przypięty do podmiotu certyfikatu (`host-subject`), obu pochodzących z odpowiedzi `spiceproxy` | Certyfikat nie jest weryfikowany |
 
-Proxmox dostarcza samopodpisany certyfikat klastra. Weryfikację należy pozostawić wyłączoną, chyba że host rustguac ufa CA klastra albo API PVE ma certyfikat od CA, któremu host już ufa.
+Przy wyłączonej weryfikacji token API i bilet konsoli trafiają do każdego, kto odpowie pod adresem API, więc każdy na ścieżce sieciowej między rustguac a klastrem może przechwycić token. rustguac zapisuje ostrzeżenie w logu dla każdej sesji działającej z wyłączoną weryfikacją.
+
+Proxmox dostarcza samopodpisane CA klastra. Jeśli API PVE nie ma certyfikatu od CA, któremu host rustguac już ufa, należy dodać jeden wiersz do `config.toml` (zob. [Sekcja `[proxmox]`](configuration.md#proxmox-section)) i zrestartować rustguac:
+
+```toml
+[proxmox]
+# Albo zaufaj CA klastra (skopiuj /etc/pve/pve-root-ca.pem z dowolnego węzła):
+ca_file = "/etc/rustguac/pve-root-ca.pem"
+# albo przypnij sam certyfikat API (jeden odcisk na adres URL węzła):
+tls_fingerprints = ["AB:CD:...:EF"]
+```
+
+Przy `ca_file` certyfikat API musi zawierać nazwę lub adres użyty w `proxmox_url`. Własne certyfikaty węzłów Proxmox zawierają nazwę węzła, jego FQDN i jego adresy. Przypięty odcisk jest akceptowany niezależnie od nazw i wystawcy certyfikatu; można go znaleźć na węźle w **System > Certificates** albo poleceniem `openssl x509 -in /etc/pve/local/pve-ssl.pem -noout -fingerprint -sha256` na węźle (jeśli zainstalowano własny certyfikat, należy użyć `pveproxy-ssl.pem`). Gdy rustguac odrzuca certyfikat, błąd podaje odcisk tego certyfikatu i te ustawienia; przed przypięciem odcisku należy porównać go z odciskiem węzła.
+
+#### Aktualizacja z wersji 1.17.3 lub wcześniejszej
+
+Weryfikacja była wcześniej domyślnie wyłączona. Teraz jest włączona dla każdej sesji Proxmox, której wpis lub żądanie nie stanowi inaczej:
+
+- Wpisy zapisane w edytorze Połączeń z odznaczonym polem wyboru przechowują `proxmox_verify_tls: false`, więc nadal łączą się bez weryfikacji, z ostrzeżeniem w logu. Pole wyboru należy zaznaczyć, gdy klaster stanie się zaufany.
+- Wpisy utworzone przez API bez tego pola oraz sesje ad hoc przez API bez niego teraz weryfikują certyfikat. Wobec samopodpisanego klastra kończą się błędem `Proxmox node lookup failed: PVE API TLS: the certificate could not be verified ...` (lub `Proxmox SPICE broker failed: ...`), dopóki nie zostanie ustawione `[proxmox] ca_file` lub `tls_fingerprints`.
 
 ## Tunele SSH i hosty pośrednie
 
@@ -208,7 +227,7 @@ Oba typy sesji mogą przechodzić przez łańcuch hostów pośrednich SSH. Łań
 
 **Proxmox VE.** rustguac sam buduje tunele, dwa przez ten sam łańcuch:
 
-1. **API PVE.** rustguac wywołuje `cluster/resources` i `spiceproxy` przez tunel do hosta i portu API (8006, gdy adres URL nie zawiera portu). Tunel kończy się na `127.0.0.1`, z którym nie jest zgodny żaden certyfikat PVE, dlatego rustguac nie weryfikuje certyfikatu API w tym połączeniu, nawet przy włączonej opcji **Weryfikuj**. Zamiast tego chroni je tunel SSH.
+1. **API PVE.** rustguac wywołuje `cluster/resources` i `spiceproxy` przez tunel do hosta i portu API (8006, gdy adres URL nie zawiera portu). Wywołania nadal podają nazwę hosta API, więc certyfikat jest weryfikowany tak samo jak przy połączeniu bezpośrednim (przy włączonej opcji **Weryfikuj**, domyślnie).
 2. **Proxy SPICE.** rustguac tuneluje do hosta i portu proxy zwróconych przez Proxmox (3128, gdy port nie jest podany) i kieruje guacd do lokalnego końca tunelu. Połączenie SPICE TLS przebiega wewnątrz tunelu CONNECT proxy. Przy włączonej opcji **Weryfikuj** certyfikat konsoli jest więc nadal sprawdzany względem CA klastra i podmiotu.
 
 Przy hostach pośrednich nazwę węzła proxy rozwiązuje ostatni bastion, więc tylko bastion musi ją rozwiązywać, a nie host rustguac. Awarie tuneli są zgłaszane jako `Proxmox API tunnel failed: ...` lub `Proxmox SPICE proxy tunnel failed: ...`.
@@ -232,9 +251,11 @@ To, co jest sprawdzane, zależy od tego, kto tworzy sesję:
 | Pierwszy host pośredni | Nie jest sprawdzany | `ssh_allowed_networks` |
 | Wszystko za hostem pośrednim | Nie jest sprawdzane (rozwiązuje to bastion) | Nie jest sprawdzane (rozwiązuje to bastion) |
 
-Klastry Proxmox we wpisach oraz w sesjach tworzonych przez administratorów nie są sprawdzane, ponieważ klastry często znajdują się poza sieciami docelowymi. W przypadku użytkowników niebędących administratorami rustguac sprawdza adres URL API Proxmox i proxy SPICE, ponieważ sam wywołuje API, a guacd łączy się potem z dowolnym proxy wskazanym przez API. Odrzucony cel Proxmox kończy się błędem, który zaczyna się od `Proxmox API: host ...` lub `Proxmox SPICE proxy: host ...` i kończy na `not in the allowed network list` (zob. [Sesje ad hoc tworzone przez użytkowników niebędących administratorami](security.md#ad-hoc-sessions-from-non-admins)).
+Klastry Proxmox we wpisach oraz w sesjach tworzonych przez administratorów nie są sprawdzane względem listy dozwolonych, ponieważ klastry często znajdują się poza sieciami docelowymi; nadal nie mogą być własnym adresem rustguac, `127.0.0.2`. W przypadku użytkowników niebędących administratorami rustguac sprawdza adres URL API Proxmox i proxy SPICE, ponieważ sam wywołuje API, a guacd łączy się potem z dowolnym proxy wskazanym przez API. Każdy adres, na który rozwiązuje się host API, musi mieścić się w `vnc_allowed_networks`. Odrzucony cel Proxmox kończy się błędem, który zaczyna się od `Proxmox API: host ...` lub `Proxmox SPICE proxy: host ...` i kończy na `not in the allowed network list` (zob. [Sesje ad hoc tworzone przez użytkowników niebędących administratorami](security.md#ad-hoc-sessions-from-non-admins)).
 
-Sesje SPICE łączą się z nazwą hosta, a nie z adresem, który przeszedł kontrolę, aby nazwy w certyfikatach TLS nadal się zgadzały. Jeśli ma to znaczenie w danym środowisku, należy używać we wpisach adresów IP.
+rustguac rozwiązuje host API raz i wykonuje wywołania API na ten adres, zachowując nazwę na potrzeby TLS. Nie podąża za przekierowaniami z API i nie używa do tych wywołań `HTTP_PROXY` / `HTTPS_PROXY` ze swojego środowiska. Gdy API odrzuca wywołanie, błąd podaje status HTTP i wskazówkę (dla 401 i 403); własne uzasadnienie PVE trafia do logu rustguac, a nie do osoby, która zażądała sesji.
+
+guacd otrzymuje adres, który przeszedł kontrolę, nigdy nazwę, którą rozwiązywałby ponownie: zawsze dla proxy SPICE, a dla `hostname` SPICE zgodnie z opisem w [Listach dozwolonych sieci](security.md#network-allowlists-ssrf-protection). W sesji ad hoc użytkownika niebędącego administratorem oznacza to, że certyfikat serwera SPICE wystawiony na nazwę wymaga ustawienia **Podmiot certyfikatu** (lub **Ignoruj certyfikat**).
 
 ## Sesje ad hoc przez API
 
@@ -279,12 +300,11 @@ curl -X POST https://rustguac.example.com/api/sessions \
     "proxmox_url": "https://pve.example.internal:8006",
     "proxmox_vmid": 100,
     "proxmox_token_id": "rustguac@pve!rustguac",
-    "proxmox_token_secret": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx",
-    "proxmox_verify_tls": false
+    "proxmox_token_secret": "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
   }'
 ```
 
-`proxmox_node` zostało pominięte, więc rustguac automatycznie wykrywa węzeł. To samo żądanie przez bastion:
+`proxmox_node` zostało pominięte, więc rustguac automatycznie wykrywa węzeł. Certyfikat API jest weryfikowany (zob. [Weryfikacja TLS dla Proxmox](#tls-verification-for-proxmox)). To samo żądanie przez bastion:
 
 ```json
 {
@@ -330,12 +350,15 @@ API zwraca błędy jako `400` z `{"error": "validation error: ..."}`. Log rustgu
 - `VM <id> not found in the cluster (check the VM id, or that the token can see it)`: ID maszyny wirtualnej jest błędne albo token nie ma uprawnienia `VM.Audit` na tej maszynie wirtualnej.
 - `PVE spiceproxy returned HTTP 401` (lub inny status) podczas wyszukiwania: komunikat pochodzi z tego samego typu błędu co wywołanie konsoli, więc może wspominać `spiceproxy`, choć nieudanym wywołaniem było `cluster/resources`. Należy sprawdzić ID tokenu i sekret.
 
-**`Proxmox SPICE broker failed: PVE spiceproxy returned HTTP <code>: <message>`:**
-- Wywołanie `spiceproxy` się nie powiodło. `<message>` to własne wyjaśnienie Proxmox, na przykład błędny węzeł, maszyna wirtualna, która nie działa, ekran nieustawiony na SPICE lub brak uprawnienia `VM.Console`.
+**`Proxmox SPICE broker failed: PVE spiceproxy returned HTTP <code>: <hint>`:**
+- Wywołanie `spiceproxy` się nie powiodło. Błąd podaje status, ze wskazówką dla 401 (token) i 403 (uprawnienia). Własne wyjaśnienie Proxmox (błędny węzeł, maszyna wirtualna, która nie działa, ekran nieustawiony na SPICE, brak uprawnienia `VM.Console`) znajduje się w logu rustguac jako `Proxmox VE API call refused`; nie jest przekazywane wywołującemu, ponieważ odpowiedź mogłaby pochodzić od dowolnej usługi pod tym adresem.
 - Jeśli pole **Węzeł** ustawiono ręcznie, musi ono odpowiadać węzłowi, na którym działa maszyna wirtualna. Pozostawienie go pustego powoduje automatyczne wykrycie węzła.
 
+**`PVE API TLS: the certificate could not be verified ...`:**
+- Opcja **Weryfikuj certyfikat TLS klastra PVE** jest włączona (domyślnie), a rustguac nie ufa certyfikatowi API. Należy ustawić `[proxmox] ca_file` lub `tls_fingerprints` w `config.toml` i zrestartować rustguac; błąd podaje odcisk SHA-256 certyfikatu. Zob. [Weryfikacja TLS dla Proxmox](#tls-verification-for-proxmox).
+
 **`PVE API transport error: ...`:**
-- rustguac nie mógł połączyć się z API PVE. Możliwe przyczyny to błędny host lub port, zapora sieciowa, przekroczenie limitu czasu (10 sekund na połączenie, 15 sekund łącznie) lub błąd TLS. Jeśli opcja **Weryfikuj certyfikat TLS klastra PVE** jest włączona, a host nie ufa CA klastra, należy ją wyłączyć lub zainstalować CA. Zob. [Weryfikacja TLS dla Proxmox](#tls-verification-for-proxmox).
+- rustguac nie mógł połączyć się z API PVE. Możliwe przyczyny to błędny host lub port, zapora sieciowa lub przekroczenie limitu czasu (10 sekund na połączenie, 15 sekund łącznie).
 
 **`PVE spiceproxy response parse error: ...`:**
 - API odpowiedziało, ale bez oczekiwanych pól `host`, `proxy`, `tls-port` lub `password`.

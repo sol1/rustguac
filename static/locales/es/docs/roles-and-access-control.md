@@ -1,5 +1,5 @@
 ---
-source_sha256: 70175572f9265c9c02531ad3c99d8810b5b3e26f31050deb1704a2eb4721d16b
+source_sha256: 0e696a955e008aa51a8ed318efdf639c6020980117e79875cdeeacd89ab1af26
 ---
 
 # Roles y control de acceso
@@ -12,7 +12,7 @@ Cada comprobación en el servidor pide un **permiso**, y un rol es un conjunto d
 |------|------|-------------|
 | **viewer** | `docs.view` | Leer la documentación. Puede iniciar sesión, pero no puede abrir Conexiones. |
 | **operator** | `connections.connect`, `credentials.self` | Abrir Conexiones y conectarse a entradas de las carpetas a las que tiene acceso, y guardar sus propias variables de credenciales. |
-| **poweruser** | `connections.adhoc`, `recordings.view`, `reports.view`, `tokens.self` | Conexiones ad hoc (**Conectar a un host**), grabaciones, informes y sus propios tokens de API. |
+| **poweruser** | `connections.adhoc`, `recordings.view`, `reports.view`, `tokens.self` | Conexiones ad hoc (**Conectar a un host**), grabaciones de sus propias sesiones, informes y sus propios tokens de API. |
 | **admin** | todos los permisos | Todo, incluido cualquier permiso añadido en una versión posterior. |
 
 Los permisos y lo que permiten:
@@ -22,13 +22,13 @@ Los permisos y lo que permiten:
 | `connections.connect` | Ver carpetas y entradas en Conexiones, conectarse a ellas, y listar y finalizar tus propias sesiones y contenedores VDI |
 | `credentials.self` | Guardar tus propias variables de credenciales |
 | `connections.adhoc` | Sesiones ad hoc a cualquier host, enlaces `/api/connect` ad hoc y la comprobación de la clave de host SSH que usan |
-| `recordings.view` | Listar y reproducir grabaciones y registros de terminal |
+| `recordings.view` | Listar y reproducir grabaciones de tus propias sesiones (las de todos si además tienes `sessions.view_all`), y listar registros de terminal |
 | `reports.view` | Informes |
 | `tokens.self` | Crear y revocar tus propios tokens de API |
 | `connections.edit` | Crear, editar, mover, copiar y eliminar entradas y carpetas, y las credenciales predeterminadas de las carpetas. Ve todas las carpetas y se conecta a ellas |
 | `folders.manage_access` | Cambiar quién puede abrir una carpeta (quien tenga este permiso puede darse acceso a cualquier carpeta) |
 | `connections.unrestricted` | Las sesiones ad hoc y por enlace omiten la [política ad hoc](api.md#post-apisessions) |
-| `sessions.view_all` | Ver, obtener la miniatura y finalizar la sesión de cualquiera |
+| `sessions.view_all` | Ver, obtener la miniatura y finalizar la sesión de cualquiera. Con `recordings.view`, también listar y reproducir las grabaciones de cualquiera |
 | `sessions.shadow` | Controlar la sesión de otra persona y ver sus enlaces de compartición |
 | `recordings.delete` | Eliminar grabaciones |
 | `admin.users` | Gestionar usuarios y los tokens de API emitidos para ellos. Crear un token para alguien te permite actuar como esa persona (ver más abajo), así que concédelo solo a quien confiarías para iniciar sesión como cualquier usuario que no tenga más permisos que él |
@@ -45,8 +45,10 @@ Los administradores pueden crear sus propios roles a partir de estos permisos: *
 
 | Plantilla | Permisos | Para |
 |---|---|---|
-| Editor de conexiones | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Gestionar las conexiones de todo el sitio, sin configuración de acceso a carpetas, informes, grabaciones ni administración |
+| Editor de conexiones | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Gestionar las conexiones de todo el sitio, sin configuración de acceso a carpetas, informes, grabaciones ni administración. Consulta la nota de abajo sobre lo que un editor puede alcanzar |
 | Solo conectar | `connections.connect` | Personal externo que solo ve las carpetas que se le asignan y se conecta. Las entradas que usa necesitan credenciales almacenadas o solicitadas, ya que no puede guardar las suyas. |
+
+`connections.edit` es un permiso delicado: un editor no puede leer las contraseñas y claves almacenadas, pero decide adónde se conectan las entradas. Las credenciales predeterminadas de una carpeta se prestan a cualquier entrada de la carpeta que no tenga credenciales propias, incluida una que cree un editor, y una entrada que usa [variables de credenciales](credential-variables.md) envía los valores de cada usuario que se conecta al host que nombra. Un editor que apunta una entrada a un host suyo los recibe. Los secretos almacenados de una entrada no se llevan a un destino nuevo: una actualización hecha por cualquiera que no sea un admin completo y que cambia adónde se conecta una entrada descarta los secretos que omite (consulta [`PUT .../entries/:entry`](api.md)). Las listas de redes permitidas siguen aplicándose a los destinos de las entradas, y la propia dirección de rustguac se rechaza en todas partes. Da `connections.edit` solo a personas a las que confiarías las credenciales que usan las carpetas.
 
 Reglas que mantienen esto seguro:
 
@@ -180,7 +182,9 @@ Con `auto_create_users = false` en `[oidc]`, rustguac no crea cuentas al iniciar
 rustguac add-user --email jsmith@example.com --role operator --name "J Smith"
 ```
 
-Los correos electrónicos se comparan sin distinguir mayúsculas y minúsculas, así que da igual si el proveedor envía `JSmith@Example.com` o `jsmith@example.com`, y dos usuarios no pueden diferenciarse solo en mayúsculas.
+Los correos electrónicos se comparan sin distinguir mayúsculas y minúsculas, así que da igual si el proveedor envía `JSmith@Example.com` o `jsmith@example.com`, y dos usuarios no pueden diferenciarse solo en mayúsculas. La comparación también ignora los caracteres Unicode de aspecto similar: los correos se comparan tras la normalización NFKC y el paso completo a minúsculas de Unicode, así que `ZOË@example.com` y `zoë@example.com`, o un correo escrito con el signo de kelvin (U+212A) en lugar de `k`, son una misma identidad, y se ignoran los espacios al principio y al final. La misma comparación decide los escritorios VDI, los `allowed_users` de las carpetas, la propiedad de las sesiones y los favoritos.
+
+Los usuarios creados antes de la 1.17.4 que ahora son la misma identidad (solo es posible con correos que difieren en mayúsculas no ASCII o en caracteres de aspecto similar) se registran como advertencia al arrancar; elimina o desactiva el que no debería existir.
 
 #### Cómo se asocia un inicio de sesión a un usuario
 
@@ -202,6 +206,18 @@ rustguac reset-oidc-subject --email jsmith@example.com
 
 Se conservan su rol, sus asignaciones de grupo, sus tokens y sus credenciales. Esto solo está en la CLI a propósito: requiere acceso de shell al host de rustguac, y cada uso se escribe en el registro de auditoría de la CLI. El mismo comando arregla el caso de un único usuario cuya cuenta en el proveedor se eliminó y se volvió a crear.
 
+#### Eliminar usuarios
+
+Eliminar un usuario (página Admin, `DELETE /api/users/:email` o `rustguac delete-user`) registra su correo como eliminado. Su directorio personal de VDI y sus variables de credenciales se quedan donde están para que un admin se ocupe de ellos, y algunas carpetas pueden seguir nombrando el correo en `allowed_users`, así que el correo no se entrega sin más a quien se cree después con él:
+
+- Se rechaza crear un usuario con ese correo (o con uno de aspecto similar, ver arriba), desde la página Admin, la API y `rustguac add-user`.
+- Un inicio de sesión OIDC con ese correo no crea una cuenta, ni siquiera con `auto_create_users = true`; la persona ve "No tienes una cuenta aquí", y el log indica que el correo se eliminó. Esto cubre el caso de una organización que da la dirección de un antiguo empleado a otra persona.
+- Un admin completo puede crear el usuario de nuevo a propósito: `rustguac add-user ... --reuse-deleted-identity`, o `"reuse_deleted_identity": true` en `POST /api/users`. El usuario nuevo es una identidad nueva: un nombre de cuenta VDI nuevo (y por tanto un directorio personal nuevo y vacío; el antiguo se queda con su nombre antiguo y nunca se vuelve a entregar), sin variables de credenciales (se guardan con una clave nueva; las antiguas se quedan en Vault para limpiarlas a mano), y los contenedores VDI del usuario eliminado se quitan. Las listas `allowed_users` de carpetas y entradas son configuración del sitio y no se cambian: una carpeta que nombraba el correo también admite al usuario nuevo, así que revísalas. La reutilización se escribe en el registro de auditoría.
+
+Al actualizar a la 1.17.4, los usuarios eliminados antes se registran como eliminados cuando dejaron una cuenta VDI o una sesión en el historial conservado.
+
+Si puede que quieras recuperar a alguien, desactívalo en lugar de eliminarlo: un usuario desactivado conserva su correo, nadie más puede quedárselo, y al activarlo de nuevo se restaura todo.
+
 ## Control de acceso a los endpoints
 
 ### Gestión de sesiones
@@ -221,21 +237,24 @@ Se conservan su rol, sus asignaciones de grupo, sus tokens y sus credenciales. E
 | `GET /api/addressbook/folders/:scope/:folder/entries` | operator | Requiere acceso de grupo a la carpeta |
 | `POST .../entries/:entry/connect` | operator | Crea una sesión a partir de una entrada de conexiones |
 | `POST /api/addressbook/adhoc/connect` | poweruser | Conexión ad hoc descrita como una entrada (Conectar a un host); solo las variables de credenciales propias de quien llama, sin credenciales predeterminadas de carpeta. Funciona sin Vault |
-| `POST /api/addressbook/folders` | admin | Crear carpetas |
+| `POST /api/addressbook/folders` | admin | Crear carpetas. `409` si la carpeta existe; una carpeta existente se cambia con `PUT` |
 | `PUT /api/addressbook/folders/:scope/:folder` | admin | Actualizar la configuración de una carpeta |
 | `DELETE /api/addressbook/folders/:scope/:folder` | admin | Eliminar carpetas |
 | `POST /api/addressbook/folders/:scope/:folder/move` | admin | Mover o renombrar una carpeta con todo lo que contiene. También requiere `folders.manage_access` |
 | `POST .../entries` | admin | Crear entradas. Definir `allowed_groups` / `allowed_users` requiere `folders.manage_access` |
 | `PUT .../entries/:entry` | admin | Actualizar entradas. Cambiar `allowed_groups` / `allowed_users` requiere `folders.manage_access` |
 | `DELETE .../entries/:entry` | admin | Eliminar entradas |
+| `POST .../entries/:entry/move`, `.../copy`, `POST /api/addressbook/bulk`, `PUT .../entries/:entry?move=true` | admin | Mover o copiar entradas con sus credenciales. Llevar credenciales almacenadas a una carpeta con un público más amplio, o a otro ámbito, requiere `folders.manage_access` (consulta [Herencia](#inheritance)) |
 
 ### Grabaciones
 
 | Endpoint | Rol requerido | Notas |
 |----------|--------------|-------|
-| `GET /api/recordings` | operator | Listar grabaciones |
-| `GET /api/recordings/:name` | operator | Descargar/reproducir una grabación |
-| `DELETE /api/recordings/:name` | admin | Eliminar una grabación |
+| `GET /api/recordings` | `recordings.view` | Lista las grabaciones de las propias sesiones de quien llama; las de todos con `sessions.view_all` |
+| `GET /api/recordings/:name`, `.../mp4` | `recordings.view` | Descargar o convertir una que quien llama puede listar; cualquier otra da `404` |
+| `DELETE /api/recordings/:name` | `recordings.delete` | Eliminar una grabación |
+
+Una grabación pertenece al usuario que abrió su sesión, según lo registra su archivo asociado `.meta`. Antes de la 1.17.4, `recordings.view` listaba y reproducía todas las grabaciones, incluidas las de sesiones en carpetas que quien las ve no puede abrir. Un rol personalizado pensado para revisar las grabaciones de todos (un auditor, por ejemplo) ahora necesita también `sessions.view_all`; las grabaciones sin archivo `.meta`, o con uno que no nombra a ningún usuario, solo se muestran con `sessions.view_all`. Los [informes](reports.md) siguen listando todas las sesiones, con un enlace a su grabación que solo se reproduce para quienes pueden verla.
 
 ### Gestión de usuarios
 
@@ -311,6 +330,8 @@ Una subcarpeta creada con `inherit_from_parent: true` (el valor predeterminado p
 
 Mover una carpeta (**mover carpeta** en Conexiones, o [`POST .../move`](api.md#post-apiaddressbookfoldersscopefoldermove-admin)) conserva sus propias reglas, pero una carpeta que hereda adopta el público de su nueva carpeta superior, así que requiere `folders.manage_access` y muestra quién puede abrir la carpeta antes y después del traslado.
 
+Mover o copiar una entrada que almacena credenciales (una contraseña, una clave, un secreto de gateway, de contenedor o de Proxmox, o la contraseña o la clave de un host de salto) sigue la misma idea: sin `folders.manage_access` solo puede ir a una carpeta del mismo ámbito cuyo público no sea más amplio que el de su carpeta actual, es decir, que todo grupo y usuario que admite la carpeta de destino (también por herencia) lo admita también la de origen. Cualquier otra cosa se rechaza con `403` y no se escribe nada. Esto cubre Mover, Clonar, mover y copiar en bloque, y `PUT ...?move=true`. Las entradas sin credenciales almacenadas, y las referencias `$variable` (que son las de cada usuario que se conecta), se mueven libremente. Crear una carpeta nunca cambia una existente (`409`).
+
 Las mismas reglas delimitan las [credenciales predeterminadas de carpeta](credential-variables.md#folder-default-credentials): las credenciales predeterminadas definidas en una carpeta superior solo pasan a una subcarpeta que hereda y no concede grupos ni usuarios propios. Aislar una carpeta, o compartirla con alguien a quien la carpeta superior no incluye, mantiene los secretos de la carpeta superior fuera de ella.
 
 ### Ejemplos
@@ -362,7 +383,7 @@ Con una regla de host y una regla de protocolo que permiten o deniegan cada una 
 
 `sysadmins` ve RDP y la interfaz web, `netops` ve SSH y la interfaz web, y todos los demás que pueden abrir la carpeta solo ven la interfaz web.
 
-Las reglas se comprueban en el servidor en todos los puntos por los que una entrada sale de él: los listados de carpetas, `GET /api/addressbook`, el índice de búsqueda, la lista de variables de credenciales, el endpoint de conexión y `/api/connect`. Un protocolo que un usuario no puede usar se responde como si no existiera. El feed de cambios de la libreta de direcciones solo nombra carpetas, y las sesiones activas, las miniaturas y las grabaciones solo son visibles para el usuario que las abrió (y para los administradores), así que ninguno de ellos muestra un protocolo a quien no podría abrirlo. Las reglas de una entrada o un protocolo solo se muestran a quienes tienen `connections.edit`, las mismas personas que ven los usuarios permitidos de una carpeta.
+Las reglas se comprueban en el servidor en todos los puntos por los que una entrada sale de él: los listados de carpetas, `GET /api/addressbook`, el índice de búsqueda, la lista de variables de credenciales, el endpoint de conexión y `/api/connect`. Un protocolo que un usuario no puede usar se responde como si no existiera. El feed de cambios de la libreta de direcciones solo nombra carpetas, y las sesiones activas, las miniaturas y las grabaciones solo son visibles para el usuario que las abrió (y para `sessions.view_all`, que tienen los administradores), así que ninguno de ellos muestra un protocolo a quien no podría abrirlo. Las reglas de una entrada o un protocolo solo se muestran a quienes tienen `connections.edit`, las mismas personas que ven los usuarios permitidos de una carpeta.
 
 ### Cambiar las reglas de entradas y protocolos
 

@@ -1,5 +1,5 @@
 ---
-source_sha256: 1732feedf6b8773b949add4752275f8a7f2ad15c26b178cacd6511697b12c611
+source_sha256: 5ae116a4caa4f45a36723d385b5b263d396f92429ca5c59e72b04b2cd39e2fc8
 ---
 
 # Sesiones de navegador web
@@ -295,6 +295,8 @@ web_allowed_networks = ["10.0.0.0/8", "172.16.0.0/12"]
 
 En modo contenedor, el proxy de rustguac aplica esto a cada dirección a la que se conecta una página, no solo al host de la URL. En modo host se comprueba una sola vez, para el host de la URL, cuando se inicia la sesión. Consulta [Lista de dominios permitidos](#domain-allowlisting) para la restricción por entrada.
 
+Para navegar por cualquier sitio público basta con `web_allowed_networks = ["0.0.0.0/0", "::/0"]`: una entrada que lo abarca todo no cubre las direcciones de loopback, link-local (incluido el servicio de metadatos de la nube en `169.254.169.254`) ni las no especificadas, así que las páginas no pueden llegar a los servicios de la máquina de rustguac ni a las credenciales de nube de la instancia. Añade esos rangos explícitamente si una sesión los necesita. Consulta [Listas de redes permitidas](security.md#network-allowlists-ssrf-protection).
+
 ### Reconectar tras una desconexión
 
 Cuando el espectador se desconecta (una pestaña cerrada, una caída de la red, un portátil que entra en suspensión), el navegador de la sesión se conserva durante `[web] idle_timeout_mins` minutos, 3 si no se configura. Volver a conectarse a la misma entrada en ese tiempo recupera el mismo navegador: la misma página, con la sesión todavía iniciada, sin recargar nada. Pasado ese tiempo se cierra y se descarta como antes. Esto funciona en ambos modos.
@@ -435,7 +437,7 @@ example.com
 cdn.example.com
 ```
 
-Los subdominios se incluyen automáticamente: añadir `example.com` también permite `*.example.com`. `*.example.com` permite solo los subdominios. En modo host, localhost (`127.0.0.1`) siempre está permitido; en modo contenedor, una URL localhost es la máquina de rustguac y debe permitirse como cualquier otro host.
+Los subdominios se incluyen automáticamente: añadir `example.com` también permite `*.example.com`. `*.example.com` permite solo los subdominios. En modo host, localhost (`127.0.0.1`) siempre está permitido, salvo el rango de puertos de DevTools; en modo contenedor, una URL localhost es la máquina de rustguac y debe permitirse como cualquier otro host.
 
 ### Restricción en dos capas
 
@@ -475,7 +477,7 @@ Un script de inicio de sesión es un ejecutable del servidor que se conecta a la
 ### Cómo funciona
 
 1. La entrada de Conexiones especifica un nombre de archivo `login_script` (p. ej., `portal-login.js`)
-2. Cuando se inicia la sesión, Chromium se lanza con `--remote-debugging-port={cdp_port}`. Al script se le indica dónde encontrarlo: en modo host es el propio Chromium, en `127.0.0.1`; en modo contenedor es un relé en la dirección de loopback propia de rustguac, `127.0.0.2`
+2. Cuando se inicia la sesión, Chromium se lanza con `--remote-debugging-port={cdp_port}`. Al script se le indica dónde encontrarlo: en modo host es el propio Chromium, en `127.0.0.1`; en modo contenedor es un relé en la dirección de loopback propia de rustguac, `127.0.0.2`. En modo host el puerto permanece abierto durante toda la vida del navegador (Chromium no puede cerrarlo), pero el navegador de ninguna sesión puede llegar a él: consulta [Endurecimiento de seguridad de Chromium](#chromium-security-hardening)
 3. Cuando Chromium está listo, rustguac lanza el script como proceso hijo
 4. El script se conecta a Chromium por CDP, realiza la automatización y termina
 5. El usuario ve la automatización en directo (todo ocurre en la pantalla VNC) y toma el control de la sesión autenticada
@@ -759,7 +761,7 @@ Solo el navegador recibe la URL rellenada. La lista de sesiones, la respuesta de
 Las sesiones web admiten [cadenas de túneles SSH de varios saltos](overview.md#ssh-tunnel--jump-hosts) para alcanzar destinos en redes aisladas. Cuando hay hosts de salto configurados, se establece una cadena de túneles SSH a través de los bastiones, y el último salto reenvía al host y al puerto de la URL. Entonces:
 
 - **Modo contenedor:** el navegador mantiene la URL original, y el proxy de rustguac envía al túnel las peticiones para ese host y puerto. El certificado coincide, así que HTTPS funciona sin avisos. Los demás hosts que usa la página no pasan por el túnel; salen directamente, sujetos a las reglas habituales.
-- **Modo host:** la URL se reescribe como `{scheme}://127.0.0.1:{tunnel_port}{path}` antes de pasarla a Chromium. Los destinos HTTPS muestran avisos de certificado, porque el nombre de host cambia a `127.0.0.1`. La lista de sesiones sigue mostrando la URL original.
+- **Modo host:** la URL se reescribe como `{scheme}://127.0.0.2:{tunnel_port}{path}` antes de pasarla a Chromium. Los destinos HTTPS muestran avisos de certificado, porque el nombre de host cambia a `127.0.0.2`. El navegador puede llegar a ese único puerto de `127.0.0.2` y a ningún otro. La lista de sesiones sigue mostrando la URL original.
 
 ## Endurecimiento de seguridad de Chromium
 
@@ -770,6 +772,7 @@ En modo contenedor, la directiva del navegador se escribe para cada sesión y el
 Restricciones principales:
 
 - La interfaz de DevTools está bloqueada por el filtro de URL (`chrome://*` está en URLBlocklist), y las descargas, la impresión y los diálogos de archivos están desactivados
+- `--host-rules` mantiene a todos los navegadores en modo host fuera del rango de puertos de DevTools en el host de loopback (así ninguna sesión puede abrir las DevTools de otro navegador, que el navegador de un script de inicio de sesión mantiene abiertas durante toda su vida) y fuera de la dirección de loopback propia de rustguac, `127.0.0.2`, salvo el túnel de host de salto de la propia sesión
 - No se pueden instalar extensiones
 - Los esquemas de URL peligrosos (`file://`, `chrome://`, `javascript:`) están bloqueados
 - El inicio de sesión en el navegador y la sincronización están desactivados
@@ -940,8 +943,8 @@ Al crear entradas en las conexiones de Vault (interfaz o API), están disponible
 - Comprueba que `chromium_path` y `xvnc_path` en la configuración apuntan a binarios válidos.
 - Asegúrate de que el usuario del sistema `rustguac` tiene un directorio personal real (`/home/rustguac`): sin él, el gestor crashpad de Chromium se bloquea.
 
-**Banner "Controlled by automated test software" (modo host):**
-- Aparece cuando se configura `allowed_domains`, porque se usa `--enable-automation` para suprimir otra barra de información sobre `--host-rules`. El banner es estético y no afecta al funcionamiento.
+**Banner "Controlled by automated test software" o "unsupported command-line flag" (modo host):**
+- Todos los navegadores en modo host se inician con `--host-rules` (consulta [Endurecimiento de seguridad de Chromium](#chromium-security-hardening)), sobre el que Chromium muestra una barra de "unsupported command-line flag"; con `allowed_domains` definido, `--enable-automation` la sustituye por la barra de "automated test software". `CommandLineFlagSecurityWarningsEnabled: false` en la política administrada oculta las dos. Está en la política que instalan el paquete, `install.sh` y la imagen de Docker desde la 1.17.4; añádela a `/etc/chromium/policies/managed/rustguac.json` en una instalación hecha de otra forma. Las barras son estéticas.
 
 **Errores de certificado al usar túneles SSH (modo host):**
-- Es el comportamiento esperado en modo host; el modo contenedor mantiene la URL original. Al usar el túnel, la URL se reescribe como `127.0.0.1:{port}`, que no coincide con el certificado TLS del destino. El usuario puede aceptar el aviso o usar HTTP si el túnel es de confianza.
+- Es el comportamiento esperado en modo host; el modo contenedor mantiene la URL original. Al usar el túnel, la URL se reescribe como `127.0.0.2:{port}`, que no coincide con el certificado TLS del destino. El usuario puede aceptar el aviso o usar HTTP si el túnel es de confianza.

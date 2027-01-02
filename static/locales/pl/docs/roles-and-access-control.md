@@ -1,5 +1,5 @@
 ---
-source_sha256: 70175572f9265c9c02531ad3c99d8810b5b3e26f31050deb1704a2eb4721d16b
+source_sha256: 0e696a955e008aa51a8ed318efdf639c6020980117e79875cdeeacd89ab1af26
 ---
 
 # Role i kontrola dostępu
@@ -12,7 +12,7 @@ Każde sprawdzenie na serwerze wymaga określonego **uprawnienia**, a rola to na
 |------|------|-------------|
 | **viewer** | `docs.view` | Czytanie dokumentacji. Może się zalogować, ale nie może otworzyć strony Połączenia. |
 | **operator** | `connections.connect`, `credentials.self` | Otwieranie strony Połączenia i łączenie się z wpisami w folderach, do których ma dostęp, oraz zapisywanie własnych zmiennych danych logowania. |
-| **poweruser** | `connections.adhoc`, `recordings.view`, `reports.view`, `tokens.self` | Połączenia ad hoc (**Połącz z hostem**), nagrania, raporty i własne tokeny API. |
+| **poweruser** | `connections.adhoc`, `recordings.view`, `reports.view`, `tokens.self` | Połączenia ad hoc (**Połącz z hostem**), nagrania własnych sesji, raporty i własne tokeny API. |
 | **admin** | każde uprawnienie | Wszystko, łącznie z każdym uprawnieniem dodanym w późniejszym wydaniu. |
 
 Uprawnienia i to, na co pozwalają:
@@ -22,13 +22,13 @@ Uprawnienia i to, na co pozwalają:
 | `connections.connect` | Wyświetlanie folderów i wpisów na stronie Połączenia, łączenie się z nimi oraz wyświetlanie i kończenie własnych sesji i kontenerów VDI |
 | `credentials.self` | Zapisywanie własnych zmiennych danych logowania |
 | `connections.adhoc` | Sesje ad hoc do dowolnego hosta, linki ad hoc `/api/connect` oraz używane przez nie sprawdzanie klucza hosta SSH |
-| `recordings.view` | Wyświetlanie listy i odtwarzanie nagrań oraz zapisów terminala |
+| `recordings.view` | Wyświetlanie listy i odtwarzanie nagrań własnych sesji (z `sessions.view_all` także nagrań wszystkich osób) oraz wyświetlanie listy zapisów terminala |
 | `reports.view` | Raporty |
 | `tokens.self` | Tworzenie i unieważnianie własnych tokenów API |
 | `connections.edit` | Tworzenie, edycja, przenoszenie, kopiowanie i usuwanie wpisów i folderów oraz domyślnych danych logowania folderów. Widzi każdy folder i może się z nim łączyć |
 | `folders.manage_access` | Zmiana tego, kto może otworzyć folder (każdy z tym uprawnieniem może sam sobie dać dostęp do dowolnego folderu) |
 | `connections.unrestricted` | Sesje ad hoc i z linków omijają [zasady sesji ad hoc](api.md#post-apisessions) |
-| `sessions.view_all` | Wyświetlanie, miniatury i kończenie sesji dowolnej osoby |
+| `sessions.view_all` | Wyświetlanie, miniatury i kończenie sesji dowolnej osoby. Razem z `recordings.view` także wyświetlanie listy i odtwarzanie nagrań dowolnej osoby |
 | `sessions.shadow` | Sterowanie sesją innej osoby (shadow) i wgląd w jej linki udostępniania |
 | `recordings.delete` | Usuwanie nagrań |
 | `admin.users` | Zarządzanie użytkownikami i wydanymi dla nich tokenami API. Utworzenie tokenu dla kogoś pozwala działać jako ta osoba (patrz niżej), więc należy je nadawać tylko osobom, którym można by powierzyć logowanie się jako dowolny użytkownik mający nie więcej uprawnień niż one |
@@ -45,8 +45,10 @@ Administratorzy mogą tworzyć własne role z tych uprawnień: **Administracja >
 
 | Szablon | Uprawnienia | Dla kogo |
 |---|---|---|
-| Edytor połączeń | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Zarządzanie połączeniami w całym systemie, bez ustawień dostępu do folderów, raportów, nagrań i administracji |
+| Edytor połączeń | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Zarządzanie połączeniami w całym systemie, bez ustawień dostępu do folderów, raportów, nagrań i administracji. Zob. uwagę poniżej o tym, do czego edytor ma dostęp |
 | Tylko łączenie | `connections.connect` | Wykonawcy zewnętrzni, którzy widzą tylko przydzielone im foldery i się łączą. Używane przez nich wpisy potrzebują zapisanych lub wpisywanych na żądanie danych logowania, ponieważ nie mogą zapisywać własnych. |
+
+`connections.edit` to uprawnienie wrażliwe: edytor nie może odczytać zapisanych haseł ani kluczy, ale decyduje, dokąd wpisy się łączą. Domyślne dane logowania folderu są użyczane każdemu wpisowi w folderze, który nie ma własnych danych logowania, także wpisowi utworzonemu przez edytora, a wpis korzystający ze [zmiennych danych logowania](credential-variables.md) wysyła wartości każdego łączącego się użytkownika do wskazanego hosta. Edytor, który skieruje wpis na własny host, otrzyma te dane. Zapisane sekrety wpisu nie są przenoszone na nowy cel: aktualizacja wykonana przez kogokolwiek poza pełnym administratorem, która zmienia miejsce, z którym wpis się łączy, usuwa pominięte w niej sekrety (patrz [`PUT .../entries/:entry`](api.md)). Listy dozwolonych sieci nadal obowiązują dla celów wpisów, a własny adres rustguac jest wszędzie odrzucany. `connections.edit` należy nadawać tylko osobom, którym można powierzyć dane logowania używane przez foldery.
 
 Zasady, które zapewniają bezpieczeństwo:
 
@@ -180,7 +182,9 @@ Przy `auto_create_users = false` w `[oidc]` rustguac nie tworzy kont przy logowa
 rustguac add-user --email jsmith@example.com --role operator --name "J Smith"
 ```
 
-Adresy e-mail są porównywane bez uwzględniania wielkości liter, więc nie ma znaczenia, czy dostawca wysyła `JSmith@Example.com`, czy `jsmith@example.com`, a dwóch użytkowników nie może różnić się tylko wielkością liter.
+Adresy e-mail są porównywane bez uwzględniania wielkości liter, więc nie ma znaczenia, czy dostawca wysyła `JSmith@Example.com`, czy `jsmith@example.com`, a dwóch użytkowników nie może różnić się tylko wielkością liter. Porównanie pomija też znaki Unicode łudząco do siebie podobne: adresy e-mail są porównywane po normalizacji NFKC i pełnej zamianie na małe litery Unicode, więc `ZOË@example.com` i `zoë@example.com`, albo adres zapisany ze znakiem kelwina (U+212A) zamiast `k`, to jedna tożsamość, a otaczające spacje są pomijane. To samo porównanie rozstrzyga o pulpitach VDI, `allowed_users` folderów, własności sesji i ulubionych.
+
+Użytkownicy utworzeni przed 1.17.4, którzy teraz są tą samą tożsamością (możliwe tylko dla adresów różniących się wielkością liter spoza ASCII lub znakami łudząco podobnymi), są zgłaszani w logu jako ostrzeżenie przy starcie; należy usunąć lub wyłączyć tego, który nie powinien istnieć.
 
 #### Jak logowanie jest dopasowywane do użytkownika
 
@@ -202,6 +206,18 @@ rustguac reset-oidc-subject --email jsmith@example.com
 
 Rola, mapowania grup, tokeny i dane logowania użytkownika zostają zachowane. Polecenie jest celowo dostępne tylko w CLI: wymaga dostępu do powłoki na hoście rustguac, a każde użycie jest zapisywane w dzienniku audytu CLI. To samo polecenie naprawia sytuację pojedynczego użytkownika, którego konto u dostawcy zostało usunięte i utworzone ponownie.
 
+#### Usuwanie użytkowników
+
+Usunięcie użytkownika (strona Administracja, `DELETE /api/users/:email` lub `rustguac delete-user`) zapisuje jego adres e-mail jako usunięty. Jego katalog domowy VDI i zmienne danych logowania pozostają na miejscu, aby zajął się nimi administrator, a niektóre foldery mogą nadal wymieniać ten adres w `allowed_users`, więc adres nie jest po prostu przekazywany temu, kto zostanie z nim utworzony jako następny:
+
+- Utworzenie użytkownika z tym adresem e-mail (lub adresem łudząco do niego podobnym, patrz wyżej) jest odrzucane, ze strony Administracja, przez API i przez `rustguac add-user`.
+- Logowanie OIDC z tym adresem e-mail nie tworzy konta, nawet przy `auto_create_users = true`; osoba widzi komunikat „Brak konta w tym systemie”, a log podaje, że adres został usunięty. Obejmuje to sytuację, w której organizacja przydziela adres byłego pracownika komuś innemu.
+- Pełny administrator może celowo utworzyć użytkownika ponownie: `rustguac add-user ... --reuse-deleted-identity` albo `"reuse_deleted_identity": true` w `POST /api/users`. Nowy użytkownik jest nową tożsamością: ma nową nazwę konta VDI (a więc nowy, pusty katalog domowy; stary pozostaje pod starą nazwą i nigdy nie jest ponownie przydzielany), nie ma zmiennych danych logowania (są przechowywane pod nowym kluczem; stare pozostają w Vault do ręcznego usunięcia), a kontenery VDI usuniętego użytkownika są usuwane. Listy `allowed_users` folderów i wpisów są konfiguracją witryny i nie są zmieniane: folder, który wymieniał ten adres, wpuszcza także nowego użytkownika, więc należy je przejrzeć. Ponowne użycie jest zapisywane w dzienniku audytu.
+
+Przy aktualizacji do 1.17.4 wcześniej usunięci użytkownicy są zapisywani jako usunięci, jeśli pozostawili po sobie konto VDI lub sesję w zachowanej historii.
+
+Jeśli ktoś może jeszcze wrócić, lepiej go wyłączyć niż usuwać: wyłączony użytkownik zachowuje swój adres e-mail, nikt inny nie może go przejąć, a ponowne włączenie przywraca wszystko.
+
 ## Kontrola dostępu do endpointów
 
 ### Zarządzanie sesjami
@@ -221,21 +237,24 @@ Rola, mapowania grup, tokeny i dane logowania użytkownika zostają zachowane. P
 | `GET /api/addressbook/folders/:scope/:folder/entries` | operator | Wymaga dostępu grupowego do folderu |
 | `POST .../entries/:entry/connect` | operator | Tworzy sesję z wpisu połączenia |
 | `POST /api/addressbook/adhoc/connect` | poweruser | Połączenie ad hoc opisane jako wpis (Połącz z hostem); tylko własne zmienne danych logowania wywołującego, bez domyślnych danych folderów. Działa bez Vault |
-| `POST /api/addressbook/folders` | admin | Tworzenie folderów |
+| `POST /api/addressbook/folders` | admin | Tworzenie folderów. `409`, jeśli folder istnieje; istniejący folder zmienia się przez `PUT` |
 | `PUT /api/addressbook/folders/:scope/:folder` | admin | Aktualizacja konfiguracji folderu |
 | `DELETE /api/addressbook/folders/:scope/:folder` | admin | Usuwanie folderów |
 | `POST /api/addressbook/folders/:scope/:folder/move` | admin | Przeniesienie lub zmiana nazwy folderu wraz z całą zawartością. Wymaga także `folders.manage_access` |
 | `POST .../entries` | admin | Tworzenie wpisów. Ustawienie `allowed_groups` / `allowed_users` wymaga `folders.manage_access` |
 | `PUT .../entries/:entry` | admin | Aktualizacja wpisów. Zmiana `allowed_groups` / `allowed_users` wymaga `folders.manage_access` |
 | `DELETE .../entries/:entry` | admin | Usuwanie wpisów |
+| `POST .../entries/:entry/move`, `.../copy`, `POST /api/addressbook/bulk`, `PUT .../entries/:entry?move=true` | admin | Przenoszenie lub kopiowanie wpisów wraz z ich danymi logowania. Przeniesienie zapisanych danych logowania do folderu o szerszym gronie odbiorców albo do innego zakresu wymaga `folders.manage_access` (patrz [Dziedziczenie](#inheritance)) |
 
 ### Nagrania
 
 | Endpoint | Wymagana rola | Uwagi |
 |----------|--------------|-------|
-| `GET /api/recordings` | operator | Lista nagrań |
-| `GET /api/recordings/:name` | operator | Pobranie/odtworzenie nagrania |
-| `DELETE /api/recordings/:name` | admin | Usunięcie nagrania |
+| `GET /api/recordings` | `recordings.view` | Lista nagrań własnych sesji wywołującego; z `sessions.view_all` nagrania wszystkich osób |
+| `GET /api/recordings/:name`, `.../mp4` | `recordings.view` | Pobranie lub konwersja nagrania, które wywołujący może zobaczyć na liście; każde inne daje `404` |
+| `DELETE /api/recordings/:name` | `recordings.delete` | Usunięcie nagrania |
+
+Nagranie należy do użytkownika, który otworzył jego sesję, co zapisuje towarzyszący mu plik `.meta`. Przed 1.17.4 `recordings.view` pozwalało wyświetlać i odtwarzać wszystkie nagrania, łącznie z sesjami w folderach, których oglądający nie może otworzyć. Rola niestandardowa przeznaczona do przeglądania nagrań wszystkich osób (na przykład dla audytora) potrzebuje teraz także `sessions.view_all`; nagrania bez pliku `.meta` lub z plikiem, który nie wskazuje użytkownika, są widoczne tylko z `sessions.view_all`. [Raporty](reports.md) nadal wymieniają wszystkie sesje, z linkiem do nagrania, który odtwarza je tylko osobom uprawnionym do jego zobaczenia.
 
 ### Zarządzanie użytkownikami
 
@@ -311,6 +330,8 @@ Podfolder utworzony z `inherit_from_parent: true` (domyślnie dla nowych podfold
 
 Przeniesienie folderu (**przenieś folder** na stronie Połączenia lub [`POST .../move`](api.md#post-apiaddressbookfoldersscopefoldermove-admin)) zachowuje jego własne reguły, ale folder dziedziczący przejmuje odbiorców nowego folderu nadrzędnego, więc wymaga `folders.manage_access` i pokazuje, kto może otworzyć folder przed przeniesieniem i po nim.
 
+Przenoszenie lub kopiowanie wpisu, który przechowuje dane logowania (hasło, klucz, sekret bramy, kontenera lub Proxmox albo hasło lub klucz hosta pośredniczącego), działa na tej samej zasadzie: bez `folders.manage_access` wpis może trafić tylko do folderu w tym samym zakresie, którego grono odbiorców nie jest szersze niż obecnego folderu, czyli każdą grupę i każdego użytkownika, których wpuszcza folder docelowy (także przez dziedziczenie), wpuszcza również folder źródłowy. Wszystko inne jest odrzucane z kodem `403` i nic nie jest zapisywane. Dotyczy to opcji Przenieś i Klonuj, zbiorczego przenoszenia i kopiowania oraz `PUT ...?move=true`. Wpisy bez zapisanych danych logowania oraz odwołania `$variable` (które są własnymi wartościami każdego łączącego się użytkownika) można przenosić swobodnie. Utworzenie folderu nigdy nie zmienia istniejącego (`409`).
+
 Te same reguły ograniczają [domyślne dane logowania folderów](credential-variables.md#folder-default-credentials): wartości domyślne ustawione w folderze nadrzędnym przechodzą tylko do podfolderu, który dziedziczy i nie nadaje dostępu własnym grupom ani użytkownikom. Odizolowanie folderu albo udostępnienie go komukolwiek spoza odbiorców folderu nadrzędnego chroni go przed sekretami folderu nadrzędnego.
 
 ### Przykłady
@@ -362,7 +383,7 @@ Przy regule hosta i regule protokołu, z których każda zezwala użytkownikowi 
 
 `sysadmins` widzą RDP i interfejs webowy, `netops` widzą SSH i interfejs webowy, a wszyscy pozostali, którzy mogą otworzyć folder, widzą tylko interfejs webowy.
 
-Reguły są sprawdzane na serwerze wszędzie tam, gdzie wpis go opuszcza: w listach folderów, `GET /api/addressbook`, indeksie wyszukiwania, liście zmiennych danych logowania, endpoincie łączenia i `/api/connect`. Na zapytanie o protokół, którego użytkownik nie może używać, odpowiedź jest taka, jakby protokół nie istniał. Strumień zmian książki adresowej podaje tylko foldery, a aktywne sesje, miniatury i nagrania widzi tylko użytkownik, który je otworzył (oraz administratorzy), więc żadne z nich nie pokazuje protokołu komuś, kto nie mógłby go otworzyć. Reguły wpisu lub protokołu są pokazywane tylko osobom z `connections.edit`, tym samym, które widzą dozwolonych użytkowników folderu.
+Reguły są sprawdzane na serwerze wszędzie tam, gdzie wpis go opuszcza: w listach folderów, `GET /api/addressbook`, indeksie wyszukiwania, liście zmiennych danych logowania, endpoincie łączenia i `/api/connect`. Na zapytanie o protokół, którego użytkownik nie może używać, odpowiedź jest taka, jakby protokół nie istniał. Strumień zmian książki adresowej podaje tylko foldery, a aktywne sesje, miniatury i nagrania widzi tylko użytkownik, który je otworzył (oraz osoby z `sessions.view_all`, które mają administratorzy), więc żadne z nich nie pokazuje protokołu komuś, kto nie mógłby go otworzyć. Reguły wpisu lub protokołu są pokazywane tylko osobom z `connections.edit`, tym samym, które widzą dozwolonych użytkowników folderu.
 
 ### Zmiana reguł wpisów i protokołów
 

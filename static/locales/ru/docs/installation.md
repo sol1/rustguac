@@ -1,5 +1,5 @@
 ---
-source_sha256: 6f709104fee99cee818316476fa778b30e597e00516a5765551792be0f829ebe
+source_sha256: 71d16e20a5a8b602a2bbbaee280832656765e761d1cece5b003ec12da3fcd491
 ---
 
 # Установка
@@ -152,8 +152,11 @@ docker run -d --name rustguac -p 8089:8089 \
   -v /var/run/docker.sock:/var/run/docker.sock \
   --group-add $(getent group docker | cut -d: -f3) \
   -v /run/rustguac/web:/run/rustguac/web \
+  --ulimit nofile=65536:65536 \
   sol1/rustguac:latest
 ```
+
+`--ulimit` даёт rustguac запас на большое число соединений; см. [Ограничения соединений](security.md#connection-limits).
 
 Тот же образ публикуется и в GitHub Container Registry как `ghcr.io/sol1/rustguac` (начиная с 1.14.5).
 

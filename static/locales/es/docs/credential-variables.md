@@ -1,5 +1,5 @@
 ---
-source_sha256: dd1e8aa225dce1e4fd0eb59affb87a7d87cbc9d2eae678753dcffb3962821277
+source_sha256: 758355f63d6928cb590feda753114345fb72530036f20f519425ef3b8637d929
 ---
 
 # Variables de credenciales
@@ -54,10 +54,10 @@ Las variables de credenciales se expanden al conectar en los siguientes campos d
 | `password` | SSH, RDP, VNC, Web | Contraseña de autenticación en el destino |
 | `domain` | RDP | Dominio AD/Windows |
 | `private_key` | SSH | Contenido de la clave privada SSH |
-| `container_username` | VDI | Nombre de usuario para iniciar sesión en el contenedor VDI (solo si está definido en la entrada; si no, se deriva automáticamente de la identidad del operador) |
-| `container_password` | VDI | Contraseña para iniciar sesión en el contenedor VDI (solo si está definida en la entrada; si no, se genera de forma efímera) |
 
-Las entradas VDI que derivan las credenciales automáticamente (lo predeterminado para imágenes que respetan `VDI_USERNAME`/`VDI_PASSWORD`) no necesitan variables de credenciales. Solo se aplican cuando un admin ha definido valores explícitos de `container_username` / `container_password` para una imagen con una cuenta integrada.
+Las entradas VDI no pueden usar variables de credenciales: `container_username` y `container_password` son fijos en la entrada o se derivan por usuario, y una entrada con una `$variable` en cualquiera de los dos se rechaza al conectar. El nombre de cuenta elige el contenedor y el directorio personal, así que una variable permitiría a cualquier operador nombrar la cuenta de otro usuario, o `root` (consulta [Patrón B de VDI](vdi.md#pattern-b-baked-in-account-for-images-with-fixed-credentials)).
+
+Tus valores se envían al host que nombra la entrada cuando te conectas, así que solo están tan seguros como lo sean las personas que pueden editar esa entrada: cualquiera con `connections.edit` (o con acceso de escritura a la ruta de Vault) decide adónde se conecta una entrada. Reserva las variables para credenciales que escribirías igualmente en ese host, y da `connections.edit` solo a personas a las que confiarías esas credenciales (consulta [Roles y control de acceso](roles-and-access-control.md)).
 
 ### Conexiones ad hoc
 
@@ -150,6 +150,8 @@ Casos que conviene conocer:
 ### Eliminar un usuario
 
 Las variables de credenciales están en Vault, que pueden compartir otras instancias de rustguac, así que eliminar un usuario (desde la página Admin, la API o `rustguac delete-user`) no las elimina. Un admin borra `users/<key>` (y la clave antigua del usuario, si ningún otro usuario la sigue usando) a mano cuando el usuario ya no esté en ninguna instancia. `rustguac delete-user` muestra la clave.
+
+Un usuario creado de nuevo con el correo de un usuario eliminado (lo que requiere un admin completo, consulta [Eliminar usuarios](roles-and-access-control.md#deleting-users)) recibe una clave nueva, `users/<key>~r<id>`, de modo que las variables de credenciales del usuario eliminado nunca son suyas.
 
 ### Política de Vault necesaria
 

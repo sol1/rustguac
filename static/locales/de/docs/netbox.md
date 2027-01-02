@@ -1,5 +1,5 @@
 ---
-source_sha256: 96bd0de4bd9910086f156eccbf5aed16892244d5ba254957ac11f9bf178a0aff
+source_sha256: 818bb1627e71928c7b53eccfd557846eb908af02546b88453dc3e2c75ae8d9ee
 ---
 
 # NetBox-Integration
@@ -179,7 +179,7 @@ Verwenden Sie **Conditions** der Event Rule, um nur die gewünschten Geräte zu 
 
      `PUT` legt den Eintrag beim ersten Auftreten an und aktualisiert ihn danach, wobei ein Passwort oder Schlüssel, das bzw. den jemand inzwischen in Vault am Eintrag hinterlegt hat, erhalten bleibt (NetBox enthält keine Secrets, daher sendet der Webhook auch nie welche). `external_id` ist die NetBox-ID des Geräts, mit einem Präfix versehen, damit ein Gerät und eine virtuelle Maschine mit derselben numerischen ID nicht kollidieren; anhand dieses Werts wird der Eintrag fortan zugeordnet, sodass eine Umbenennung des Geräts in NetBox hier eine Umbenennung ist und kein zweiter Eintrag neben einem verwaisten.
 
-     `?move=true` ist wichtig, wenn der Ordner aus dem Gerät berechnet wird, zum Beispiel ein Ordner pro Mandant: `.../folders/shared/{{ data.tenant.slug }}/entries/{{ data.name | lower }}?move=true`. Wechselt ein Gerät den Mandanten, wird der Eintrag mit seiner `external_id` im Ordner des alten Mandanten gefunden und durch dieselbe serverseitige Verschiebung wie auf der Seite Verbindungen in den neuen verschoben, sodass Passwort, Schlüssel und Anmeldedaten-Variablen mitkommen; danach wird die Aktualisierung angewendet. Einträge, die in anderen Ordnern lediglich denselben Namen wie das Gerät tragen (zwei Mandanten können jeweils ein `fw01` haben), werden nie angefasst. Die vollständigen Regeln und Antworten finden Sie unter [`PUT .../entries/:entry`](api.md#put-apiaddressbookfoldersscopefolderentriesentry-admin).
+     `?move=true` ist wichtig, wenn der Ordner aus dem Gerät berechnet wird, zum Beispiel ein Ordner pro Mandant: `.../folders/shared/{{ data.tenant.slug }}/entries/{{ data.name | lower }}?move=true`. Wechselt ein Gerät den Mandanten, wird der Eintrag mit seiner `external_id` im Ordner des alten Mandanten gefunden und durch dieselbe serverseitige Verschiebung wie auf der Seite Verbindungen in den neuen verschoben, sodass Passwort, Schlüssel und Anmeldedaten-Variablen mitkommen; danach wird die Aktualisierung angewendet. Einträge, die in anderen Ordnern lediglich denselben Namen wie das Gerät tragen (zwei Mandanten können jeweils ein `fw01` haben), werden nie angefasst. Gespeicherte Anmeldedaten in einen Ordner mit einem anderen Personenkreis zu verschieben erfordert `folders.manage_access`, das der Admin-API-Schlüssel hat; ein Schlüssel mit einer engeren Rolle erhält für eine solche Verschiebung `403`, und nichts ändert sich. Die vollständigen Regeln und Antworten finden Sie unter [`PUT .../entries/:entry`](api.md#put-apiaddressbookfoldersscopefolderentriesentry-admin).
 
      Bei einem Ordner pro Mandant legen Sie zuerst den Ordner jedes Mandanten an (siehe [Ordner einrichten](#folder-setup)). Der Webhook schreibt zwar auch in einen Ordner ohne Einstellungen, aber nur Administratoren können ihn sehen, bis er eine Liste `allowed_groups` oder `allowed_users` hat.
 

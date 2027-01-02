@@ -1,5 +1,5 @@
 ---
-source_sha256: 24d94c2a17c842b3eb65076181f4fc6a5c34e61fa1d98167b41b1c107afd0c91
+source_sha256: b03ad4011127e8220565e1f6c172c693259df68103c62b827364b1630da9818a
 ---
 
 # Dokumentacja konfiguracji
@@ -22,6 +22,7 @@ W pliku `config.example.toml` znajduje się w pełni skomentowany wzorzec.
 | `static_path` | `./static` | Katalog statycznych plików webowych |
 | `db_path` | `./rustguac.db` | Ścieżka bazy danych SQLite |
 | `site_title` | `rustguac` | Tytuł karty przeglądarki i nagłówka strony |
+| `http_header_timeout_secs` | `30` | Liczba sekund, w ciągu których połączenie musi przesłać kompletny nagłówek żądania (pierwszego, a na połączeniu utrzymywanym także każdego kolejnego), zanim rustguac je zamknie. Nie dotyczy sesji WebSocket. Zob. [Limity połączeń](security.md#connection-limits) |
 
 ## Limity czasu sesji
 
@@ -60,6 +61,8 @@ Zakresy CIDR określające, z którymi hostami sesje mogą się łączyć. Wszys
 | `rdp_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Dozwolone cele RDP |
 | `vnc_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Dozwolone cele VNC i SPICE (a także API Proxmox VE i hosty proxy SPICE przy użyciu ad hoc przez osoby niebędące administratorami; zob. [SPICE i Proxmox VE](spice-and-proxmox.md#network-allowlists)) |
 | `web_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Dozwolone cele sesji webowych. Tryb kontenerowy: proxy rustguac sprawdza każdy adres, z którym łączy się strona. Tryb hosta: sprawdzany jest host z adresu URL przy starcie sesji. |
+
+Pozycja obejmująca wszystko (`0.0.0.0/0`, `::/0`) nie obejmuje adresów loopback, link-local (w tym usługi metadanych chmury pod `169.254.169.254`) ani adresów nieokreślonych; jeśli sesja ich potrzebuje, trzeba je wymienić jawnie. Adresy IPv6 mapowane na IPv4 są sprawdzane jako IPv4, więc `::/0` nie dopuszcza IPv4. `127.0.0.2` nigdy nie jest dozwolony. Zob. [Listy dozwolonych sieci](security.md#network-allowlists-ssrf-protection), w tym uwagę o aktualizacji z wersji 1.17.3 lub wcześniejszej.
 
 ## Zaufane proxy
 
@@ -253,6 +256,22 @@ Wartości domyślne specyficzne dla RDP i zasady administracyjne.
 | `allow_printing` | `false` | Zezwala na przekierowanie drukarki RDP. Zadania drukowania dostarczają zdalne dane do przeglądarki, dlatego ta kontrolowana przez administratora zasada obowiązuje nawet wtedy, gdy pobieranie plików jest wyłączone. |
 | `printing_method` | `download` | Jak przeglądarka obsługuje pliki PDF do wydruku: `download` zapisuje PDF jako plik; `trigger_print` otwiera lokalne okno drukowania przeglądarki. To drugie dodaje zezwolenie na ramkę `blob:` wyłącznie na stronach klienta z włączonym drukowaniem. |
 
+## Sekcja `[proxmox]`
+
+Jak rustguac ufa certyfikatowi API Proxmox VE. Sesje Proxmox weryfikują go, chyba że wpis lub żądanie ustawia `proxmox_verify_tls = false`. Proxmox dostarcza samopodpisane CA klastra, więc klaster, którego certyfikat API nie pochodzi od CA już zaufanego na maszynie z rustguac, potrzebuje jednego z tych wierszy. Zob. [Weryfikacja TLS dla Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox).
+
+| Klucz | Domyślnie | Opis |
+|-----|---------|-------------|
+| `ca_file` | brak | Plik PEM z certyfikatami CA zaufanymi obok systemowych, np. kopia `/etc/pve/pve-root-ca.pem` z węzła. Certyfikat API nadal musi zawierać nazwę hosta (lub adres) użytą w `proxmox_url`. |
+| `tls_fingerprints` | `[]` | Odciski SHA-256 certyfikatów API akceptowanych takimi, jakie są, niezależnie od wystawcy i nazw, np. `["AB:CD:...:EF"]` (dwukropki opcjonalne). Po jednym na węzeł, gdy `proxmox_url` wskazuje różne węzły. |
+
+```toml
+[proxmox]
+ca_file = "/etc/rustguac/pve-root-ca.pem"
+# lub
+tls_fingerprints = ["AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89:AB:CD:EF:01:23:45:67:89"]
+```
+
 ## Sekcja `[theme]`
 
 Dostosowuje wygląd interfejsu: bazowy motyw, poszczególne kolory i logo. Wszystkie pola są opcjonalne. Minimalny przykład:
@@ -397,8 +416,9 @@ tle za pomocą `guacenc`, dostarczanego razem z guacamole-server, a plik
 zostaje pobrany, gdy będzie gotowy. Konwersja długiej sesji trwa chwilę, więc do tego czasu
 przycisk pokazuje **konwertowanie…**.
 
-- Plik MP4 mogą pobrać te same osoby, które mogą pobrać nagranie (poweruser
-  i admin).
+- Plik MP4 mogą pobrać te same osoby, które mogą pobrać nagranie: użytkownik,
+  który otworzył sesję, oraz administratorzy (zob.
+  [Nagrania](roles-and-access-control.md#recordings)).
 - Nagranie, którego sesja nadal trwa, nie jest konwertowane, ponieważ
   plik nie jest jeszcze ukończony.
 - Przekonwertowane pliki są przechowywane w `mp4_cache_path` przez `mp4_cache_hours`, więc
@@ -522,7 +542,11 @@ Włącza sesje VDI (Virtual Desktop Infrastructure) z użyciem kontenerów Docke
 | `container_hook_script` | string | *(brak)* | Opcjonalny skrypt zaczepu (hook) kontenera VDI. Wywoływany jako `<script> up <port> <container_id> <container_name>` przed sprawdzeniem gotowości i `<script> down <port> <container_id> <container_name>` przed usunięciem. |
 | `container_hook_timeout_secs` | integer | `10` | Liczba sekund oczekiwania na skrypt zaczepu kontenera VDI. |
 | `idle_timeout_mins` | integer | `60` | Przez ile minut kontener pozostaje po rozłączeniu ostatniej sesji. 0 = usuwany natychmiast. |
-| `allowed_images` | list | `[]` | Dozwolone obrazy Docker (dokładne dopasowanie). Pusta lista = wszystkie dozwolone. |
+| `allowed_images` | list | `[]` | Dozwolone obrazy Docker (dokładne dopasowanie). Pusta lista = wszystkie dozwolone dla wpisów i administratorów; sesja ad hoc użytkownika niebędącego administratorem może wybrać tylko obraz z listy, w przeciwnym razie dostaje `default_image`. |
+| `default_image` | string | *(brak)* | Obraz dla sesji VDI ad hoc, która nie wskazuje obrazu z `allowed_images`, oraz dla wpisu bez `container_image`. Gdy żadne z nich nie jest ustawione, użytkownicy niebędący administratorami nie mogą uruchamiać VDI ad hoc. Zob. [Sesje VDI ad hoc](vdi.md#ad-hoc-vdi-sessions). |
+| `pids_limit` | integer | `4096` | Maksymalna liczba procesów i wątków na kontener VDI. 0 = bez limitu. |
+| `no_new_privileges` | bool | `true` | Uruchamia kontenery VDI z `no-new-privileges` (programy z bitem set-user-ID, takie jak `sudo`, nic nie zyskują). Dla obrazów, których użytkownicy potrzebują `sudo`, należy ustawić `false`. |
+| `cap_add` | list | `[]` | Dodatkowe uprawnienia (capabilities) Linuksa dla kontenerów VDI, ponad ograniczony zestaw opisany w [Utwardzaniu kontenerów](vdi.md#container-hardening). |
 | `home_base` | string | *(brak)* | Katalog bazowy na trwałe katalogi domowe użytkowników. Każdy użytkownik otrzymuje zamontowany w kontenerze katalog `{home_base}/{username}`, nazwany według jego [nazwy konta VDI](vdi.md#account-names). |
 
 ```toml
@@ -535,6 +559,7 @@ idle_timeout_mins = 60
 # container_hook_timeout_secs = 10
 home_base = "/vdi-homes"
 # allowed_images = ["myregistry/desktop:latest"]
+# default_image = "myregistry/desktop:latest"
 ```
 
 ## Zmienne środowiskowe

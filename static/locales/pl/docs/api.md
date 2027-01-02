@@ -1,5 +1,5 @@
 ---
-source_sha256: 72f83a9b5d21b1e4ccf5511b12bb04c0d862fc24c096270662ca45152b8ba8ff
+source_sha256: 9cdcc1fea0e38591f901ba186780a57bee4c990aa748e887cada2b633f6a60ea
 ---
 
 # Dokumentacja API
@@ -122,6 +122,8 @@ Odpowiedź zawiera klucz publiczny w polu `banner_text`. Połączenie SSH jest o
 ```
 
 `gateway_port` ma domyślnie wartość 443. Gdy skonfigurowano bramę, cel RDP jest rozwiązywany po stronie bramy, więc rustguac nie rozwiązuje wewnętrznego celu ani nie sprawdza go względem swojej lokalnej listy dozwolonych adresów RDP. Sama brama musi przy każdej sesji rozwiązywać się na adres mieszczący się w `rdp_allowed_networks`. Sesje ad hoc objęte ograniczeniami przypinają połączenie z bramą do adresu IP, który przeszedł kontrolę; FreeRDP sprawdza wtedy certyfikat bramy względem tego adresu IP, więc weryfikacja nazwy w certyfikacie może się nie powieść, o ile nie włączono `ignore_cert`. Zapisane wpisy i sesje administratorów zachowują nazwę hosta bramy na potrzeby weryfikacji certyfikatu. RD Gateway nie można obecnie łączyć z hostami pośredniczącymi SSH (jump hosts).
+
+Bez bramy i hostów pośredniczących to samo dotyczy samego celu RDP i SPICE: sesje ad hoc od użytkowników niebędących administratorami łączą się z adresem IP, który przeszedł kontrolę listy dozwolonych adresów, więc certyfikat wystawiony na nazwę wymaga `ignore_cert` (lub, dla SPICE, `spice_cert_subject`), a `auth_pkg` `kerberos` jest odrzucane dla celu podanego nazwą. Zapisane wpisy i sesje administratorów zachowują nazwę, gdy każdy adres, na który się ona rozwiązuje, jest dozwolony. Zob. [Listy dozwolonych sieci](security.md#network-allowlists-ssrf-protection).
 
 **Sesja RDP z Kerberos NLA:**
 
@@ -249,7 +251,7 @@ Tablica `jump_hosts` definiuje uporządkowany łańcuch przeskoków przez bastio
 | `rdp_console` | boolean | RDP | Łączy z sesją konsoli (administracyjną), jak `mstsc /admin`. Pomija też równoważenie obciążenia RD Connection Broker |
 | `rdp_resize_method` | string | RDP | Co robi zmiana rozmiaru okna przeglądarki: `display-update` (domyślnie) zmienia rozmiar w miejscu, `reconnect` łączy ponownie w nowym rozmiarze, `none` zachowuje rozmiar zdalny (dla serwerów takich jak GNOME Remote Desktop, które kończą sesję przy zmianie rozmiaru) |
 | `auth_pkg` | string | RDP | Pakiet uwierzytelniania NLA: `kerberos`, `ntlm` lub pusty (negocjacja) |
-| `kdc_url` | string | RDP | URL Kerberos KDC lub KDC Proxy |
+| `kdc_url` | string | RDP | URL Kerberos KDC lub KDC Proxy. Ignorowane w sesjach ad hoc od użytkowników niebędących administratorami |
 | `kerberos_cache` | string | RDP | Ścieżka do pamięci podręcznej poświadczeń Kerberos (zaawansowane) |
 | `color_depth` | integer | RDP | Głębia kolorów w bitach (8, 16, 24, 32) |
 | `vnc_resize` | boolean | VNC | Prosi serwer VNC o dopasowanie rozmiaru ekranu do okna przeglądarki (domyślnie `false`: ekran jest skalowany do okna). Tylko dla serwerów z własnym ekranem wirtualnym (TigerVNC, Xvnc); fizyczna konsola, jak UltraVNC, RealVNC czy x11vnc, nie może zmienić rozmiaru, a sesja po takiej prośbie się zawiesza. |
@@ -301,7 +303,7 @@ Tablica `jump_hosts` definiuje uporządkowany łańcuch przeskoków przez bastio
 | `spice_tls_port` | integer | Port TLS, gdy różni się od `port` (domyślnie `port`) |
 | `spice_ca_cert` | string | Certyfikat CA w formacie PEM do weryfikacji TLS |
 | `spice_cert_subject` | string | Oczekiwany podmiot (subject) certyfikatu TLS |
-| `spice_proxy` | string | URL proxy SPICE, np. `http://host:3128` |
+| `spice_proxy` | string | URL proxy SPICE, np. `http://host:3128`. Ignorowane w sesjach ad hoc od użytkowników niebędących administratorami |
 | `ignore_cert` | boolean | Akceptuje dowolny certyfikat TLS (niebezpieczne) |
 | `color_depth` | integer | Głębia kolorów w bitach |
 
@@ -309,12 +311,12 @@ Tablica `jump_hosts` definiuje uporządkowany łańcuch przeskoków przez bastio
 
 | Pole | Typ | Opis |
 |-------|------|-------------|
-| `proxmox_url` | string | Bazowy URL API PVE ze schematem i portem, np. `https://pve.example.com:8006` (wymagane) |
+| `proxmox_url` | string | Bazowy URL API PVE ze schematem i portem, np. `https://pve.example.com:8006` (wymagane). Tylko schemat, host i port; ścieżka, zapytanie lub nazwa użytkownika są odrzucane |
 | `proxmox_vmid` | integer | Identyfikator maszyny wirtualnej, której konsolę należy otworzyć (wymagane) |
 | `proxmox_node` | string | Węzeł klastra, na którym działa maszyna wirtualna. Opcjonalne: pozostawione puste jest ustalane automatycznie na podstawie identyfikatora VM (przez `/cluster/resources`) |
 | `proxmox_token_id` | string | Identyfikator tokenu API w formacie `user@realm!tokenname` |
 | `proxmox_token_secret` | string | Sekret tokenu API (część będąca UUID) |
-| `proxmox_verify_tls` | boolean | Weryfikuje certyfikat TLS PVE / proxy SPICE (domyślnie false; PVE dostarcza samopodpisany certyfikat klastra) |
+| `proxmox_verify_tls` | boolean | Weryfikuje certyfikat TLS PVE / proxy SPICE (domyślnie true). Samopodpisanemu klastrowi należy zaufać przez `[proxmox] ca_file` lub `tls_fingerprints` w `config.toml`, zamiast ustawiać tu false; zob. [Weryfikacja TLS dla Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox) |
 
 Token potrzebuje uprawnienia `VM.Console` (oraz `VM.Audit` do automatycznego wykrywania węzła) na docelowej maszynie wirtualnej. Przy połączeniu rustguac wywołuje API PVE `spiceproxy`, aby pobrać jednorazowy bilet SPICE, więc poza tokenem nie jest przechowywane nic wrażliwego. Przebieg połączenia, opcje TLS i rozwiązywanie problemów opisano w [Sesje SPICE i Proxmox VE](spice-and-proxmox.md).
 
@@ -454,11 +456,11 @@ Aby zbudować własnego klienta, należy otworzyć WebSocket pod `ws_url` z podp
 
 ### `GET /api/recordings`
 
-Wyświetla listę wszystkich plików nagrań. Wymaga roli **poweruser** lub wyższej. Gdy na serwerze dostępna jest konwersja do MP4, każde nagranie ma pole `mp4` ze stanem swojego pliku MP4 (zob. niżej); bez niej pole jest pomijane.
+Wyświetla listę nagrań, które wywołujący może zobaczyć. Wymaga `recordings.view` (poweruser i wyżej). Nagranie jest widoczne dla użytkownika, który otworzył jego sesję (`user` w pliku towarzyszącym `.meta`), oraz dla wywołujących z `sessions.view_all` (administratorzy), którzy widzą wszystkie nagrania. Nagranie utworzone dla osoby dołączającej przez link udostępniania lub token shadow (`<session id>.<n>.guac`) należy, tak jak nagranie główne, do właściciela sesji i ma pole `joiner` wskazujące, kto dołączył; zob. [Bezpieczeństwo: sesje współdzielone](security.md#shared-sessions). Gdy na serwerze dostępna jest konwersja do MP4, każde nagranie ma pole `mp4` ze stanem swojego pliku MP4 (zob. niżej); bez niej pole jest pomijane.
 
 ### `GET /api/recordings/:name`
 
-Udostępnia plik nagrania do odtworzenia. Wymaga roli **poweruser** lub wyższej. Nazwa pliku jest sprawdzana pod kątem przechodzenia po ścieżkach (path traversal).
+Udostępnia plik nagrania do odtworzenia. Dostęp taki sam jak dla listy: nagranie, którego wywołujący nie może zobaczyć, daje `404`, tak samo jak nagranie, które nie istnieje. Nazwa pliku jest sprawdzana pod kątem przechodzenia po ścieżkach (path traversal).
 
 ### `POST /api/recordings/:name/mp4`
 
@@ -490,7 +492,9 @@ Dodaje użytkownika przed jego pierwszym logowaniem przez OIDC; tylko w ten spos
 { "email": "jsmith@example.com", "role": "operator", "name": "J Smith" }
 ```
 
-`role` to nazwa dowolnej istniejącej roli, wbudowanej (`admin`, `poweruser`, `operator`, `viewer`) lub [niestandardowej](roles-and-access-control.md#custom-roles); `name` jest opcjonalne i przy logowaniu zastępowane nazwą od dostawcy. Adres e-mail musi zawierać `@`, mieć najwyżej 254 znaki i nie zawierać spacji ani znaków sterujących; nazwa najwyżej 200 znaków. Odpowiedzi: `201` z danymi użytkownika; `400` dla nieprawidłowego adresu e-mail, nazwy lub roli (`unknown role`, jeśli żadna rola nie ma takiej nazwy); `403`, jeśli rola nadaje uprawnienia, których wywołujący nie ma; `409`, jeśli użytkownik z tym adresem e-mail już istnieje, bez rozróżniania wielkości liter. Zob. [Jak logowanie jest dopasowywane do użytkownika](roles-and-access-control.md#how-a-login-is-matched-to-a-user).
+`role` to nazwa dowolnej istniejącej roli, wbudowanej (`admin`, `poweruser`, `operator`, `viewer`) lub [niestandardowej](roles-and-access-control.md#custom-roles); `name` jest opcjonalne i przy logowaniu zastępowane nazwą od dostawcy. Adres e-mail musi zawierać `@`, mieć najwyżej 254 znaki i nie zawierać spacji ani znaków sterujących; nazwa najwyżej 200 znaków. Odpowiedzi: `201` z danymi użytkownika; `400` dla nieprawidłowego adresu e-mail, nazwy lub roli (`unknown role`, jeśli żadna rola nie ma takiej nazwy); `403`, jeśli rola nadaje uprawnienia, których wywołujący nie ma; `409`, jeśli użytkownik z tym adresem e-mail już istnieje, bez rozróżniania wielkości liter i znaków łudząco podobnych. Zob. [Jak logowanie jest dopasowywane do użytkownika](roles-and-access-control.md#how-a-login-is-matched-to-a-user).
+
+Adres e-mail, którego użytkownik został usunięty, daje `409` z `"deleted": true` (zob. [Usuwanie użytkowników](roles-and-access-control.md#deleting-users)). Pełny administrator (ze wszystkimi uprawnieniami) może go utworzyć ponownie, dodając `"reuse_deleted_identity": true`; każdy inny otrzymuje za tę flagę `403`. Nowy użytkownik jest nową tożsamością, a odpowiedź `201` zawiera `warning` z przypomnieniem, by przejrzeć foldery i wpisy, których `allowed_users` wymienia ten adres e-mail.
 
 ### `PUT /api/users/:email/role`
 
@@ -506,7 +510,7 @@ Ustawia rolę użytkownika.
 
 ### `DELETE /api/users/:email`
 
-Usuwa użytkownika. Jego [zmienne danych logowania](credential-variables.md#deleting-a-user) pozostają w Vault, które mogą współdzielić inne instancje; administrator usuwa je ręcznie.
+Usuwa użytkownika. Jego [zmienne danych logowania](credential-variables.md#deleting-a-user) pozostają w Vault, które mogą współdzielić inne instancje; administrator usuwa je ręcznie. Adres e-mail zostaje zapisany jako usunięty, więc nie można go utworzyć ponownie (przez administratora, CLI ani logowanie OIDC) bez `reuse_deleted_identity` (zob. [Usuwanie użytkowników](roles-and-access-control.md#deleting-users)).
 
 ### `POST /api/users/:email/disable`
 
@@ -673,6 +677,8 @@ Tworzy folder.
 - `allowed_users` (opcjonalne): adresy e-mail logowania pojedynczych użytkowników, którzy widzą folder. Nie muszą się jeszcze logować. Do 500 na folder; puste pozycje i powtórzenia (bez rozróżniania wielkości liter) są pomijane, a pozycja zawierająca spacje lub znaki sterujące jest odrzucana z kodem `400`.
 - Gdy obie listy są puste, folder jest dostępny tylko dla administratorów. Zob. [Kontrola dostępu do folderów](roles-and-access-control.md#folder-access-control).
 - `display_name` (opcjonalne): tytuł wyświetlany nad nazwą folderu w Połączeniach i w wynikach wyszukiwania, na przykład pełna nazwa klienta nad krótkim kluczem folderu. Nazwa folderu pozostaje kluczem używanym w ścieżkach i w API. Gdy jest pusty, nie trafia do zapisanej konfiguracji.
+- Tylko tworzenie: jeśli folder o tej nazwie już istnieje, odpowiedzią jest `409` i nic nie jest zmieniane, niezależnie od tego, kto pyta. Istniejący folder zmienia się przez `PUT`.
+- Bez `folders.manage_access` listy dostępu muszą być puste, a podfolder dziedziczy dostęp folderu nadrzędnego. Ścieżka, która zawiera już wpisy, ale nigdy nie została utworzona jako folder, nie jest dostępna dla nikogo, więc utworzenie jej jako podfolderu (co otworzyłoby te wpisy dla użytkowników folderu nadrzędnego) jest odrzucane z kodem `403`, chyba że wywołujący ma `folders.manage_access`.
 
 ### `PUT /api/addressbook/folders/:scope/:folder` (admin)
 
@@ -824,7 +830,7 @@ Wpis może zamiast pojedynczego `type` wymieniać kilka protokołów dla jednego
 
 ### `PUT /api/addressbook/folders/:scope/:folder/entries/:entry` (admin)
 
-Aktualizuje wpis połączenia albo tworzy go, jeśli w folderze nie ma wpisu o tej nazwie. Działa w trybie odczyt-modyfikacja-zapis: odczytuje istniejący wpis z Vault i nakłada na niego przychodzące pola. Dane logowania (`password`, `private_key`, `container_password`, `proxmox_token_secret`) pominięte w żądaniu są zachowywane z istniejącego wpisu, podobnie jak `external_id`. Dane logowania hostów pośredniczących są scalane dla każdego przeskoku według indeksu. Reguły dostępu (`allowed_groups`, `allowed_users`) są zachowywane w ten sam sposób: lista pominięta w żądaniu jest zachowywana, `[]` czyści regułę hosta, a na protokole `null` usuwa jego własną regułę, tak że stosuje się regułę hosta (zob. [Zmiana reguł wpisów i protokołów](roles-and-access-control.md#changing-entry-and-protocol-rules)). Wywołujący bez `folders.manage_access` otrzymuje `403`, bez zapisania czegokolwiek, dla treści żądania, która by je zmieniła. Jeśli istniejącego wpisu nie można odczytać z jakiegokolwiek innego powodu niż jego brak, odpowiedzią jest `502` i nic nie jest zapisywane, więc żądanie bez sekretów nigdy nie zastąpi wpisu, który je ma.
+Aktualizuje wpis połączenia albo tworzy go, jeśli w folderze nie ma wpisu o tej nazwie. Działa w trybie odczyt-modyfikacja-zapis: odczytuje istniejący wpis z Vault i nakłada na niego przychodzące pola. Dane logowania (`password`, `private_key`, `container_password`, `proxmox_token_secret`) pominięte w żądaniu są zachowywane z istniejącego wpisu, podobnie jak `external_id`. Dane logowania hostów pośredniczących są scalane dla każdego przeskoku według indeksu. Zapisane sekrety należą do celu, dla którego je wprowadzono: gdy aktualizacja kieruje wpis w nowe miejsce (inny typ, host, port, URL, brama, Kerberos KDC, proxy SPICE, API lub maszyna wirtualna Proxmox, obraz VDI albo przeskok pośredni), pominięte sekrety są usuwane zamiast zachowywane, a przeskok zachowuje swoje dane logowania i klucz hosta tylko wtedy, gdy przeskok na tej pozycji zachowuje swój adres. Dzięki temu ktoś, kto może edytować wpisy, ale nie widzi ich sekretów, nie może skierować wpisu na swój własny host, aby je przechwycić. Pełny administrator (ze wszystkimi uprawnieniami, jak klucz administracyjny webhooka NetBox) je zachowuje, na potrzeby zmiany adresu serwera. Reguły dostępu (`allowed_groups`, `allowed_users`) są zachowywane w ten sam sposób: lista pominięta w żądaniu jest zachowywana, `[]` czyści regułę hosta, a na protokole `null` usuwa jego własną regułę, tak że stosuje się regułę hosta (zob. [Zmiana reguł wpisów i protokołów](roles-and-access-control.md#changing-entry-and-protocol-rules)). Wywołujący bez `folders.manage_access` otrzymuje `403`, bez zapisania czegokolwiek, dla treści żądania, która by je zmieniła. Jeśli istniejącego wpisu nie można odczytać z jakiegokolwiek innego powodu niż jego brak, odpowiedzią jest `502` i nic nie jest zapisywane, więc żądanie bez sekretów nigdy nie zastąpi wpisu, który je ma.
 
 W przypadku [protokołów](#multi-protocol-entries) lista z żądania staje się listą protokołów wpisu, a sekrety są zachowywane dla każdego protokołu osobno: każdy protokół zachowuje pominięte sekrety z zapisanego protokołu o tej samej nazwie, a host zachowuje swoje. Gdy żądanie i zapisany wpis mają po jednym protokole, są one dopasowywane niezależnie od nazw, więc stara treść jednoprotokołowa, która zmienia `type` wpisu, zachowuje sekrety tak jak wcześniej. Treść jednoprotokołowa (taka jak z pierwotnego webhooka NetBox) wysłana dla wpisu z kilkoma protokołami zastępuje je tym jednym.
 
@@ -839,7 +845,7 @@ W przypadku [protokołów](#multi-protocol-entries) lista z żądania staje się
 
 3. Jeśli żaden wpis go nie ma, wpis jest tworzony.
 
-Wpisy w innych folderach, które jedynie mają tę samą nazwę, nigdy nie są ruszane. Odpowiedzi: `400` bez `external_id`; `409`, jeśli `:folder/:entry` należy do innego `external_id`, jeśli nie ma `external_id`, a inny wpis w zakresie już ma ten identyfikator (przejęcie go umieściłoby identyfikator na dwóch wpisach), albo jeśli `external_id` jest zapisany na więcej niż jednym wpisie w zakresie (w żadnym z tych przypadków nic nie jest zmieniane); `502` z `"copied": true`, jeśli przeniesienie skopiowało wpis, ale nie mogło usunąć oryginału (istnieje on wtedy w obu folderach, a aktualizacja nie jest nakładana). Skanowanie w kroku 2 odczytuje wszystkie wpisy w zakresie, ale następuje tylko wtedy, gdy wpis nie znajduje się już tam, gdzie wskazuje żądanie, czyli przy pierwszym zobaczeniu urządzenia i przy jego przeniesieniu.
+Wpisy w innych folderach, które jedynie mają tę samą nazwę, nigdy nie są ruszane. Przeniesienie w kroku 2 podlega regule grona odbiorców [przenoszenia wpisu](#post-apiaddressbookfoldersscopefolderentriesentrymove-admin): wywołujący bez `folders.manage_access` otrzymuje `403`, bez żadnych zmian, gdy wpis przechowuje dane logowania, a nowy folder jest dostępny dla kogoś, dla kogo stary nie był (klucz administracyjny webhooka NetBox ma to uprawnienie). Odpowiedzi: `400` bez `external_id`; `409`, jeśli `:folder/:entry` należy do innego `external_id`, jeśli nie ma `external_id`, a inny wpis w zakresie już ma ten identyfikator (przejęcie go umieściłoby identyfikator na dwóch wpisach), albo jeśli `external_id` jest zapisany na więcej niż jednym wpisie w zakresie (w żadnym z tych przypadków nic nie jest zmieniane); `502` z `"copied": true`, jeśli przeniesienie skopiowało wpis, ale nie mogło usunąć oryginału (istnieje on wtedy w obu folderach, a aktualizacja nie jest nakładana). Skanowanie w kroku 2 odczytuje wszystkie wpisy w zakresie, ale następuje tylko wtedy, gdy wpis nie znajduje się już tam, gdzie wskazuje żądanie, czyli przy pierwszym zobaczeniu urządzenia i przy jego przeniesieniu.
 
 ### `GET /api/addressbook/folders/:scope/:folder/defaults` (admin)
 
@@ -891,11 +897,13 @@ Przenosi wpis do innego folderu ze wszystkim, co jest w nim zapisane, łącznie 
 
 Zwraca `409`, jeśli w miejscu docelowym istnieje już wpis o tej samej nazwie (nigdy nie jest nadpisywany), oraz `400` dla nieprawidłowego zakresu, folderu lub nazwy. Jeśli kopiowanie się powiedzie, ale oryginału nie da się usunąć, odpowiedzią jest `502` z `"copied": true`: wpis istnieje wtedy w obu folderach.
 
+Wpis przechowujący dane logowania (dowolne pole sekretu albo hasło lub klucz hosta pośredniczącego; odwołanie `$variable` się nie liczy) można przenieść do innego zakresu lub do folderu dostępnego dla kogoś, dla kogo obecny folder nie jest dostępny, tylko jako wywołujący z `folders.manage_access`. Bez tego uprawnienia odpowiedzią jest `403` i nic nie jest zapisywane. Ta sama reguła dotyczy kopiowania, zbiorczego przenoszenia i kopiowania oraz `PUT ...?move=true`. Zob. [Dziedziczenie](roles-and-access-control.md#inheritance).
+
 Nie należy przenosić wpisu przez utworzenie go w nowym folderze i usunięcie starego: endpointy odczytu nigdy nie zwracają danych logowania, więc tak wykonana kopia nie ma żadnych.
 
 ### `POST /api/addressbook/folders/:scope/:folder/entries/:entry/copy` (admin)
 
-Kopiuje wpis, łącznie z danymi logowania, do `target_scope`/`target_folder` pod nazwą `new_name` (domyślnie: tą samą nazwą). Zwraca `409`, jeśli cel istnieje. Dalsze zmiany kopii należy wprowadzać za pomocą `PUT` opisanego wyżej, który zachowuje zapisane dane logowania, jeśli ich nie otrzyma.
+Kopiuje wpis, łącznie z danymi logowania, do `target_scope`/`target_folder` pod nazwą `new_name` (domyślnie: tą samą nazwą). Zwraca `409`, jeśli cel istnieje, oraz `403` zgodnie z regułą grona odbiorców opisaną przy przenoszeniu powyżej. Dalsze zmiany kopii należy wprowadzać za pomocą `PUT` opisanego wyżej, który zachowuje zapisane dane logowania, jeśli ich nie otrzyma.
 
 ```json
 { "target_scope": "shared", "target_folder": "servers/linux", "new_name": "web01-copy" }

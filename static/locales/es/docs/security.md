@@ -1,5 +1,5 @@
 ---
-source_sha256: 07eaa64832ef3e08dd6969bb789582034a5aa88a291a6d904dcfe264773bfbd2
+source_sha256: 12b790a2c23e6d59dc815f852461f5039ea3b554a2bac76e5f52ac9a4174a14d
 ---
 
 # Seguridad
@@ -74,6 +74,14 @@ La carencia son las sesiones SSH de guacd a sus destinos. Cerrarla requiere inte
 
 Todos los destinos de sesión se validan contra listas de rangos CIDR permitidos antes de establecer las conexiones. Un nombre de host se acepta cuando resuelve al menos a una dirección dentro de un rango permitido; las direcciones fuera de la lista se ignoran, de modo que un host de doble pila cuya dirección IPv6 no figura en la lista sigue funcionando por IPv4.
 
+Hay reglas integradas que se aplican a todas las listas, para todos los tipos de sesión y para el proxy web de rustguac:
+
+- **Una entrada que lo abarca todo no cubre las direcciones de loopback, link-local ni no especificadas.** `0.0.0.0/0` y `::/0` significan "cualquier host de ahí fuera", no los servicios de la máquina de rustguac ni las credenciales de la instancia en la nube: no admiten `127.0.0.0/8`, `::1`, `169.254.0.0/16` (que contiene el servicio de metadatos de la nube en `169.254.169.254`), `fe80::/10`, la dirección IPv6 de metadatos de AWS `fd00:ec2::254`, `0.0.0.0/8` ni `::`. Para llegar a una de ellas, añádela explícitamente, por ejemplo `127.0.0.0/8` (las listas predeterminadas lo hacen).
+- **Las direcciones IPv6 mapeadas de IPv4 se comprueban como IPv4.** `::ffff:10.0.0.5` se compara con las entradas IPv4, porque una conexión a ella va a `10.0.0.5`. Así, `::/0` solo admite IPv6, no todas las direcciones IPv4 en forma mapeada.
+- **`127.0.0.2` nunca es un destino**, digan lo que digan las listas (ver más abajo).
+
+**Actualización desde la 1.17.3 o anteriores:** una lista que dependía de `0.0.0.0/0` o `::/0` para llegar a direcciones de loopback o link-local (por ejemplo, una sesión web a un servicio del host de rustguac) ahora las rechaza. Añade el rango explícitamente, p. ej. `web_allowed_networks = ["0.0.0.0/0", "::/0", "127.0.0.0/8", "::1/128"]`. Una lista que solo nombraba formas mapeadas `::ffff:` de direcciones IPv4 necesita en su lugar los rangos IPv4. Las listas que nombran rangos concretos, incluidas las predeterminadas, se comportan como antes.
+
 ```toml
 ssh_allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8"]
 rdp_allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8"]
@@ -90,19 +98,29 @@ Qué cubre cada lista:
 | `ssh_allowed_networks` | Destinos SSH. En las sesiones ad hoc de usuarios que no son admin, también el primer host de salto (rustguac se conecta a él directamente) y la consulta de la clave de host SSH |
 | `rdp_allowed_networks` | Destinos RDP |
 | `vnc_allowed_networks` | Destinos VNC y SPICE. En las sesiones ad hoc de usuarios que no son admin, también la URL de la API de Proxmox VE y el proxy SPICE que devuelve Proxmox |
-| `web_allowed_networks` | El host de la URL inicial de una sesión web |
+| `web_allowed_networks` | Sesiones web. Modo contenedor: cada dirección a la que se conecta una página, comprobada por el proxy de rustguac. Modo host: el host de la URL inicial |
 
 La dirección de loopback propia de rustguac, `127.0.0.2`, nunca es un destino, digan lo que digan las listas. Los servidores VNC de los navegadores de las sesiones web, los relés de DevTools para los scripts de inicio de sesión en modo contenedor y los túneles de hosts de salto escuchan ahí en lugar de en `127.0.0.1`, así que ninguna sesión puede apuntar al navegador o al túnel de otro usuario. No ejecutes nada más en `127.0.0.2` en una máquina con rustguac.
 
-Los hosts de salto y los clústeres de Proxmox de las entradas de conexión, y de las sesiones creadas por admins, no se comprueban: los configuran los admins, y los bastiones y clústeres suelen estar fuera de las redes de destino. Las comprobaciones adicionales impiden que un poweruser use una sesión ad hoc o la consulta de la clave de host para llegar a direcciones arbitrarias.
+El modo host es la excepción que requiere más cuidado: Chromium vincula su puerto de DevTools (para los scripts de inicio de sesión, `cdp_port_range_start`..`cdp_port_range_end`, por defecto 9200-9299) solo en `127.0.0.1` y lo mantiene abierto durante toda la vida del navegador, y un navegador en modo host comparte la interfaz de loopback de la máquina. Por eso cada navegador en modo host se inicia con `--host-rules` que lo mantienen fuera del rango de DevTools en `127.0.0.1`, `localhost` (y `*.localhost`) y `::1`, fuera de `127.0.0.2` salvo su propio túnel de host de salto, y fuera de `0.0.0.0`, `::` y las direcciones mapeadas de IPv4, tanto para la URL inicial como para todo lo que una página o el usuario abra después. El proxy de los navegadores en modo contenedor rechaza el mismo rango de DevTools. Antes de la 1.17.4, un navegador en modo host podía abrir la página de DevTools de otra sesión y tomar el control del navegador de ese usuario, y llegar a los túneles de otras sesiones en `127.0.0.2`.
 
-Las conexiones SSH y VNC se establecen con la dirección que se comprobó y no con el nombre de host, de modo que un nombre no puede resolver a una dirección permitida para la comprobación y a otra distinta para la conexión. Las sesiones RDP, SPICE y web conservan el nombre de host, porque los nombres de los certificados TLS y Kerberos lo necesitan; en esos casos, un usuario que controle el DNS de un nombre de host podría, en principio, responder de forma distinta entre la comprobación y la conexión. Donde esto importe, usa direcciones IP en las entradas de conexión y mantén la lista de RDP acotada. Los destinos a los que se llega a través de hosts de salto los resuelve el bastión, por lo que solo el primer host de salto se comprueba localmente.
+Los hosts de salto y los clústeres de Proxmox de las entradas de conexión, y de las sesiones creadas por admins, no se comprueban contra las listas (aun así no pueden ser `127.0.0.2`): los configuran los admins, y los bastiones y clústeres suelen estar fuera de las redes de destino. Las comprobaciones adicionales impiden que un poweruser use una sesión ad hoc o la consulta de la clave de host para llegar a direcciones arbitrarias.
+
+Las conexiones SSH, VNC, RDP y SPICE, y el proxy SPICE que devuelve Proxmox VE, se establecen con la dirección que se comprobó y no con el nombre de host, de modo que un nombre no puede resolver a una dirección permitida para la comprobación y a otra distinta para la conexión. Basta un nombre con varias direcciones, o uno cuya respuesta DNS cambia entre consultas, para intentarlo, así que importa incluso con nombres que nadie ha manipulado.
+
+Los servidores RDP y SPICE comprueban su certificado TLS contra el nombre que reciben, y el Kerberos de RDP construye a partir de él el nombre principal del servidor, así que para esos dos el nombre se conserva donde se puede:
+
+- **Las entradas de conexión y las sesiones de admin** conservan el nombre de host cuando todas las direcciones a las que resuelve están dentro de la lista permitida. Si alguna dirección queda fuera, rustguac se conecta en su lugar a la dirección comprobada y registra una advertencia; si entonces falla el certificado o Kerberos, añade todas las direcciones del host a la lista o usa una dirección en la entrada.
+- **Las sesiones ad hoc de usuarios que no son admin** siempre se conectan a la dirección comprobada. Un certificado de servidor RDP o SPICE emitido para un nombre no coincide entonces: activa **Ignorar el certificado** (o indica el sujeto del certificado SPICE), o usa una entrada de conexión. Kerberos (`auth_pkg = "kerberos"`) no puede funcionar con una dirección, así que una sesión así se rechaza con un mensaje que lo explica; usa NTLM o negotiate, o una entrada de conexión.
+
+Las sesiones web en modo contenedor las comprueba el proxy de rustguac en cada conexión, fijada a la dirección que comprobó. En modo host solo se comprueba la URL inicial y el navegador resuelve los nombres por su cuenta. Los destinos a los que se llega a través de hosts de salto los resuelve el bastión, por lo que solo el primer host de salto se comprueba localmente.
 
 ### Sesiones ad hoc de usuarios que no son admin
 
 Una sesión que un poweruser crea a petición propia (**Conectar a un host** (junto al cuadro de búsqueda de cada página), `POST /api/addressbook/adhoc/connect`, `POST /api/sessions` o `GET /api/connect` sin una entrada) no es una entrada de conexión, por lo que no recibe nada de la confianza de una entrada. Además de las comprobaciones de las listas permitidas anteriores, que cubren todos los destinos que el editor de entradas puede indicar, SPICE, Proxmox VE y hosts de salto incluidos:
 
-- Los ajustes que un admin establece en una entrada se ignoran cuando los envía un poweruser: atribución y rotación de grabaciones (`address_book_entry`, `max_recordings`), grabación del registro de terminal, uso compartido, Wake-on-LAN, una ruta de caché de credenciales Kerberos en el host de rustguac y una cuenta VDI fija (`container_username` / `container_password`). Una sesión VDI siempre se ejecuta en el propio contenedor de quien la solicita, con su propio directorio personal.
+- Los ajustes que un admin establece en una entrada se ignoran cuando los envía un poweruser: atribución y rotación de grabaciones (`address_book_entry`, `max_recordings`), grabación del registro de terminal, uso compartido, Wake-on-LAN, una ruta de caché de credenciales Kerberos en el host de rustguac, una URL de KDC de Kerberos (`kdc_url`), un proxy SPICE (`spice_proxy`) y una cuenta VDI fija (`container_username` / `container_password`). guacd se conecta por sí mismo a un KDC o a un proxy SPICE y ninguna lista permitida los cubre, así que solo una entrada o un admin puede nombrar uno, y ni siquiera entonces `127.0.0.2`. Una sesión VDI siempre se ejecuta en el propio contenedor de quien la solicita, con su propio directorio personal.
+- Una sesión VDI no toma variables de entorno de quien la solicita, y su imagen es una de `[vdi] allowed_images` o, si no, `[vdi] default_image`, nunca cualquier imagen que nombre quien la solicita (consulta [Sesiones VDI ad hoc](vdi.md#ad-hoc-vdi-sessions)).
 - La grabación global del sitio no se puede desactivar para la sesión, y una unidad desactivada en `[drive]` no se puede activar.
 - La CPU, la memoria y el tiempo de inactividad de VDI están limitados a los valores predeterminados de `[vdi]`.
 
@@ -253,6 +271,17 @@ Además, las operaciones con tokens de API de usuario se registran en una tabla 
 - **Propiedad de la sesión**: los usuarios que no son admin solo pueden finalizar sus propias sesiones. Solo el usuario que creó una sesión puede hacer su primera conexión (la del propietario); los admins no pueden reclamar la sesión pendiente de otro usuario, y ven las sesiones en directo mediante tokens de control
 - **Tokens para compartir**: cada sesión que se puede compartir tiene dos URL para compartir, una de solo lectura y otra con control de teclado y ratón, válidas hasta que la sesión termina. El modo de solo lectura lo impone guacd, que ignora la entrada de un participante de solo lectura
 
+### Sesiones compartidas
+
+Una sesión sigue en marcha mientras haya alguien conectado a ella. Cuando el propietario se va, un participante que se unió mediante un enlace para compartir o un token de control puede continuar, así que también se graba todo lo que hace quien se une:
+
+- La conexión del propietario se graba en `<session id>.guac`, como antes.
+- Quien se une con control de teclado y ratón (el enlace para compartir colaborativo o un token de control) recibe una grabación propia, `<session id>.<n>.guac`, que se escribe mientras está conectado y se numera según el orden en que se unieron los participantes. Empieza con toda la pantalla tal como estaba cuando se unió, así que se puede reproducir por sí sola. Su `.meta` nombra a quien se unió (`share link from <address>` o `shadow by <admin> from <address>`), y la lista de grabaciones lo devuelve como `joiner`. El propietario sigue siendo el `user` de la grabación.
+- Quien se une solo para ver no se graba por separado: guacd ignora su entrada, así que no puede cambiar la sesión.
+- La fila del historial de sesiones sigue abierta hasta que sale el último participante, y cuenta a quienes se unieron (consulta [Informes](reports.md#session-history)).
+
+Las grabaciones de quienes se unen siguen los mismos ajustes de `[recording]` y la misma rotación que las del propietario, y nunca se eliminan por rotación mientras se están escribiendo. Para evitar que una sesión sobreviva a su propietario, finalízala desde **Sesiones activas** (o con `DELETE /api/sessions/:id`), lo que desconecta a todos los participantes.
+
 ## Control del portapapeles
 
 La copia del portapapeles (servidor → cliente) y el pegado (cliente → servidor) se pueden desactivar de forma independiente en cada entrada de conexión. Para ello se usan los parámetros nativos de guacd `disable-copy` y `disable-paste`, que funcionan con todos los tipos de sesión (SSH, RDP, VNC y sesiones de navegador web).
@@ -281,7 +310,8 @@ Políticas aplicadas:
 | `AllowFileSelectionDialogs` | `false` | Bloquea los diálogos de abrir/guardar archivos (impide explorar el sistema de archivos) |
 | `PasswordManagerEnabled` | `false` | No ofrece guardar contraseñas (el perfil de cada sesión se descarta); las contraseñas del autorrelleno se siguen rellenando |
 | `ImportSavedPasswords` | `false` | Bloquea la interfaz de importación de contraseñas (que expone un explorador de archivos) |
-| `DeveloperToolsAvailability` | `0` | DevTools/CDP permitidos (necesarios para los scripts de inicio de sesión). Los usuarios no pueden acceder a la interfaz de DevTools: `chrome://*` está en URLBlocklist. |
+| `DeveloperToolsAvailability` | `0` | DevTools/CDP permitidos (necesarios para los scripts de inicio de sesión). Los usuarios no pueden abrir la interfaz de DevTools: `chrome://*` está en URLBlocklist, y `--host-rules` mantiene a todos los navegadores en modo host fuera de los puertos de DevTools (consulta [Listas de redes permitidas](#network-allowlists-ssrf-protection)). |
+| `CommandLineFlagSecurityWarningsEnabled` | `false` | Oculta la barra de Chromium de "parámetro de línea de comandos no compatible", que `--host-rules` mostraría si no en todas las sesiones en modo host |
 | `DownloadRestrictions` | `3` | Bloquea todas las descargas |
 | `PrintingEnabled` | `false` | Desactiva la impresión |
 | `EditBookmarksEnabled` | `false` | Impide editar los marcadores |
@@ -292,7 +322,7 @@ Políticas aplicadas:
 
 ### Lista de dominios permitidos por entrada
 
-Las entradas de conexión pueden especificar una lista `allowed_domains`. Cuando está definida, Chromium solo puede llegar a esos dominios (más localhost). Todos los demás dominios se bloquean mediante el parámetro `--host-rules` de Chromium, que impide la resolución DNS de los hosts no permitidos.
+Las entradas de conexión pueden especificar una lista `allowed_domains`. Cuando está definida, Chromium solo puede llegar a esos dominios (más localhost, salvo los puertos de DevTools). Todos los demás dominios se bloquean mediante el parámetro `--host-rules` de Chromium, que impide la resolución DNS de los hosts no permitidos.
 
 Los subdominios se incluyen automáticamente: añadir `example.com` permite también `*.example.com`.
 
@@ -336,6 +366,14 @@ La interfaz web usa métodos de la API del DOM (`createElement`, `textContent`, 
 ## Límites de tamaño del cuerpo
 
 Los cuerpos de las solicitudes HTTP están limitados a 64 KB para evitar ataques de agotamiento de memoria.
+
+## Límites de conexión
+
+Una conexión que se abre y luego no envía nada, o que envía la cabecera de su petición byte a byte, se cierra tras `http_header_timeout_secs` (predeterminado 30). El mismo límite se aplica entre peticiones en una conexión HTTP/1.1 keep-alive, así que una conexión inactiva también se cierra tras ese tiempo; los navegadores y los proxies abren una nueva cuando la necesitan. Una vez que una conexión es una sesión WebSocket, ya ha pasado la cabecera de su petición y el límite deja de aplicarse. Por HTTPS, el handshake TLS tiene su propio límite de 10 segundos. Antes de la 1.17.4 ninguno de los dos listeners tenía estos límites, así que cualquiera que pudiera llegar al puerto podía mantener conexiones abiertas hasta que rustguac se quedaba sin descriptores de archivo y dejaba de aceptar conexiones nuevas.
+
+Cada conexión y el flujo de guacd de cada sesión es un descriptor de archivo. Al arrancar, rustguac eleva su límite flexible de archivos abiertos hasta el límite estricto y registra el resultado (`Open file limit`). La unidad de systemd del paquete e `install.sh` establecen `LimitNOFILE=65536`. En Docker, el límite estricto es el que el daemon da a los contenedores; establece uno explícitamente con `--ulimit nofile=65536:65536` (Compose: `ulimits: { nofile: 65536 }`).
+
+Detrás de un proxy inverso que reutiliza las conexiones upstream (nginx `keepalive` en un bloque `upstream`, reutilización de conexiones de HAProxy), mantén el tiempo de inactividad del proxy para las conexiones upstream por debajo de `http_header_timeout_secs`, o el proxy puede enviar una petición por una conexión que rustguac acaba de cerrar.
 
 ## Compatibilidad con proxies de confianza
 

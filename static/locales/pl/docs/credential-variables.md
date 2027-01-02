@@ -1,5 +1,5 @@
 ---
-source_sha256: dd1e8aa225dce1e4fd0eb59affb87a7d87cbc9d2eae678753dcffb3962821277
+source_sha256: 758355f63d6928cb590feda753114345fb72530036f20f519425ef3b8637d929
 ---
 
 # Zmienne danych logowania
@@ -54,10 +54,10 @@ Zmienne danych logowania są rozwijane w chwili łączenia w następujących pol
 | `password` | SSH, RDP, VNC, Web | Hasło do uwierzytelnienia na celu |
 | `domain` | RDP | Domena AD/Windows |
 | `private_key` | SSH | Treść klucza prywatnego SSH |
-| `container_username` | VDI | Nazwa użytkownika do logowania w kontenerze VDI (tylko gdy ustawiona we wpisie; w przeciwnym razie wyprowadzana automatycznie z tożsamości operatora) |
-| `container_password` | VDI | Hasło do logowania w kontenerze VDI (tylko gdy ustawione we wpisie; w przeciwnym razie generowane jednorazowo) |
 
-Wpisy VDI, które wyprowadzają dane logowania automatycznie (domyślnie dla obrazów obsługujących `VDI_USERNAME`/`VDI_PASSWORD`), nie potrzebują zmiennych danych logowania. Mają one zastosowanie tylko wtedy, gdy administrator ustawił jawne nadpisania `container_username` / `container_password` dla obrazu z wbudowanym kontem.
+Wpisy VDI nie mogą korzystać ze zmiennych danych logowania: `container_username` i `container_password` są ustalone we wpisie lub wyprowadzane dla każdego użytkownika, a wpis ze zmienną `$variable` w którymkolwiek z tych pól jest odrzucany przy łączeniu. Nazwa konta wybiera kontener i katalog domowy, więc zmienna pozwoliłaby dowolnemu operatorowi podać konto innego użytkownika albo `root` (zob. [Wzorzec B w VDI](vdi.md#pattern-b-baked-in-account-for-images-with-fixed-credentials)).
+
+Wartości użytkownika są wysyłane przy łączeniu do hosta wskazanego we wpisie, więc są bezpieczne tylko w takim stopniu, w jakim godne zaufania są osoby mogące ten wpis edytować: każdy z uprawnieniem `connections.edit` (lub prawem zapisu do ścieżki w Vault) decyduje, dokąd wpis się łączy. Zmiennych należy używać do danych logowania, które i tak wpisuje się na tym hoście, a `connections.edit` nadawać tylko osobom, którym można te dane powierzyć (zob. [Role i kontrola dostępu](roles-and-access-control.md)).
 
 ### Połączenia ad hoc
 
@@ -150,6 +150,8 @@ Przypadki, o których warto wiedzieć:
 ### Usuwanie użytkownika
 
 Zmienne danych logowania znajdują się w Vault, który mogą współdzielić inne instancje rustguac, więc usunięcie użytkownika (ze strony Administracja, przez API lub `rustguac delete-user`) ich nie usuwa. Administrator usuwa `users/<key>` (oraz stary klucz użytkownika, jeśli nie używa go już żaden inny użytkownik) ręcznie, gdy użytkownika nie ma już w żadnej instancji. `rustguac delete-user` wypisuje ten klucz.
+
+Użytkownik utworzony ponownie z adresem e-mail usuniętego użytkownika (co wymaga pełnego administratora, zob. [Usuwanie użytkowników](roles-and-access-control.md#deleting-users)) otrzymuje nowy klucz, `users/<key>~r<id>`, więc zmienne danych logowania usuniętego użytkownika nigdy nie stają się jego.
 
 ### Wymagana polityka Vault
 

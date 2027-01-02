@@ -1,5 +1,5 @@
 ---
-source_sha256: 1732feedf6b8773b949add4752275f8a7f2ad15c26b178cacd6511697b12c611
+source_sha256: 5ae116a4caa4f45a36723d385b5b263d396f92429ca5c59e72b04b2cd39e2fc8
 ---
 
 # Sesje przeglądarki internetowej
@@ -295,6 +295,8 @@ web_allowed_networks = ["10.0.0.0/8", "172.16.0.0/12"]
 
 W trybie kontenera proxy rustguac stosuje to do każdego adresu, z którym łączy się strona, nie tylko do hosta z adresu URL. W trybie hosta jest to sprawdzane raz, dla hosta z adresu URL, przy starcie sesji. Ograniczenie dla poszczególnych wpisów opisuje [Lista dozwolonych domen](#domain-allowlisting).
 
+Do przeglądania dowolnych publicznych stron wystarczy `web_allowed_networks = ["0.0.0.0/0", "::/0"]`: pozycja obejmująca wszystko nie obejmuje adresów loopback, link-local (w tym usługi metadanych chmury pod `169.254.169.254`) ani adresów nieokreślonych, więc strony nie mogą dotrzeć do usług na maszynie rustguac ani do danych uwierzytelniających instancji w chmurze. Jeśli sesja potrzebuje tych zakresów, należy je wymienić jawnie. Zob. [Listy dozwolonych sieci](security.md#network-allowlists-ssrf-protection).
+
 ### Ponowne połączenie po rozłączeniu
 
 Gdy widz się rozłączy (zamknięta karta, zerwana sieć, laptop przechodzący w uśpienie), przeglądarka sesji jest zachowywana przez `[web] idle_timeout_mins` minut, domyślnie 3. Ponowne połączenie z tym samym wpisem w tym czasie przywraca tę samą przeglądarkę: tę samą stronę, nadal zalogowaną, bez ponownego ładowania. Po tym czasie przeglądarka jest zamykana i porzucana jak dotychczas. Działa to w obu trybach.
@@ -435,7 +437,7 @@ example.com
 cdn.example.com
 ```
 
-Subdomeny są uwzględniane automatycznie: dodanie `example.com` dopuszcza również `*.example.com`. `*.example.com` dopuszcza tylko subdomeny. W trybie hosta localhost (`127.0.0.1`) jest zawsze dozwolony; w trybie kontenera adres URL localhost oznacza maszynę rustguac i musi zostać dopuszczony jak każdy inny host.
+Subdomeny są uwzględniane automatycznie: dodanie `example.com` dopuszcza również `*.example.com`. `*.example.com` dopuszcza tylko subdomeny. W trybie hosta localhost (`127.0.0.1`) jest zawsze dozwolony, z wyjątkiem zakresu portów DevTools; w trybie kontenera adres URL localhost oznacza maszynę rustguac i musi zostać dopuszczony jak każdy inny host.
 
 ### Ograniczenie dwuwarstwowe
 
@@ -475,7 +477,7 @@ Skrypt logowania to plik wykonywalny po stronie serwera, który łączy się z j
 ### Jak to działa
 
 1. Wpis w Połączeniach określa nazwę pliku `login_script` (np. `portal-login.js`)
-2. Przy starcie sesji Chromium jest uruchamiane z `--remote-debugging-port={cdp_port}`. Skrypt dostaje informację, gdzie go znaleźć: w trybie hosta to samo Chromium, na `127.0.0.1`; w trybie kontenerowym przekaźnik na własnym adresie pętli zwrotnej rustguac, `127.0.0.2`
+2. Przy starcie sesji Chromium jest uruchamiane z `--remote-debugging-port={cdp_port}`. Skrypt dostaje informację, gdzie go znaleźć: w trybie hosta to samo Chromium, na `127.0.0.1`; w trybie kontenerowym przekaźnik na własnym adresie pętli zwrotnej rustguac, `127.0.0.2`. W trybie hosta port pozostaje otwarty przez cały czas życia przeglądarki (Chromium nie może go zamknąć), ale przeglądarka żadnej sesji nie może do niego dotrzeć: zob. [Utwardzanie bezpieczeństwa Chromium](#chromium-security-hardening)
 3. Gdy Chromium jest gotowe, rustguac uruchamia skrypt jako proces potomny
 4. Skrypt łączy się z Chromium przez CDP, wykonuje automatyzację i kończy działanie
 5. Użytkownik ogląda automatyzację na żywo (wszystko dzieje się na ekranie VNC) i przejmuje zalogowaną sesję
@@ -759,7 +761,7 @@ Tylko przeglądarka dostaje wypełniony adres URL. Lista sesji, odpowiedź na po
 Sesje webowe obsługują [wieloskokowe łańcuchy tuneli SSH](overview.md#ssh-tunnel--jump-hosts), aby docierać do celów w odizolowanych sieciach. Gdy skonfigurowano hosty pośredniczące, łańcuch tuneli SSH jest zestawiany przez hosty bastionowe, a ostatni skok przekierowuje do hosta i portu z adresu URL. Następnie:
 
 - **Tryb kontenera:** przeglądarka zachowuje oryginalny adres URL, a proxy rustguac kieruje żądania do tego hosta i portu do tunelu. Certyfikat się zgadza, więc HTTPS działa bez ostrzeżeń. Inne hosty używane przez stronę nie są tunelowane; ruch do nich wychodzi bezpośrednio, z zastosowaniem zwykłych reguł.
-- **Tryb hosta:** adres URL jest przepisywany na `{scheme}://127.0.0.1:{tunnel_port}{path}` przed przekazaniem do Chromium. Cele HTTPS pokazują ostrzeżenia o certyfikacie, ponieważ nazwa hosta zmienia się na `127.0.0.1`. Na liście sesji nadal wyświetlany jest oryginalny adres URL.
+- **Tryb hosta:** adres URL jest przepisywany na `{scheme}://127.0.0.2:{tunnel_port}{path}` przed przekazaniem do Chromium. Cele HTTPS pokazują ostrzeżenia o certyfikacie, ponieważ nazwa hosta zmienia się na `127.0.0.2`. Przeglądarka może dotrzeć do tego jednego portu na `127.0.0.2` i do żadnego innego. Na liście sesji nadal wyświetlany jest oryginalny adres URL.
 
 ## Utwardzanie bezpieczeństwa Chromium
 
@@ -770,6 +772,7 @@ W trybie kontenera zasady przeglądarki są zapisywane dla każdej sesji, a gran
 Najważniejsze ograniczenia:
 
 - Interfejs DevTools jest blokowany przez filtr adresów URL (`chrome://*` jest na URLBlocklist), pobieranie plików, drukowanie i okna dialogowe plików są wyłączone
+- `--host-rules` trzymają każdą przeglądarkę w trybie hosta z dala od zakresu portów DevTools na hoście pętli zwrotnej (więc żadna sesja nie może otworzyć DevTools innej przeglądarki, które przeglądarka ze skryptem logowania utrzymuje otwarte przez cały czas życia) oraz od własnego adresu pętli zwrotnej rustguac `127.0.0.2`, z wyjątkiem tunelu hosta pośredniczącego danej sesji
 - Nie można instalować rozszerzeń
 - Niebezpieczne schematy adresów URL (`file://`, `chrome://`, `javascript:`) są blokowane
 - Logowanie w przeglądarce i synchronizacja są wyłączone
@@ -940,8 +943,8 @@ Przy tworzeniu wpisów w Połączeniach opartych na Vault (przez interfejs lub A
 - Należy sprawdzić, czy `chromium_path` i `xvnc_path` w konfiguracji wskazują poprawne pliki binarne.
 - Należy upewnić się, że użytkownik systemowy `rustguac` ma prawdziwy katalog domowy (`/home/rustguac`): bez niego program obsługi crashpad w Chromium ulega awarii.
 
-**Pasek „Chrome jest kontrolowany przez oprogramowanie do testów automatycznych” (tryb hosta):**
-- Pojawia się, gdy ustawiono `allowed_domains`, ponieważ `--enable-automation` służy do ukrycia innego paska informacyjnego dotyczącego `--host-rules`. Pasek ma charakter wyłącznie wizualny i nie wpływa na działanie.
+**Pasek „Chrome jest kontrolowany przez oprogramowanie do testów automatycznych” lub „nieobsługiwana flaga wiersza poleceń” (tryb hosta):**
+- Każda przeglądarka w trybie hosta jest uruchamiana z `--host-rules` (zob. [Utwardzanie bezpieczeństwa Chromium](#chromium-security-hardening)), o czym Chromium informuje paskiem „nieobsługiwana flaga wiersza poleceń”; przy ustawionym `allowed_domains` `--enable-automation` zastępuje go paskiem „oprogramowanie do testów automatycznych”. Ustawienie `CommandLineFlagSecurityWarningsEnabled: false` w zarządzanej polityce ukrywa oba. Znajduje się ono w polityce instalowanej od 1.17.4 przez pakiet, `install.sh` i obraz Docker; w instalacji wykonanej w inny sposób należy je dodać do `/etc/chromium/policies/managed/rustguac.json`. Paski mają charakter wyłącznie wizualny.
 
 **Błędy certyfikatów przy korzystaniu z tuneli SSH (tryb hosta):**
-- Jest to oczekiwane zachowanie w trybie hosta; tryb kontenera zachowuje oryginalny adres URL. Przy tunelowaniu adres URL jest przepisywany na `127.0.0.1:{port}`, co nie pasuje do certyfikatu TLS celu. Użytkownik może zaakceptować ostrzeżenie albo użyć HTTP, jeśli tunel jest zaufany.
+- Jest to oczekiwane zachowanie w trybie hosta; tryb kontenera zachowuje oryginalny adres URL. Przy tunelowaniu adres URL jest przepisywany na `127.0.0.2:{port}`, co nie pasuje do certyfikatu TLS celu. Użytkownik może zaakceptować ostrzeżenie albo użyć HTTP, jeśli tunel jest zaufany.

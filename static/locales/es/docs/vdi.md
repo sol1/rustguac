@@ -1,5 +1,5 @@
 ---
-source_sha256: bfa6d279f9a2264f9a275cfbb541bf53c5078091b78dbc0a8cb6e1c0bbf49ce6
+source_sha256: 84ebee962ea1c2249bd8b6bf5a6b873c7e49aa0f95d6c9e6c3419d7064d5fda1
 ---
 
 # Contenedores de escritorio VDI
@@ -48,7 +48,11 @@ enabled = true
 # container_hook_timeout_secs = 10
 # idle_timeout_mins = 60                    # vida del contenedor tras la desconexión
 # home_base = "/vdi-homes"                  # directorios home persistentes
-# allowed_images = ["myregistry/desktop:latest"]  # lista blanca, vacía = se permiten todas
+# allowed_images = ["myregistry/desktop:latest"]  # lista blanca, vacía = se permiten todas (entradas, admins)
+# default_image = "myregistry/desktop:latest"      # sesiones ad hoc, entradas sin imagen
+# pids_limit = 4096                         # procesos e hilos por contenedor, 0 = sin límite
+# no_new_privileges = true                  # false si los usuarios del escritorio necesitan sudo
+# cap_add = []                              # capacidades adicionales, consulta Refuerzo de los contenedores
 ```
 
 El usuario de sistema `rustguac` debe pertenecer al grupo `docker`:
@@ -79,9 +83,15 @@ Si tu imagen tiene una cuenta de usuario fija que no respeta `VDI_USERNAME` / `V
 
 **`VDI_USERNAME` / `VDI_PASSWORD` se siguen inyectando** con los valores definidos, de modo que una imagen que *además* las lea obtiene un estado coherente. Las imágenes que ignoran las variables de entorno simplemente siguen usando su cuenta integrada; rustguac solo se asegura de que el inicio de sesión RDP coincida.
 
-El nombre del contenedor sigue siendo determinista a partir del nombre de usuario resuelto, así que varios operadores que se conecten mediante una entrada con un `container_username` fijo compartirán la misma instancia de contenedor, y el mismo directorio home bajo `home_base`. Confirma que eso es lo que quieres antes de usar el patrón B a gran escala. Un `container_username` fijo que además sea el nombre de cuenta propio de un usuario da a todos los que usan la entrada el directorio home de ese usuario, así que elige nombres que no tenga ningún usuario.
+El nombre del contenedor sigue siendo determinista a partir del nombre de usuario resuelto, así que varios operadores que se conecten mediante una entrada con un `container_username` fijo compartirán la misma instancia de contenedor, y el mismo directorio home bajo `home_base`. Confirma que eso es lo que quieres antes de usar el patrón B a gran escala.
 
-Tanto `container_username` como `container_password` admiten [variables de credenciales](credential-variables.md), de modo que el valor real de la credencial puede tomarse de las credenciales guardadas de cada operador en lugar de guardarse en texto plano en la entrada.
+Un `container_username` fijo se rechaza al conectar si:
+
+- es, o fue, el nombre de cuenta VDI propio de un usuario (consulta [Nombres de cuenta](#account-names)), ya que todos los que usan la entrada obtendrían el directorio home y el escritorio de ese usuario;
+- es un nombre de cuenta o de grupo del sistema, como `root`, `daemon`, `xrdp`, `sudo` o `systemd-*`, cuya contraseña establecería el entrypoint de la imagen;
+- es una [variable de credenciales](credential-variables.md). Ni `container_username` ni `container_password` pueden serlo: de lo contrario, un operador podría nombrar cualquier cuenta, la de otro usuario o `root`.
+
+**Actualización desde la 1.17.3 o anteriores:** una entrada cuyo `container_username` o `container_password` es una `$variable`, o nombra la cuenta de un usuario o una cuenta del sistema, ya no se conecta. Dale un nombre de cuenta fijo que no tenga ningún usuario.
 
 ### Ejemplo de entrypoint
 
@@ -162,11 +172,12 @@ Las versiones de la 1.5.4 a la 1.15.0 siempre pedían `nosuid,nodev` en el monta
 
 ## Nombres de cuenta
 
-Cada identidad (correo de inicio de sesión, sin distinguir mayúsculas y minúsculas, o nombre de la clave de API de admin) obtiene su propio nombre de cuenta VDI, que se registra en la base de datos la primera vez que se necesita y se conserva a partir de entonces. El nombre es la cuenta dentro del contenedor, el sufijo del nombre del contenedor y el nombre del directorio home bajo `home_base`.
+Cada identidad (correo de inicio de sesión, sin distinguir mayúsculas y minúsculas ni caracteres de aspecto similar, como se describe en [Cómo se asocia un inicio de sesión a un usuario](roles-and-access-control.md#how-a-login-is-matched-to-a-user), o nombre de la clave de API de admin) obtiene su propio nombre de cuenta VDI, que se registra en la base de datos la primera vez que se necesita y se conserva a partir de entonces. El nombre es la cuenta dentro del contenedor, el sufijo del nombre del contenedor y el nombre del directorio home bajo `home_base`.
 
 - El nombre habitual es la parte del correo anterior a `@`, en minúsculas, con cualquier carácter que no sea letra o dígito sustituido por `_` (`j.doe@example.com` obtiene `j_doe`).
 - Cuando el correo de otro usuario conocido da el mismo nombre (`j.doe@example.com` y `j_doe@example.com`, o `alice@corp.com` y `alice@gmail.com`), cuando el nombre ya está registrado para otra persona, o cuando ya existe bajo `home_base` un directorio home con ese nombre sin estar registrado para nadie, el usuario obtiene en su lugar el nombre habitual seguido de `_` y 8 caracteres hexadecimales derivados de su correo (`alice_3f2a9c1e`).
-- Un nombre registrado nunca se asigna a otra persona, ni siquiera después de eliminar a su usuario, de modo que un usuario creado más tarde no puede apropiarse del directorio home de un usuario existente. Un usuario eliminado y creado de nuevo con el mismo correo recupera el mismo nombre.
+- Nunca se usa un nombre de cuenta del sistema (`root`, `daemon`, `sshd` y similares): `root@example.com` obtiene `root_` y 8 caracteres hexadecimales. Un usuario al que una versión anterior dio un nombre así recibe uno nuevo la próxima vez que inicia un VDI, con una advertencia en el log que nombra el antiguo.
+- Un nombre registrado nunca se asigna a otra persona, ni siquiera después de eliminar a su usuario, de modo que un usuario creado más tarde no puede apropiarse del directorio home de un usuario existente. El correo de un usuario eliminado solo se puede volver a crear como una identidad nueva (consulta [Eliminar usuarios](roles-and-access-control.md#deleting-users)), que recibe un nombre nuevo y un directorio home vacío.
 
 Las versiones anteriores derivaban el nombre solo del correo, así que dos de esos usuarios compartían un contenedor y un directorio home.
 
@@ -219,10 +230,26 @@ Cada entrada VDI de Conexiones puede sobrescribir:
 - **Variables de entorno**: pares `KEY=VALUE` personalizados que se pasan al contenedor
 - **Banner**: mensaje que se muestra antes de que empiece la sesión
 
+## Sesiones VDI ad hoc
+
+Un poweruser (cualquiera con `connections.adhoc` pero sin `connections.unrestricted`) puede iniciar un escritorio VDI sin una entrada. Una sesión así nunca toma una imagen ni variables de entorno de quien la solicita: la imagen es la pedida solo cuando `allowed_images` la incluye, y si no, `default_image`. Si no se define ninguna de las dos, el VDI ad hoc se rechaza para quienes no son admin. Un `allowed_images` vacío sigue significando "cualquier imagen" para las entradas y los admins, pero nunca para quien solicita una sesión ad hoc. Las variables de entorno solo vienen de las entradas.
+
+**Actualización desde la 1.17.3 o anteriores:** una solicitud de VDI ad hoc de alguien que no era admin podía ejecutar cualquier imagen local con cualquier entorno, como root dentro del contenedor. Define `default_image` (o incluye las imágenes en `allowed_images`) si tus powerusers inician escritorios sin una entrada.
+
+## Refuerzo de los contenedores
+
+Cada contenedor VDI se inicia con:
+
+- todas las capacidades de Linux eliminadas, y después devueltas solo `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `KILL`, `AUDIT_WRITE` y `NET_BIND_SERVICE`: lo que el entrypoint necesita para crear la cuenta y establecer su contraseña, y lo que `xrdp-sesman` necesita para iniciar la sesión del usuario. No se conceden `NET_RAW` (que permitiría a un escritorio redirigir el tráfico de un vecino en el bridge de Docker), `MKNOD`, `SYS_CHROOT`, `SETFCAP`, `SETPCAP` ni `FSETID`;
+- `no-new-privileges`, de modo que un programa set-user-ID como `sudo` no obtiene nada dentro del escritorio;
+- un límite de `pids_limit` procesos e hilos (predeterminado 4096), para que una fork bomb no pueda agotar el host.
+
+Una imagen xrdp no necesita más: `contrib/vdi-test-image` inicia sesión con estos ajustes. Si tu imagen lo necesita (por ejemplo, usuarios del escritorio que ejecutan `sudo`), define `no_new_privileges = false` y añade las capacidades que necesite con `cap_add`, como `cap_add = ["SYS_CHROOT"]`. Los límites de CPU y memoria son `default_cpu_limit` / `default_memory_limit` y los valores que sobrescribe cada entrada.
+
 ## Notas de seguridad
 
 - Las imágenes de contenedor deben estar descargadas previamente en el host Docker (no hay descarga automática)
 - Usa `allowed_images` para restringir qué imágenes se pueden usar
-- Los contenedores se ejecutan con el aislamiento predeterminado de Docker (sin `--privileged`)
+- Los contenedores se ejecutan sin `--privileged`, con un conjunto reducido de capacidades, `no-new-privileges` y un límite de procesos (consulta [Refuerzo de los contenedores](#container-hardening))
 - Las credenciales se generan automáticamente por sesión (los usuarios nunca ven la contraseña RDP)
 - El usuario `rustguac` necesita acceso al socket de Docker, pero ningún otro permiso elevado

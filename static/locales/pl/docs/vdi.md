@@ -1,5 +1,5 @@
 ---
-source_sha256: bfa6d279f9a2264f9a275cfbb541bf53c5078091b78dbc0a8cb6e1c0bbf49ce6
+source_sha256: 84ebee962ea1c2249bd8b6bf5a6b873c7e49aa0f95d6c9e6c3419d7064d5fda1
 ---
 
 # Kontenery z pulpitem VDI
@@ -48,7 +48,11 @@ enabled = true
 # container_hook_timeout_secs = 10
 # idle_timeout_mins = 60                    # czas życia kontenera po rozłączeniu
 # home_base = "/vdi-homes"                  # trwałe katalogi domowe
-# allowed_images = ["myregistry/desktop:latest"]  # lista dozwolonych, pusta = wszystkie dozwolone
+# allowed_images = ["myregistry/desktop:latest"]  # lista dozwolonych, pusta = wszystkie dozwolone (wpisy, administratorzy)
+# default_image = "myregistry/desktop:latest"      # sesje ad hoc, wpisy bez obrazu
+# pids_limit = 4096                         # procesy i wątki na kontener, 0 = bez limitu
+# no_new_privileges = true                  # false, jeśli użytkownicy pulpitu potrzebują sudo
+# cap_add = []                              # dodatkowe capabilities, zob. Utwardzanie kontenerów
 ```
 
 Użytkownik systemowy `rustguac` musi należeć do grupy `docker`:
@@ -79,9 +83,15 @@ Jeśli obraz ma zakodowane na stałe konto użytkownika, które nie respektuje `
 
 **`VDI_USERNAME` / `VDI_PASSWORD` są nadal wstrzykiwane** z wartościami nadpisań, więc obraz, który *również* je odczytuje, otrzymuje spójny stan. Obrazy ignorujące te zmienne środowiskowe po prostu nadal używają wbudowanego konta; rustguac dba jedynie o to, by logowanie RDP się zgadzało.
 
-Nazwa kontenera jest nadal deterministyczna na podstawie rozwiązanej nazwy użytkownika, więc wielu operatorów łączących się przez wpis ze stałym `container_username` będzie współdzielić tę samą instancję kontenera i ten sam katalog domowy pod `home_base`. Przed użyciem wzorca B na dużą skalę należy upewnić się, że o to właśnie chodzi. Stałe `container_username`, które jest zarazem nazwą konta któregoś użytkownika, daje każdemu korzystającemu z wpisu katalog domowy tego użytkownika, dlatego należy wybierać nazwy, których nie ma żaden użytkownik.
+Nazwa kontenera jest nadal deterministyczna na podstawie rozwiązanej nazwy użytkownika, więc wielu operatorów łączących się przez wpis ze stałym `container_username` będzie współdzielić tę samą instancję kontenera i ten sam katalog domowy pod `home_base`. Przed użyciem wzorca B na dużą skalę należy upewnić się, że o to właśnie chodzi.
 
-Zarówno `container_username`, jak i `container_password` obsługują [zmienne danych logowania](credential-variables.md), więc faktyczną wartość można pobierać z zapisanych danych logowania każdego operatora, zamiast przechowywać ją jawnie we wpisie.
+Stałe `container_username` jest odrzucane przy łączeniu, jeśli:
+
+- jest lub było własną nazwą konta VDI któregoś użytkownika (zob. [Nazwy kont](#account-names)), ponieważ każdy korzystający z wpisu dostałby katalog domowy i pulpit tego użytkownika;
+- jest nazwą konta lub grupy systemowej, taką jak `root`, `daemon`, `xrdp`, `sudo` lub `systemd-*`, której hasło ustawiłby entrypoint obrazu;
+- jest [zmienną danych logowania](credential-variables.md). Ani `container_username`, ani `container_password` nie może nią być: w przeciwnym razie operator mógłby wskazać dowolne konto, innego użytkownika albo `root`.
+
+**Aktualizacja z wersji 1.17.3 lub wcześniejszej:** wpis, którego `container_username` lub `container_password` jest zmienną `$variable` albo wskazuje konto użytkownika lub konto systemowe, nie łączy się już. Należy nadać mu stałą nazwę konta, której nie ma żaden użytkownik.
 
 ### Przykładowy entrypoint
 
@@ -162,11 +172,12 @@ Wydania od 1.5.4 do 1.15.0 zawsze żądały `nosuid,nodev` na montowaniu bind, c
 
 ## Nazwy kont
 
-Każda tożsamość (e-mail logowania, bez rozróżniania wielkości liter, lub nazwa administracyjnego klucza API) dostaje własną nazwę konta VDI, zapisywaną w bazie danych, gdy jest potrzebna po raz pierwszy, i zachowywaną od tej chwili. Nazwa jest kontem wewnątrz kontenera, przyrostkiem nazwy kontenera i nazwą katalogu domowego pod `home_base`.
+Każda tożsamość (e-mail logowania, bez rozróżniania wielkości liter i znaków łudząco podobnych, jak opisano w [Jak logowanie jest dopasowywane do użytkownika](roles-and-access-control.md#how-a-login-is-matched-to-a-user), lub nazwa administracyjnego klucza API) dostaje własną nazwę konta VDI, zapisywaną w bazie danych, gdy jest potrzebna po raz pierwszy, i zachowywaną od tej chwili. Nazwa jest kontem wewnątrz kontenera, przyrostkiem nazwy kontenera i nazwą katalogu domowego pod `home_base`.
 
 - Zwykle nazwą jest część adresu e-mail przed `@`, małymi literami, z każdym znakiem innym niż litera i cyfra zastąpionym przez `_` (`j.doe@example.com` daje `j_doe`).
 - Gdy adres e-mail innego znanego użytkownika daje tę samą nazwę (`j.doe@example.com` i `j_doe@example.com` albo `alice@corp.com` i `alice@gmail.com`), gdy nazwa jest już zapisana dla kogoś innego albo gdy katalog domowy o tej nazwie już istnieje pod `home_base`, nie będąc przypisanym do nikogo, użytkownik dostaje zamiast tego zwykłą nazwę z dopisanym `_` i 8 znakami szesnastkowymi wyliczonymi z jego adresu e-mail (`alice_3f2a9c1e`).
-- Zapisana nazwa nigdy nie jest przydzielana nikomu innemu, nawet po usunięciu jej użytkownika, więc użytkownik utworzony później nie może przejąć katalogu domowego istniejącego użytkownika. Użytkownik usunięty i utworzony ponownie z tym samym adresem e-mail dostaje z powrotem tę samą nazwę.
+- Nazwa konta systemowego (`root`, `daemon`, `sshd` i podobne) nigdy nie jest używana: `root@example.com` dostaje `root_` i 8 znaków szesnastkowych. Użytkownik, któremu wcześniejsza wersja nadała taką nazwę, dostaje nową przy następnym uruchomieniu VDI, z ostrzeżeniem w logu podającym starą.
+- Zapisana nazwa nigdy nie jest przydzielana nikomu innemu, nawet po usunięciu jej użytkownika, więc użytkownik utworzony później nie może przejąć katalogu domowego istniejącego użytkownika. Adres e-mail usuniętego użytkownika można utworzyć ponownie tylko jako nową tożsamość (zob. [Usuwanie użytkowników](roles-and-access-control.md#deleting-users)), która dostaje nową nazwę i pusty katalog domowy.
 
 Wcześniejsze wersje wyprowadzały nazwę wyłącznie z adresu e-mail, więc dwóch takich użytkowników współdzieliło jeden kontener i jeden katalog domowy.
 
@@ -219,10 +230,26 @@ Każdy wpis VDI w Połączeniach może nadpisać:
 - **Zmienne środowiskowe**: własne pary `KEY=VALUE` przekazywane do kontenera
 - **Baner**: komunikat wyświetlany przed rozpoczęciem sesji
 
+## Sesje VDI ad hoc
+
+Użytkownik z rolą poweruser (każdy z `connections.adhoc`, ale bez `connections.unrestricted`) może uruchomić pulpit VDI bez wpisu. Taka sesja nigdy nie przyjmuje od wywołującego obrazu ani zmiennych środowiskowych: obrazem jest ten żądany tylko wtedy, gdy wymienia go `allowed_images`, a w przeciwnym razie `default_image`. Gdy żadne z nich nie jest ustawione, VDI ad hoc jest odrzucane dla użytkowników niebędących administratorami. Pusta lista `allowed_images` nadal oznacza „dowolny obraz” dla wpisów i administratorów, ale nigdy dla wywołującego ad hoc. Zmienne środowiskowe pochodzą wyłącznie z wpisów.
+
+**Aktualizacja z wersji 1.17.3 lub wcześniejszej:** żądanie VDI ad hoc od użytkownika niebędącego administratorem mogło wcześniej uruchomić dowolny lokalny obraz z dowolnym środowiskiem, jako root wewnątrz kontenera. Jeśli użytkownicy z rolą poweruser uruchamiają pulpity bez wpisu, należy ustawić `default_image` (lub wymienić obrazy w `allowed_images`).
+
+## Utwardzanie kontenerów
+
+Każdy kontener VDI startuje z:
+
+- odebranymi wszystkimi capabilities Linuksa, po czym przywracane są tylko `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `KILL`, `AUDIT_WRITE` i `NET_BIND_SERVICE`: to, czego entrypoint potrzebuje, aby utworzyć konto i ustawić jego hasło, oraz to, czego `xrdp-sesman` potrzebuje, aby zalogować użytkownika. `NET_RAW` (które pozwoliłoby jednemu pulpitowi przekierować ruch sąsiada na mostku Dockera), `MKNOD`, `SYS_CHROOT`, `SETFCAP`, `SETPCAP` i `FSETID` nie są nadawane;
+- `no-new-privileges`, więc program z bitem set-user-ID, taki jak `sudo`, nic nie zyskuje wewnątrz pulpitu;
+- limitem `pids_limit` procesów i wątków (domyślnie 4096), więc fork bomb nie może wyczerpać zasobów hosta.
+
+Obraz z xrdp nie potrzebuje więcej: `contrib/vdi-test-image` loguje się przy tych ustawieniach. Jeśli dany obraz potrzebuje więcej (na przykład użytkownicy pulpitu uruchamiają `sudo`), należy ustawić `no_new_privileges = false` i dodać potrzebne capabilities przez `cap_add`, np. `cap_add = ["SYS_CHROOT"]`. Limity CPU i pamięci to `default_cpu_limit` / `default_memory_limit` oraz nadpisania na poziomie wpisu.
+
 ## Uwagi dotyczące bezpieczeństwa
 
 - Obrazy kontenerów muszą być wcześniej pobrane na host Dockera (brak automatycznego pobierania)
 - `allowed_images` pozwala ograniczyć, których obrazów można używać
-- Kontenery działają z domyślną izolacją Dockera (bez `--privileged`)
+- Kontenery działają bez `--privileged`, z ograniczonym zestawem capabilities, `no-new-privileges` i limitem procesów (zob. [Utwardzanie kontenerów](#container-hardening))
 - Dane logowania są generowane automatycznie dla każdej sesji (użytkownicy nigdy nie widzą hasła RDP)
 - Użytkownik `rustguac` potrzebuje dostępu do gniazda Dockera, ale żadnych innych podwyższonych uprawnień

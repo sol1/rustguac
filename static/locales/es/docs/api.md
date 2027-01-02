@@ -1,5 +1,5 @@
 ---
-source_sha256: 72f83a9b5d21b1e4ccf5511b12bb04c0d862fc24c096270662ca45152b8ba8ff
+source_sha256: 9cdcc1fea0e38591f901ba186780a57bee4c990aa748e887cada2b633f6a60ea
 ---
 
 # Referencia de la API
@@ -122,6 +122,8 @@ La respuesta incluye la clave pública en el campo `banner_text`. La conexión S
 ```
 
 `gateway_port` vale 443 de forma predeterminada. Cuando hay un gateway configurado, el destino RDP se resuelve desde el lado del gateway, así que rustguac no resuelve ni comprueba el destino interno contra su lista de redes RDP permitidas local. El propio gateway debe resolverse dentro de `rdp_allowed_networks` en cada sesión. Las sesiones ad hoc restringidas fijan la conexión al gateway a la dirección IP que superó la comprobación; FreeRDP comprueba entonces el certificado del gateway contra esa IP, por lo que la validación del nombre del certificado puede fallar a menos que esté activado `ignore_cert`. Las entradas guardadas y las sesiones de administrador conservan el nombre de host del gateway para validar el certificado. Por ahora, RD Gateway no se puede combinar con hosts de salto SSH.
+
+Sin gateway ni hosts de salto, lo mismo se aplica al propio destino RDP y SPICE: las sesiones ad hoc de usuarios que no son admin se conectan a la dirección IP que superó la comprobación de la lista de redes permitidas, así que un certificado emitido para el nombre necesita `ignore_cert` (o, para SPICE, `spice_cert_subject`), y `auth_pkg` `kerberos` se rechaza para un destino indicado por nombre. Las entradas guardadas y las sesiones de administrador conservan el nombre cuando todas las direcciones a las que resuelve están permitidas. Consulta [Listas de redes permitidas](security.md#network-allowlists-ssrf-protection).
 
 **Sesión RDP con NLA Kerberos:**
 
@@ -249,7 +251,7 @@ El array `jump_hosts` define una cadena ordenada de saltos por bastiones SSH. Ca
 | `rdp_console` | boolean | RDP | Se conecta a la sesión de consola (admin), como `mstsc /admin`. También omite el equilibrio de carga del RD Connection Broker |
 | `rdp_resize_method` | string | RDP | Qué hace un cambio de tamaño del navegador: `display-update` (predeterminado) redimensiona en el sitio, `reconnect` se reconecta con el nuevo tamaño, `none` mantiene el tamaño remoto (para servidores como GNOME Remote Desktop que terminan la sesión al cambiar de tamaño) |
 | `auth_pkg` | string | RDP | Paquete de autenticación NLA: `kerberos`, `ntlm` o vacío (negociar) |
-| `kdc_url` | string | RDP | URL del KDC de Kerberos o del KDC Proxy |
+| `kdc_url` | string | RDP | URL del KDC de Kerberos o del KDC Proxy. Se ignora en las sesiones ad hoc de usuarios que no son admin |
 | `kerberos_cache` | string | RDP | Ruta a la caché de credenciales de Kerberos (avanzado) |
 | `color_depth` | integer | RDP | Profundidad de color en bits (8, 16, 24, 32) |
 | `vnc_resize` | boolean | VNC | Pide al servidor VNC que ajuste su pantalla a la ventana del navegador (predeterminado `false`: la pantalla se escala para encajar). Solo para servidores con su propia pantalla virtual (TigerVNC, Xvnc); una consola física como UltraVNC, RealVNC o x11vnc no puede cambiar de tamaño, y la sesión se bloquea si se le pide. |
@@ -301,7 +303,7 @@ Las solicitudes de admins, incluida una clave de API de admin, se usan tal como 
 | `spice_tls_port` | integer | Puerto TLS, cuando es distinto de `port` (predeterminado: `port`) |
 | `spice_ca_cert` | string | Certificado de CA en PEM para la verificación TLS |
 | `spice_cert_subject` | string | Sujeto esperado del certificado TLS |
-| `spice_proxy` | string | URL del proxy SPICE, por ejemplo `http://host:3128` |
+| `spice_proxy` | string | URL del proxy SPICE, por ejemplo `http://host:3128`. Se ignora en las sesiones ad hoc de usuarios que no son admin |
 | `ignore_cert` | boolean | Acepta cualquier certificado TLS (inseguro) |
 | `color_depth` | integer | Profundidad de color en bits |
 
@@ -309,12 +311,12 @@ Las solicitudes de admins, incluida una clave de API de admin, se usan tal como 
 
 | Campo | Tipo | Descripción |
 |-------|------|-------------|
-| `proxmox_url` | string | URL base de la API de PVE con esquema y puerto, por ejemplo `https://pve.example.com:8006` (obligatorio) |
+| `proxmox_url` | string | URL base de la API de PVE con esquema y puerto, por ejemplo `https://pve.example.com:8006` (obligatorio). Solo esquema, host y puerto; se rechaza una ruta, una consulta o un nombre de usuario |
 | `proxmox_vmid` | integer | Id de la VM cuya consola se abre (obligatorio) |
 | `proxmox_node` | string | Nodo del clúster que aloja la VM. Opcional: si se deja vacío, se resuelve automáticamente a partir del id de la VM (mediante `/cluster/resources`) |
 | `proxmox_token_id` | string | Id del token de API, con el formato `user@realm!tokenname` |
 | `proxmox_token_secret` | string | Secreto del token de API (la mitad UUID) |
-| `proxmox_verify_tls` | boolean | Verifica el certificado TLS de PVE / del proxy SPICE (predeterminado false; PVE trae un certificado de clúster autofirmado) |
+| `proxmox_verify_tls` | boolean | Verifica el certificado TLS de PVE / del proxy SPICE (predeterminado true). Para un clúster autofirmado, confía en él con `[proxmox] ca_file` o `tls_fingerprints` en `config.toml` en lugar de ponerlo a false; consulta [Verificación TLS para Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox) |
 
 El token necesita `VM.Console` (y `VM.Audit` para la detección automática del nodo) en la VM de destino. Al conectar, rustguac llama a la API `spiceproxy` de PVE para obtener un ticket SPICE de un solo uso, así que no se almacena nada sensible aparte del token. Consulta [Sesiones SPICE y Proxmox VE](spice-and-proxmox.md) para el flujo de conexión, las opciones de TLS y la resolución de problemas.
 
@@ -454,11 +456,11 @@ Para crear tu propio cliente, abre el WebSocket en `ws_url` con el subprotocolo 
 
 ### `GET /api/recordings`
 
-Lista todos los archivos de grabación. Requiere el rol **poweruser** o superior. Cuando la conversión a MP4 está disponible en el servidor, cada grabación tiene un campo `mp4` con el estado de su MP4 (ver más abajo); si no, el campo se omite.
+Lista las grabaciones que el llamante puede ver. Requiere `recordings.view` (poweruser y superiores). Una grabación se lista para el usuario que abrió su sesión (el `user` de su archivo `.meta` asociado) y para los llamantes con `sessions.view_all` (admins), que ven todas las grabaciones. Una grabación hecha para alguien que se une con un enlace de compartición o un token de control (`<session id>.<n>.guac`) pertenece al propietario de la sesión igual que la principal, y tiene un campo `joiner` que indica quién se unió; consulta [Seguridad: sesiones compartidas](security.md#shared-sessions). Cuando la conversión a MP4 está disponible en el servidor, cada grabación tiene un campo `mp4` con el estado de su MP4 (ver más abajo); si no, el campo se omite.
 
 ### `GET /api/recordings/:name`
 
-Sirve un archivo de grabación para reproducirlo. Requiere el rol **poweruser** o superior. El nombre de archivo se valida contra el recorrido de rutas (path traversal).
+Sirve un archivo de grabación para reproducirlo. Mismo acceso que la lista: una grabación que el llamante no puede ver da `404`, igual que una que no existe. El nombre de archivo se valida contra el recorrido de rutas (path traversal).
 
 ### `POST /api/recordings/:name/mp4`
 
@@ -490,7 +492,9 @@ Añade un usuario antes de su primer inicio de sesión OIDC, que es la forma en 
 { "email": "jsmith@example.com", "role": "operator", "name": "J Smith" }
 ```
 
-`role` es el nombre de cualquier rol existente, integrado (`admin`, `poweruser`, `operator`, `viewer`) o [personalizado](roles-and-access-control.md#custom-roles); `name` es opcional y se sustituye por el nombre del proveedor al iniciar sesión. El correo debe contener `@`, tener como máximo 254 caracteres y no contener espacios ni caracteres de control; el nombre, como máximo 200 caracteres. Respuestas: `201` con el usuario; `400` para un correo, nombre o rol no válido (`unknown role` si ningún rol tiene ese nombre); `403` si el rol concede permisos que no tienes; `409` si ya existe un usuario con ese correo, sin distinguir mayúsculas y minúsculas. Consulta [Cómo se asocia un inicio de sesión a un usuario](roles-and-access-control.md#how-a-login-is-matched-to-a-user).
+`role` es el nombre de cualquier rol existente, integrado (`admin`, `poweruser`, `operator`, `viewer`) o [personalizado](roles-and-access-control.md#custom-roles); `name` es opcional y se sustituye por el nombre del proveedor al iniciar sesión. El correo debe contener `@`, tener como máximo 254 caracteres y no contener espacios ni caracteres de control; el nombre, como máximo 200 caracteres. Respuestas: `201` con el usuario; `400` para un correo, nombre o rol no válido (`unknown role` si ningún rol tiene ese nombre); `403` si el rol concede permisos que no tienes; `409` si ya existe un usuario con ese correo, sin distinguir mayúsculas y minúsculas ni caracteres de aspecto similar. Consulta [Cómo se asocia un inicio de sesión a un usuario](roles-and-access-control.md#how-a-login-is-matched-to-a-user).
+
+Un correo cuyo usuario se eliminó da `409` con `"deleted": true` (consulta [Eliminar usuarios](roles-and-access-control.md#deleting-users)). Un admin completo (con todos los permisos) puede crearlo de nuevo añadiendo `"reuse_deleted_identity": true`; cualquier otro recibe `403` por ese indicador. El usuario nuevo es una identidad nueva, y la respuesta `201` lleva un `warning` que recuerda revisar las carpetas y entradas cuyo `allowed_users` nombra ese correo.
 
 ### `PUT /api/users/:email/role`
 
@@ -506,7 +510,7 @@ Establece el rol de un usuario.
 
 ### `DELETE /api/users/:email`
 
-Elimina un usuario. Sus [variables de credenciales](credential-variables.md#deleting-a-user) permanecen en Vault, que otras instancias pueden compartir; un admin las elimina a mano.
+Elimina un usuario. Sus [variables de credenciales](credential-variables.md#deleting-a-user) permanecen en Vault, que otras instancias pueden compartir; un admin las elimina a mano. El correo queda registrado como eliminado, así que no se puede volver a crear (ni por un admin, ni por la CLI, ni por un inicio de sesión OIDC) sin `reuse_deleted_identity` (consulta [Eliminar usuarios](roles-and-access-control.md#deleting-users)).
 
 ### `POST /api/users/:email/disable`
 
@@ -673,6 +677,8 @@ Crea una carpeta.
 - `allowed_users` (opcional): correos de inicio de sesión de usuarios individuales que pueden ver la carpeta. No hace falta que hayan iniciado sesión todavía. Hasta 500 por carpeta; los vacíos y los repetidos (sin distinguir mayúsculas y minúsculas) se descartan, y una entrada que contiene espacios o caracteres de control se rechaza con `400`.
 - Con ambas listas vacías, la carpeta es solo para admins. Consulta [Control de acceso a carpetas](roles-and-access-control.md#folder-access-control).
 - `display_name` (opcional): un título que se muestra sobre el nombre de la carpeta en Conexiones y en los resultados de búsqueda, por ejemplo el nombre completo de un cliente sobre una clave de carpeta corta. El nombre de la carpeta sigue siendo la clave que se usa en las rutas y en la API. Se omite de la configuración almacenada cuando está vacío.
+- Solo creación: si ya existe una carpeta con ese nombre, la respuesta es `409` y no se cambia nada, lo pida quien lo pida. Para cambiar una carpeta existente, usa `PUT`.
+- Sin `folders.manage_access`, las listas de acceso deben estar vacías y una subcarpeta hereda el acceso de su carpeta superior. Una ruta que ya contiene entradas pero que nunca se creó como carpeta no está abierta a nadie, así que crearla como subcarpeta (lo que abriría esas entradas a los usuarios de la carpeta superior) se rechaza con `403` salvo que el llamante tenga `folders.manage_access`.
 
 ### `PUT /api/addressbook/folders/:scope/:folder` (admin)
 
@@ -824,7 +830,7 @@ Una entrada puede listar varios protocolos para un mismo host en lugar de un ún
 
 ### `PUT /api/addressbook/folders/:scope/:folder/entries/:entry` (admin)
 
-Actualiza una entrada de conexión, o la crea si no hay ninguna con ese nombre en la carpeta. Usa lectura-modificación-escritura: lee la entrada existente desde Vault y fusiona encima los campos recibidos. Las credenciales (`password`, `private_key`, `container_password`, `proxmox_token_secret`) que se omiten en la solicitud se conservan de la entrada existente, y lo mismo ocurre con `external_id`. Las credenciales de los hosts de salto se fusionan salto a salto por índice. Las reglas de acceso (`allowed_groups`, `allowed_users`) se conservan de la misma forma: una lista que la solicitud omite se conserva, `[]` borra la del host, y en un protocolo `null` elimina su regla propia para que siga la del host (consulta [Cambiar reglas de entradas y protocolos](roles-and-access-control.md#changing-entry-and-protocol-rules)). Un llamante sin `folders.manage_access` recibe `403`, sin que se escriba nada, para un cuerpo que las cambiaría. Si la entrada existente no se puede leer por cualquier motivo distinto de que no exista, la respuesta es `502` y no se escribe nada, de modo que una solicitud sin secretos nunca sustituye a una entrada que los tiene.
+Actualiza una entrada de conexión, o la crea si no hay ninguna con ese nombre en la carpeta. Usa lectura-modificación-escritura: lee la entrada existente desde Vault y fusiona encima los campos recibidos. Las credenciales (`password`, `private_key`, `container_password`, `proxmox_token_secret`) que se omiten en la solicitud se conservan de la entrada existente, y lo mismo ocurre con `external_id`. Las credenciales de los hosts de salto se fusionan salto a salto por índice. Los secretos almacenados pertenecen al destino para el que se introdujeron: cuando la actualización apunta la entrada a otro sitio (otro tipo, host, puerto, URL, gateway, KDC de Kerberos, proxy SPICE, API o VM de Proxmox, imagen VDI o salto), los secretos omitidos se descartan en lugar de conservarse, y un host de salto conserva sus credenciales y su clave de host solo si el salto en esa posición mantiene su dirección. Así, alguien que puede editar entradas, pero no ver sus secretos, no puede apuntar una entrada a un host suyo para recogerlos. Un admin completo (con todos los permisos, como la clave de admin del webhook de NetBox) los conserva, para cambiar la dirección de un servidor. Las reglas de acceso (`allowed_groups`, `allowed_users`) se conservan de la misma forma: una lista que la solicitud omite se conserva, `[]` borra la del host, y en un protocolo `null` elimina su regla propia para que siga la del host (consulta [Cambiar reglas de entradas y protocolos](roles-and-access-control.md#changing-entry-and-protocol-rules)). Un llamante sin `folders.manage_access` recibe `403`, sin que se escriba nada, para un cuerpo que las cambiaría. Si la entrada existente no se puede leer por cualquier motivo distinto de que no exista, la respuesta es `502` y no se escribe nada, de modo que una solicitud sin secretos nunca sustituye a una entrada que los tiene.
 
 Con [protocolos](#multi-protocol-entries), la lista de la solicitud es la lista de protocolos de la entrada, y los secretos se conservan por protocolo: cada protocolo conserva los que omite del protocolo almacenado con el mismo nombre, y el host conserva los suyos. Cuando la solicitud y la entrada almacenada tienen un protocolo cada una, se emparejan sean cuales sean sus nombres, así que un cuerpo antiguo de un solo protocolo que cambia el `type` de una entrada conserva sus secretos como antes. Un cuerpo de un solo protocolo (como el del webhook original de NetBox) enviado para una entrada que tiene varios protocolos los sustituye por ese único protocolo.
 
@@ -839,7 +845,7 @@ Con [protocolos](#multi-protocol-entries), la lista de la solicitud es la lista 
 
 3. Si ninguna entrada lo lleva, se crea la entrada.
 
-Las entradas de otras carpetas que solo comparten el nombre nunca se tocan. Respuestas: `400` sin `external_id`; `409` si `:folder/:entry` pertenece a otro `external_id`, si no tiene `external_id` mientras otra entrada del ámbito ya lleva este (adoptarla pondría el id en dos entradas), o si el `external_id` está almacenado en más de una entrada del ámbito (en ninguno de estos casos se cambia nada); `502` con `"copied": true` si el movimiento copió la entrada pero no pudo eliminar la original (entonces existe en ambas carpetas y la actualización no se aplica). El recorrido del paso 2 lee cada entrada del ámbito, pero solo ocurre cuando la entrada no está ya donde indica la solicitud, es decir, la primera vez que se ve un dispositivo y cuando se mueve.
+Las entradas de otras carpetas que solo comparten el nombre nunca se tocan. El movimiento del paso 2 sigue la regla sobre el público de [mover una entrada](#post-apiaddressbookfoldersscopefolderentriesentrymove-admin): un llamante sin `folders.manage_access` recibe `403`, sin que se cambie nada, cuando la entrada almacena credenciales y la carpeta nueva está abierta a alguien para quien la antigua no lo está (la clave de admin del webhook de NetBox lo tiene). Respuestas: `400` sin `external_id`; `409` si `:folder/:entry` pertenece a otro `external_id`, si no tiene `external_id` mientras otra entrada del ámbito ya lleva este (adoptarla pondría el id en dos entradas), o si el `external_id` está almacenado en más de una entrada del ámbito (en ninguno de estos casos se cambia nada); `502` con `"copied": true` si el movimiento copió la entrada pero no pudo eliminar la original (entonces existe en ambas carpetas y la actualización no se aplica). El recorrido del paso 2 lee cada entrada del ámbito, pero solo ocurre cuando la entrada no está ya donde indica la solicitud, es decir, la primera vez que se ve un dispositivo y cuando se mueve.
 
 ### `GET /api/addressbook/folders/:scope/:folder/defaults` (admin)
 
@@ -891,11 +897,13 @@ Mueve una entrada a otra carpeta con todo lo almacenado en ella, credenciales in
 
 Devuelve `409` si ya existe una entrada con el mismo nombre en el destino (nunca se sobrescribe) y `400` para un ámbito, carpeta o nombre no válido. Si la copia tiene éxito pero la original no se puede eliminar, la respuesta es `502` con `"copied": true`: la entrada existe entonces en ambas carpetas.
 
+Una entrada que almacena credenciales (cualquier campo secreto, o la contraseña o la clave de un host de salto; una referencia `$variable` no lo es) se mueve a otro ámbito, o a una carpeta abierta a alguien para quien su carpeta actual no lo está, solo para un llamante con `folders.manage_access`. Sin él, la respuesta es `403` y no se escribe nada. La misma regla se aplica a copiar, mover y copiar en bloque, y a `PUT ...?move=true`. Consulta [Herencia](roles-and-access-control.md#inheritance).
+
 No muevas una entrada creándola en la carpeta nueva y eliminando la antigua: los endpoints de lectura nunca devuelven credenciales, así que una copia hecha de esa forma no tiene ninguna.
 
 ### `POST /api/addressbook/folders/:scope/:folder/entries/:entry/copy` (admin)
 
-Copia una entrada, credenciales incluidas, a `target_scope`/`target_folder` con el nombre `new_name` (predeterminado: el mismo nombre). Devuelve `409` si el destino existe. Aplica otros cambios a la copia con el `PUT` de arriba, que conserva las credenciales almacenadas que no recibe.
+Copia una entrada, credenciales incluidas, a `target_scope`/`target_folder` con el nombre `new_name` (predeterminado: el mismo nombre). Devuelve `409` si el destino existe, y `403` según la regla sobre el público del movimiento de arriba. Aplica otros cambios a la copia con el `PUT` de arriba, que conserva las credenciales almacenadas que no recibe.
 
 ```json
 { "target_scope": "shared", "target_folder": "servers/linux", "new_name": "web01-copy" }

@@ -1,5 +1,5 @@
 ---
-source_sha256: 96bd0de4bd9910086f156eccbf5aed16892244d5ba254957ac11f9bf178a0aff
+source_sha256: 818bb1627e71928c7b53eccfd557846eb908af02546b88453dc3e2c75ae8d9ee
 ---
 
 # Integracja z NetBox
@@ -179,7 +179,7 @@ Urządzenia z NetBox można automatycznie synchronizować z Połączeniami rustg
 
      `PUT` tworzy wpis przy pierwszym napotkaniu urządzenia, a potem go aktualizuje, zachowując każde hasło lub klucz, które ktoś w międzyczasie zapisał w nim w Vault (NetBox nie przechowuje sekretów, więc webhook nigdy ich nie wysyła). `external_id` to identyfikator urządzenia w NetBox z prefiksem, dzięki któremu urządzenie i maszyna wirtualna o tym samym numerycznym identyfikatorze nie mogą się pomylić; od tej chwili wpis jest dopasowywany właśnie po nim, więc zmiana nazwy urządzenia w NetBox jest tu zmianą nazwy, a nie drugim wpisem obok osieroconego.
 
-     `?move=true` ma znaczenie, gdy folder jest wyliczany z urządzenia, na przykład jeden folder na dzierżawcę (tenant): `.../folders/shared/{{ data.tenant.slug }}/entries/{{ data.name | lower }}?move=true`. Gdy urządzenie zmienia dzierżawcę, wpis z jego `external_id` zostaje odnaleziony w folderze dawnego dzierżawcy i przeniesiony do nowego tym samym przeniesieniem po stronie serwera, którego używa strona Połączenia, więc jego hasło, klucz i zmienne danych logowania przenoszą się razem z nim; następnie stosowana jest aktualizacja. Wpisy, które jedynie mają taką samą nazwę jak urządzenie w innych folderach (dwóch dzierżawców może mieć każdy swój `fw01`), nigdy nie są zmieniane. Pełne zasady i odpowiedzi opisuje [`PUT .../entries/:entry`](api.md#put-apiaddressbookfoldersscopefolderentriesentry-admin).
+     `?move=true` ma znaczenie, gdy folder jest wyliczany z urządzenia, na przykład jeden folder na dzierżawcę (tenant): `.../folders/shared/{{ data.tenant.slug }}/entries/{{ data.name | lower }}?move=true`. Gdy urządzenie zmienia dzierżawcę, wpis z jego `external_id` zostaje odnaleziony w folderze dawnego dzierżawcy i przeniesiony do nowego tym samym przeniesieniem po stronie serwera, którego używa strona Połączenia, więc jego hasło, klucz i zmienne danych logowania przenoszą się razem z nim; następnie stosowana jest aktualizacja. Wpisy, które jedynie mają taką samą nazwę jak urządzenie w innych folderach (dwóch dzierżawców może mieć każdy swój `fw01`), nigdy nie są zmieniane. Przeniesienie zapisanych danych logowania do folderu o innym gronie odbiorców wymaga uprawnienia `folders.manage_access`, które ma administracyjny klucz API; klucz z węższą rolą otrzymuje przy takim przeniesieniu `403` i nic się nie zmienia. Pełne zasady i odpowiedzi opisuje [`PUT .../entries/:entry`](api.md#put-apiaddressbookfoldersscopefolderentriesentry-admin).
 
      Przy jednym folderze na dzierżawcę należy najpierw utworzyć folder każdego dzierżawcy (zob. [Przygotowanie folderu](#folder-setup)). Webhook zapisze dane do folderu bez ustawień, ale dopóki nie ma on listy `allowed_groups` lub `allowed_users`, widzą go tylko administratorzy.
 

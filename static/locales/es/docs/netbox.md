@@ -1,5 +1,5 @@
 ---
-source_sha256: 96bd0de4bd9910086f156eccbf5aed16892244d5ba254957ac11f9bf178a0aff
+source_sha256: 818bb1627e71928c7b53eccfd557846eb908af02546b88453dc3e2c75ae8d9ee
 ---
 
 # Integración con NetBox
@@ -179,7 +179,7 @@ Usa las **condiciones** (conditions) de las Event Rules para sincronizar solo lo
 
      `PUT` crea la entrada la primera vez que ve el dispositivo y la actualiza después, conservando cualquier contraseña o clave que alguien haya guardado en ella desde entonces en Vault (NetBox no lleva secretos, así que el webhook nunca envía ninguno). `external_id` es el id del dispositivo en NetBox, con un prefijo para que un dispositivo y una máquina virtual con el mismo id numérico no puedan coincidir; a partir de entonces es lo que se usa para identificar la entrada, así que renombrar el dispositivo en NetBox es un cambio de nombre aquí, no una segunda entrada junto a una huérfana.
 
-     `?move=true` es importante cuando la carpeta se calcula a partir del dispositivo, por ejemplo una carpeta por tenant: `.../folders/shared/{{ data.tenant.slug }}/entries/{{ data.name | lower }}?move=true`. Cuando un dispositivo cambia de tenant, la entrada con su `external_id` se encuentra en la carpeta del tenant anterior y se mueve a la nueva mediante el mismo movimiento en el servidor que usa la página Conexiones, de modo que su contraseña, su clave y sus variables de credenciales la acompañan; después se aplica la actualización. Las entradas que simplemente comparten el nombre del dispositivo en otras carpetas (dos tenants pueden tener cada uno un `fw01`) nunca se modifican. Las reglas completas y las respuestas están en [`PUT .../entries/:entry`](api.md#put-apiaddressbookfoldersscopefolderentriesentry-admin).
+     `?move=true` es importante cuando la carpeta se calcula a partir del dispositivo, por ejemplo una carpeta por tenant: `.../folders/shared/{{ data.tenant.slug }}/entries/{{ data.name | lower }}?move=true`. Cuando un dispositivo cambia de tenant, la entrada con su `external_id` se encuentra en la carpeta del tenant anterior y se mueve a la nueva mediante el mismo movimiento en el servidor que usa la página Conexiones, de modo que su contraseña, su clave y sus variables de credenciales la acompañan; después se aplica la actualización. Las entradas que simplemente comparten el nombre del dispositivo en otras carpetas (dos tenants pueden tener cada uno un `fw01`) nunca se modifican. Mover credenciales almacenadas a una carpeta con otro público necesita `folders.manage_access`, que tiene la clave de API de admin; una clave con un rol más limitado recibe `403` para ese movimiento y no cambia nada. Las reglas completas y las respuestas están en [`PUT .../entries/:entry`](api.md#put-apiaddressbookfoldersscopefolderentriesentry-admin).
 
      Con una carpeta por tenant, crea primero la carpeta de cada tenant (consulta [Preparar la carpeta](#folder-setup)). El webhook escribirá en una carpeta sin ajustes, pero solo los admins pueden verla hasta que tenga una lista `allowed_groups` o `allowed_users`.
 

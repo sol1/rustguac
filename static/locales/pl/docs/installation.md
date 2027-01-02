@@ -1,5 +1,5 @@
 ---
-source_sha256: 6f709104fee99cee818316476fa778b30e597e00516a5765551792be0f829ebe
+source_sha256: 71d16e20a5a8b602a2bbbaee280832656765e761d1cece5b003ec12da3fcd491
 ---
 
 # Instalacja
@@ -152,8 +152,11 @@ docker run -d --name rustguac -p 8089:8089 \
   -v /var/run/docker.sock:/var/run/docker.sock \
   --group-add $(getent group docker | cut -d: -f3) \
   -v /run/rustguac/web:/run/rustguac/web \
+  --ulimit nofile=65536:65536 \
   sol1/rustguac:latest
 ```
+
+`--ulimit` daje rustguac zapas na wiele połączeń; patrz [Limity połączeń](security.md#connection-limits).
 
 Ten sam obraz jest też dostępny w GitHub Container Registry jako `ghcr.io/sol1/rustguac` (od 1.14.5), jeśli ktoś woli pobierać go stamtąd.
 

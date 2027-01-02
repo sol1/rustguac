@@ -1,5 +1,5 @@
 ---
-source_sha256: 2e8e7c5cd5db2b9b558bd39e54afa02d7c1265a12d94bfa6abfd3375b76f3250
+source_sha256: 3794073db6bf65bcb2d86682d67757b37c674e152b923d6b746bfc5bb3f2f73f
 ---
 
 # Integraciones
@@ -790,7 +790,7 @@ Debe proporcionarse al menos uno de `password` o `private_key` por salto.
 
 **Reescritura de URL en sesiones web:** Cuando se configuran hosts de salto para una sesión de navegador web, el túnel SSH reenvía al host y al puerto de la URL (deducido del esquema: 80 para HTTP, 443 para HTTPS, o el puerto explícito). La URL que se pasa a Chromium se reescribe como `{scheme}://127.0.0.1:{tunnel_port}{path}`. Esto significa que los destinos HTTPS mostrarán avisos de certificado, ya que el nombre de host deja de coincidir con el certificado. La URL original se sigue mostrando en la lista de sesiones.
 
-**Proxmox VE a través de hosts de salto:** rustguac abre una cadena de túneles hacia la API de PVE (`proxmox_url`, puerto 8006 si la URL no indica ninguno) para la solicitud de consola y, después, una segunda cadena hacia el proxy SPICE indicado en la respuesta de la consola (puerto 3128 si no indica ninguno), y apunta guacd a ese reenvío local. Se accede a la API en una dirección de loopback con la que no coincide ningún certificado de PVE, así que la verificación de certificados se desactiva para la llamada a la API; el túnel SSH protege ese tramo. La conexión TLS de SPICE viaja dentro del `CONNECT` del proxy, de modo que, cuando `proxmox_verify_tls` está activado, el certificado del servidor SPICE se sigue verificando contra la CA del clúster.
+**Proxmox VE a través de hosts de salto:** rustguac abre una cadena de túneles hacia la API de PVE (`proxmox_url`, puerto 8006 si la URL no indica ninguno) para la solicitud de consola y, después, una segunda cadena hacia el proxy SPICE indicado en la respuesta de la consola (puerto 3128 si no indica ninguno), y apunta guacd a ese reenvío local. La llamada a la API sigue nombrando el host de la API, así que su certificado se verifica igual que en una conexión directa (consulta [Verificación TLS para Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox)). La conexión TLS de SPICE viaja dentro del `CONNECT` del proxy, de modo que, cuando `proxmox_verify_tls` está activado, el certificado del servidor SPICE se sigue verificando contra la CA del clúster.
 
 **Listas de permitidos:** con hosts de salto configurados, el destino lo resuelve el bastión, no rustguac, por lo que el destino no se comprueba contra las listas de redes permitidas locales. En las sesiones ad hoc de quienes no son administradores, se comprueba en su lugar el primer host de salto contra `ssh_allowed_networks`; los hosts de salto de las entradas de conexión y de las sesiones creadas por administradores no se comprueban. Consulta [Listas de redes permitidas](security.md#network-allowlists-ssrf-protection).
 
@@ -1139,7 +1139,7 @@ rustguac ALL=(root) NOPASSWD: /usr/bin/umount <mount_point>
 rustguac ALL=(root) NOPASSWD: /usr/bin/chown <uid>\:<gid> <mount_point>
 ```
 
-`<uid>` y `<gid>` son los identificadores numéricos del usuario rustguac (`id -u rustguac`, `id -g rustguac`). Cada regla es un comando exacto. No use nunca un comodín (`*`) en ellas: en sudoers un comodín también coincide con espacios, así que una regla como `chown *:* <mount_point>` permite al usuario rustguac añadir cualquier archivo al comando y apropiárselo, con lo que obtiene root. drive-setup.sh anterior a 1.17.4 instalaba una regla así; al actualizar el paquete se reescribe. El archivo del contenedor LUKS pertenece a root, ya que solo `sudo cryptsetup` lo abre.
+`<uid>` y `<gid>` son los identificadores numéricos del usuario rustguac (`id -u rustguac`, `id -g rustguac`). Cada regla es un comando exacto. No uses nunca un comodín (`*`) en ellas: en sudoers un comodín también coincide con espacios, así que una regla como `chown *:* <mount_point>` permite al usuario rustguac añadir cualquier archivo al comando y apropiárselo, con lo que obtiene root. drive-setup.sh anterior a 1.17.4 instalaba una regla así; al actualizar el paquete se reescribe. El archivo del contenedor LUKS pertenece a root, ya que solo `sudo cryptsetup` lo abre.
 
 ---
 

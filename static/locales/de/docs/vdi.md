@@ -1,5 +1,5 @@
 ---
-source_sha256: bfa6d279f9a2264f9a275cfbb541bf53c5078091b78dbc0a8cb6e1c0bbf49ce6
+source_sha256: 84ebee962ea1c2249bd8b6bf5a6b873c7e49aa0f95d6c9e6c3419d7064d5fda1
 ---
 
 # VDI-Desktop-Container
@@ -48,7 +48,11 @@ enabled = true
 # container_hook_timeout_secs = 10
 # idle_timeout_mins = 60                    # Lebensdauer des Containers nach der Trennung
 # home_base = "/vdi-homes"                  # persistente Home-Verzeichnisse
-# allowed_images = ["myregistry/desktop:latest"]  # Whitelist, leer = alle erlaubt
+# allowed_images = ["myregistry/desktop:latest"]  # Whitelist, leer = alle erlaubt (Einträge, Admins)
+# default_image = "myregistry/desktop:latest"      # Ad-hoc-Sitzungen, Einträge ohne Image
+# pids_limit = 4096                         # Prozesse und Threads pro Container, 0 = kein Limit
+# no_new_privileges = true                  # false, wenn Desktop-Benutzer sudo brauchen
+# cap_add = []                              # zusätzliche Capabilities, siehe Härtung der Container
 ```
 
 Der Systembenutzer `rustguac` muss Mitglied der Gruppe `docker` sein:
@@ -79,9 +83,15 @@ Wenn Ihr Image ein fest codiertes Benutzerkonto hat, das `VDI_USERNAME` / `VDI_P
 
 **`VDI_USERNAME` / `VDI_PASSWORD` werden trotzdem übergeben**, und zwar mit den überschreibenden Werten, sodass ein Image, das sie *ebenfalls* liest, einen konsistenten Zustand erhält. Images, die die Umgebungsvariablen ignorieren, verwenden einfach weiter ihr eingebautes Konto; rustguac stellt lediglich sicher, dass die RDP-Anmeldung dazu passt.
 
-Der Containername wird weiterhin deterministisch aus dem aufgelösten Benutzernamen gebildet. Mehrere Operatoren, die sich über einen Eintrag mit festem `container_username` verbinden, teilen sich daher dieselbe Container-Instanz und dasselbe Home-Verzeichnis unter `home_base`. Prüfen Sie, ob Sie das wirklich wollen, bevor Sie Muster B in größerem Umfang einsetzen. Ein fester `container_username`, der zugleich der eigene Kontoname eines Benutzers ist, gibt allen, die den Eintrag verwenden, das Home-Verzeichnis dieses Benutzers. Wählen Sie also Namen, die kein Benutzer hat.
+Der Containername wird weiterhin deterministisch aus dem aufgelösten Benutzernamen gebildet. Mehrere Operatoren, die sich über einen Eintrag mit festem `container_username` verbinden, teilen sich daher dieselbe Container-Instanz und dasselbe Home-Verzeichnis unter `home_base`. Prüfen Sie, ob Sie das wirklich wollen, bevor Sie Muster B in größerem Umfang einsetzen.
 
-Sowohl `container_username` als auch `container_password` unterstützen [Anmeldedaten-Variablen](credential-variables.md), sodass der eigentliche Wert aus den gespeicherten Anmeldedaten des jeweiligen Operators stammen kann, statt im Klartext im Eintrag zu stehen.
+Ein fester `container_username` wird beim Verbinden abgelehnt, wenn er:
+
+- der eigene VDI-Kontoname eines Benutzers ist oder war (siehe [Kontonamen](#account-names)), da alle, die den Eintrag verwenden, das Home-Verzeichnis und den Desktop dieses Benutzers bekämen;
+- ein System-Konto- oder Gruppenname ist, etwa `root`, `daemon`, `xrdp`, `sudo` oder `systemd-*`, dessen Passwort der Entrypoint des Images setzen würde;
+- eine [Anmeldedaten-Variable](credential-variables.md) ist. Weder `container_username` noch `container_password` kann eine sein: Ein Operator könnte sonst ein beliebiges Konto angeben, das eines anderen Benutzers oder `root`.
+
+**Upgrade von 1.17.3 oder älter:** Ein Eintrag, dessen `container_username` oder `container_password` eine `$variable` ist oder das Konto eines Benutzers oder ein System-Konto nennt, verbindet sich nicht mehr. Geben Sie ihm einen festen Kontonamen, den kein Benutzer hat.
 
 ### Beispiel-Entrypoint
 
@@ -162,11 +172,12 @@ Die Versionen 1.5.4 bis 1.15.0 haben für den Bind-Mount immer `nosuid,nodev` an
 
 ## Kontonamen
 
-Jede Identität (Anmelde-E-Mail-Adresse ohne Beachtung der Groß-/Kleinschreibung oder Name eines Admin-API-Schlüssels) erhält einen eigenen VDI-Kontonamen, der beim ersten Bedarf in der Datenbank gespeichert und von da an beibehalten wird. Der Name ist das Konto im Container, das Suffix des Containernamens und der Name des Home-Verzeichnisses unter `home_base`.
+Jede Identität (Anmelde-E-Mail-Adresse ohne Beachtung der Groß-/Kleinschreibung und ähnlich aussehender Zeichen, wie unter [Wie eine Anmeldung einem Benutzer zugeordnet wird](roles-and-access-control.md#how-a-login-is-matched-to-a-user) beschrieben, oder Name eines Admin-API-Schlüssels) erhält einen eigenen VDI-Kontonamen, der beim ersten Bedarf in der Datenbank gespeichert und von da an beibehalten wird. Der Name ist das Konto im Container, das Suffix des Containernamens und der Name des Home-Verzeichnisses unter `home_base`.
 
 - Der übliche Name ist der Teil der E-Mail-Adresse vor dem `@`, in Kleinbuchstaben, wobei alles außer Buchstaben und Ziffern durch `_` ersetzt wird (`j.doe@example.com` ergibt `j_doe`).
 - Wenn die E-Mail-Adresse eines anderen bekannten Benutzers denselben Namen ergibt (`j.doe@example.com` und `j_doe@example.com` oder `alice@corp.com` und `alice@gmail.com`), wenn der Name bereits für jemand anderen gespeichert ist oder wenn unter `home_base` bereits ein Home-Verzeichnis dieses Namens existiert, ohne für jemanden gespeichert zu sein, erhält der Benutzer stattdessen den üblichen Namen, gefolgt von `_` und 8 Hex-Zeichen aus seiner E-Mail-Adresse (`alice_3f2a9c1e`).
-- Ein gespeicherter Name wird nie an jemand anderen vergeben, auch nicht nachdem sein Benutzer gelöscht wurde, sodass ein später angelegter Benutzer nicht das Home-Verzeichnis eines bestehenden Benutzers übernehmen kann. Ein Benutzer, der gelöscht und mit derselben E-Mail-Adresse neu angelegt wird, erhält denselben Namen zurück.
+- Ein System-Kontoname (`root`, `daemon`, `sshd` und dergleichen) wird nie verwendet: `root@example.com` erhält `root_` und 8 Hex-Zeichen. Ein Benutzer, dem eine frühere Version einen solchen Namen gegeben hat, erhält beim nächsten Start eines VDI einen neuen, mit einer Warnung im Log, die den alten nennt.
+- Ein gespeicherter Name wird nie an jemand anderen vergeben, auch nicht nachdem sein Benutzer gelöscht wurde, sodass ein später angelegter Benutzer nicht das Home-Verzeichnis eines bestehenden Benutzers übernehmen kann. Die E-Mail-Adresse eines gelöschten Benutzers kann nur als neue Identität neu angelegt werden (siehe [Benutzer löschen](roles-and-access-control.md#deleting-users)), die einen neuen Namen und ein leeres Home-Verzeichnis erhält.
 
 Frühere Versionen haben den Namen allein aus der E-Mail-Adresse abgeleitet, sodass sich zwei solche Benutzer einen Container und ein Home-Verzeichnis teilten.
 
@@ -219,10 +230,26 @@ Jeder VDI-Eintrag in den Verbindungen kann Folgendes überschreiben:
 - **Umgebungsvariablen**: eigene `KEY=VALUE`-Paare, die an den Container übergeben werden
 - **Banner**: Meldung, die vor dem Start der Sitzung angezeigt wird
 
+## Ad-hoc-VDI-Sitzungen
+
+Ein poweruser (jeder mit `connections.adhoc`, aber ohne `connections.unrestricted`) kann einen VDI-Desktop ohne Eintrag starten. Eine solche Sitzung übernimmt nie ein Image oder Umgebungsvariablen vom Aufrufer: Das angeforderte Image wird nur verwendet, wenn `allowed_images` es aufführt, sonst `default_image`. Ist keines von beiden gesetzt, wird Ad-hoc-VDI für Nicht-Admins abgelehnt. Ein leeres `allowed_images` bedeutet für Einträge und Admins weiterhin „jedes Image“, für einen Ad-hoc-Aufrufer aber nie. Umgebungsvariablen kommen nur aus Einträgen.
+
+**Upgrade von 1.17.3 oder älter:** Eine Ad-hoc-VDI-Anfrage eines Nicht-Admins konnte bisher jedes lokale Image mit beliebiger Umgebung ausführen, als root im Container. Setzen Sie `default_image` (oder führen Sie die Images in `allowed_images` auf), wenn Ihre poweruser Desktops ohne Eintrag starten.
+
+## Härtung der Container
+
+Jeder VDI-Container startet mit:
+
+- allen Linux-Capabilities entzogen, danach nur `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `KILL`, `AUDIT_WRITE` und `NET_BIND_SERVICE` zurückgegeben: was der Entrypoint braucht, um das Konto anzulegen und sein Passwort zu setzen, und was `xrdp-sesman` braucht, um den Benutzer anzumelden. `NET_RAW` (womit ein Desktop den Verkehr eines Nachbarn auf der Docker-Bridge umleiten könnte), `MKNOD`, `SYS_CHROOT`, `SETFCAP`, `SETPCAP` und `FSETID` werden nicht vergeben;
+- `no-new-privileges`, sodass ein Set-User-ID-Programm wie `sudo` im Desktop nichts gewinnt;
+- einem Limit von `pids_limit` Prozessen und Threads (Standard 4096), sodass eine Fork-Bombe den Host nicht erschöpfen kann.
+
+Ein xrdp-Image braucht nicht mehr: `contrib/vdi-test-image` meldet sich mit diesen Einstellungen an. Braucht Ihr Image mehr (zum Beispiel Desktop-Benutzer, die `sudo` ausführen), setzen Sie `no_new_privileges = false` und fügen Sie die nötigen Capabilities mit `cap_add` hinzu, etwa `cap_add = ["SYS_CHROOT"]`. CPU- und Speicherlimits sind `default_cpu_limit` / `default_memory_limit` und die Überschreibungen pro Eintrag.
+
 ## Sicherheitshinweise
 
 - Container-Images müssen vorab auf den Docker-Host gezogen werden (kein automatisches Pull)
 - Verwenden Sie `allowed_images`, um einzuschränken, welche Images verwendet werden dürfen
-- Container laufen mit der Standard-Isolation von Docker (kein `--privileged`)
+- Container laufen ohne `--privileged`, mit einem reduzierten Satz an Capabilities, `no-new-privileges` und einem Prozesslimit (siehe [Härtung der Container](#container-hardening))
 - Anmeldedaten werden pro Sitzung automatisch erzeugt (Benutzer sehen das RDP-Passwort nie)
 - Der Benutzer `rustguac` benötigt Zugriff auf den Docker-Socket, aber keine weiteren erhöhten Berechtigungen
