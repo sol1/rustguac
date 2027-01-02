@@ -44,6 +44,11 @@ jobs:
           echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
           echo "Rebuilding the web images of $tag" >> "$GITHUB_STEP_SUMMARY"
 
+  # Three jobs per image, so nothing that runs repository code or restores a
+  # cache ever holds the Docker Hub token or can change what is pushed
+  # (audit 2027-01, P23). build: no secrets, no cache, saves the image.
+  # test: no secrets, runs cargo (cache allowed). push: holds the token,
+  # runs no repository code, pushes the saved image if test passed.
   build:
     name: Rebuild (${{ matrix.browser }}, ${{ matrix.arch }})
     needs: release
@@ -66,16 +71,16 @@ jobs:
     steps:
       # The release's own image files, so the image keeps the contract that
       # release's rustguac expects.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           ref: ${{ needs.release.outputs.tag }}
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       # No cache and a fresh base image: the point is today's packages.
       - name: Build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: contrib/web-images
           file: contrib/web-images/${{ matrix.browser }}/Dockerfile
@@ -117,23 +122,77 @@ jobs:
           bin=chromium; [ "$B" = firefox ] && bin=firefox-esr
           docker run --rm --entrypoint "$bin" "candidate:$B" --version
 
-      # A real container session (relay, proxy, clean removal), as in CI.
-      # amd64 only: the test needs the AppArmor setup of the x86 runners.
+      - name: Save the image
+        if: steps.diff.outputs.changed == 'true'
+        run: |
+          docker image inspect -f '{{.Id}}' "candidate:$B" > id.txt
+          docker save "candidate:$B" | gzip -1 > image.tar.gz
+
+      - name: Upload the image
+        if: steps.diff.outputs.changed == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate-${{ matrix.browser }}-${{ matrix.arch }}
+          path: |
+            image.tar.gz
+            id.txt
+          retention-days: 1
+          compression-level: 0
+
+  # A real container session (relay, proxy, clean removal), as in CI.
+  # amd64 only: the test needs the AppArmor setup of the x86 runners.
+  test:
+    name: Container session test (${{ matrix.browser }})
+    needs: [release, build]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+    runs-on: ubuntu-latest
+    env:
+      B: ${{ matrix.browser }}
+    steps:
+      - name: Download the image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-${{ matrix.browser }}-amd64
+          path: candidate
+
+      - name: Was it rebuilt
+        id: have
+        run: |
+          if [ -f "candidate/candidate-$B-amd64/image.tar.gz" ]; then
+            echo "image=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "$B: not rebuilt, nothing to test" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.have.outputs.image == 'true'
+        with:
+          persist-credentials: false
+          ref: ${{ needs.release.outputs.tag }}
+
+      - name: Load the image
+        if: steps.have.outputs.image == 'true'
+        run: gunzip -c "candidate/candidate-$B-amd64/image.tar.gz" | docker load
+
       - name: Load the AppArmor profile
-        if: steps.diff.outputs.changed == 'true' && matrix.arch == 'amd64'
+        if: steps.have.outputs.image == 'true'
         run: |
           sudo cp contrib/web-images/apparmor-rustguac-web /etc/apparmor.d/rustguac-web
           sudo apparmor_parser -r /etc/apparmor.d/rustguac-web
 
       - name: Install Rust toolchain
-        if: steps.diff.outputs.changed == 'true' && matrix.arch == 'amd64'
+        if: steps.have.outputs.image == 'true'
         run: |
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Cache cargo registry & target
-        if: steps.diff.outputs.changed == 'true' && matrix.arch == 'amd64'
-        uses: actions/cache@v6
+        if: steps.have.outputs.image == 'true'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -143,31 +202,80 @@ jobs:
           restore-keys: web-${{ runner.os }}-cargo-
 
       - name: Container session test
-        if: steps.diff.outputs.changed == 'true' && matrix.arch == 'amd64'
+        if: steps.have.outputs.image == 'true'
         env:
           RG_WEB_TEST_APPARMOR: rustguac-web
         run: |
           export "RG_WEB_TEST_$(echo "$B" | tr a-z A-Z)=candidate:$B"
-          cargo test 'web::' -- --ignored --nocapture
+          cargo test --locked 'web::' -- --ignored --nocapture
+
+  # Only the dated per-arch tag here; the publish job moves the others
+  # once every leg has finished. An amd64 image is pushed only if its
+  # container session test passed.
+  push:
+    name: Push (${{ matrix.browser }}, ${{ matrix.arch }})
+    needs: [release, build, test]
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox]
+        arch: [amd64, arm64]
+    runs-on: ubuntu-latest
+    env:
+      B: ${{ matrix.browser }}
+      ARCH: ${{ matrix.arch }}
+      VER: ${{ needs.release.outputs.version }}
+      DATE: ${{ needs.release.outputs.date }}
+      TEST_RESULT: ${{ needs.test.result }}
+    steps:
+      - name: Download the image
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: candidate-${{ matrix.browser }}-${{ matrix.arch }}
+          path: candidate
+
+      - name: Was it rebuilt and tested
+        id: have
+        run: |
+          dir="candidate/candidate-$B-$ARCH"
+          if [ ! -f "$dir/image.tar.gz" ]; then
+            echo "$B $ARCH: not rebuilt" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The test job is a matrix; its result is success only if every
+          # browser that was rebuilt passed.
+          if [ "$ARCH" = amd64 ] && [ "$TEST_RESULT" != success ]; then
+            echo "::error::$B $ARCH: container session test did not pass, not pushing"
+            exit 1
+          fi
+          echo "image=true" >> "$GITHUB_OUTPUT"
+
+      - name: Load and check the image
+        if: steps.have.outputs.image == 'true'
+        run: |
+          dir="candidate/candidate-$B-$ARCH"
+          gunzip -c "$dir/image.tar.gz" | docker load
+          want=$(cat "$dir/id.txt")
+          got=$(docker image inspect -f '{{.Id}}' "candidate:$B")
+          [ "$want" = "$got" ] || { echo "::error::image id $got, expected $want"; exit 1; }
 
       - name: Log in to Docker Hub
-        if: steps.diff.outputs.changed == 'true'
-        uses: docker/login-action@v4.8.0
+        if: steps.have.outputs.image == 'true'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Only the dated per-arch tag here; the publish job moves the others
-      # once every leg has finished.
       - name: Push
-        if: steps.diff.outputs.changed == 'true'
+        if: steps.have.outputs.image == 'true'
         run: |
           docker tag "candidate:$B" "sol1/rustguac-web-$B:$VER-$DATE-$ARCH"
           docker push -q "sol1/rustguac-web-$B:$VER-$DATE-$ARCH"
 
   publish:
     name: Publish manifests
-    needs: [release, build]
+    needs: [release, push]
     # A browser or arch whose leg failed keeps its current image; the rest
     # still publish.
     if: ${{ !cancelled() && needs.release.result == 'success' }}
@@ -180,16 +288,15 @@ jobs:
       DATE: ${{ needs.release.outputs.date }}
     steps:
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to Docker Hub
-        uses: docker/login-action@v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}

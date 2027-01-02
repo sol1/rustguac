@@ -4,8 +4,10 @@ on:
   push:
     tags: ["v*"]
 
+# Read-only by default; only the job that creates the GitHub release can
+# write (audit 2027-01, P23).
 permissions:
-  contents: write
+  contents: read
 
 env:
   GUACD_REPO: https://github.com/apache/guacamole-server.git
@@ -21,8 +23,9 @@ jobs:
     container: debian:trixie
 
     steps:
-      - uses: actions/checkout@v7
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install build dependencies
         run: |
           apt-get update
@@ -64,7 +67,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/check-guacd-plugins.sh" "$GITHUB_WORKSPACE/debian/staging/opt/rustguac/lib"
 
       - name: Build rustguac
-        run: $HOME/.cargo/bin/cargo build --release
+        run: $HOME/.cargo/bin/cargo build --locked --release
 
       - name: Build .deb package
         run: |
@@ -83,7 +86,7 @@ jobs:
           cp ../*.deb .
 
       - name: Upload .deb artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deb-package
           path: "*.deb"
@@ -114,7 +117,7 @@ jobs:
             "rustguac-${TAG_VERSION}-linux-amd64"
 
       - name: Upload tarball artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tarball
           path: rustguac-*-linux-amd64.tar.gz
@@ -130,8 +133,9 @@ jobs:
     container: debian:trixie
 
     steps:
-      - uses: actions/checkout@v7
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install build dependencies
         run: |
           apt-get update
@@ -173,7 +177,7 @@ jobs:
           bash "$GITHUB_WORKSPACE/scripts/check-guacd-plugins.sh" "$GITHUB_WORKSPACE/debian/staging/opt/rustguac/lib"
 
       - name: Build rustguac
-        run: $HOME/.cargo/bin/cargo build --release
+        run: $HOME/.cargo/bin/cargo build --locked --release
 
       - name: Build .deb package
         run: |
@@ -191,7 +195,7 @@ jobs:
           cp ../*.deb .
 
       - name: Upload .deb artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: deb-package-arm64
           path: "*.deb"
@@ -220,7 +224,7 @@ jobs:
             "rustguac-${TAG_VERSION}-linux-arm64"
 
       - name: Upload tarball artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: tarball-arm64
           path: rustguac-*-linux-arm64.tar.gz
@@ -238,11 +242,13 @@ jobs:
     outputs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to Docker Hub
-        uses: docker/login-action@v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -251,14 +257,12 @@ jobs:
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Build and push amd64 image
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64
           push: true
           tags: sol1/rustguac:${{ steps.version.outputs.version }}-amd64
-          cache-from: type=gha,scope=docker-amd64
-          cache-to: type=gha,mode=max,scope=docker-amd64
 
   build-docker-arm64:
     name: Build Docker (arm64)
@@ -266,11 +270,13 @@ jobs:
     outputs:
       digest: ${{ steps.build.outputs.digest }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to Docker Hub
-        uses: docker/login-action@v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -279,14 +285,12 @@ jobs:
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Build and push arm64 image
         id: build
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/arm64
           push: true
           tags: sol1/rustguac:${{ steps.version.outputs.version }}-arm64
-          cache-from: type=gha,scope=docker-arm64
-          cache-to: type=gha,mode=max,scope=docker-arm64
 
   # Combine the two per-arch images into the published multi-arch tags.
   # This is cheap (metadata only — no rebuild).
@@ -299,12 +303,12 @@ jobs:
       packages: write
     steps:
       - name: Log in to Docker Hub
-        uses: docker/login-action@v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -313,8 +317,10 @@ jobs:
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Create and push multi-arch manifests
+        env:
+          VERSION_OUT: ${{ steps.version.outputs.version }}
         run: |
-          VER="${{ steps.version.outputs.version }}"
+          VER="$VERSION_OUT"
           docker buildx imagetools create \
             -t "sol1/rustguac:${VER}" \
             -t "sol1/rustguac:latest" \
@@ -325,8 +331,10 @@ jobs:
       # stays the primary, so a ghcr problem doesn't hold up the release.
       - name: Copy multi-arch image to ghcr.io
         continue-on-error: true
+        env:
+          VERSION_OUT: ${{ steps.version.outputs.version }}
         run: |
-          VER="${{ steps.version.outputs.version }}"
+          VER="$VERSION_OUT"
           docker buildx imagetools create \
             -t "ghcr.io/sol1/rustguac:${VER}" \
             -t "ghcr.io/sol1/rustguac:latest" \
@@ -354,11 +362,13 @@ jobs:
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Log in to Docker Hub
-        uses: docker/login-action@v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -366,7 +376,7 @@ jobs:
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Build and push
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: contrib/web-images
           file: contrib/web-images/${{ matrix.browser }}/Dockerfile
@@ -376,8 +386,6 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/sol1/rustguac
             org.opencontainers.image.licenses=Apache-2.0
-          cache-from: type=gha,scope=web-${{ matrix.browser }}-${{ matrix.arch }}
-          cache-to: type=gha,mode=max,scope=web-${{ matrix.browser }}-${{ matrix.arch }}
 
   build-web-manifests:
     name: Publish web image manifests
@@ -388,12 +396,12 @@ jobs:
       packages: write
     steps:
       - name: Log in to Docker Hub
-        uses: docker/login-action@v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4.8.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -402,8 +410,10 @@ jobs:
         id: version
         run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
       - name: Create and push multi-arch manifests
+        env:
+          VERSION_OUT: ${{ steps.version.outputs.version }}
         run: |
-          VER="${{ steps.version.outputs.version }}"
+          VER="$VERSION_OUT"
           for b in chromium firefox; do
             docker buildx imagetools create \
               -t "sol1/rustguac-web-${b}:${VER}" \
@@ -414,8 +424,10 @@ jobs:
       # Copies on ghcr.io, as for the main image. Docker Hub stays primary.
       - name: Copy to ghcr.io
         continue-on-error: true
+        env:
+          VERSION_OUT: ${{ steps.version.outputs.version }}
         run: |
-          VER="${{ steps.version.outputs.version }}"
+          VER="$VERSION_OUT"
           for b in chromium firefox; do
             docker buildx imagetools create \
               -t "ghcr.io/sol1/rustguac-web-${b}:${VER}" \
@@ -432,37 +444,40 @@ jobs:
   release:
     name: Create Release
     needs: [build-deb, build-deb-arm64, build-docker-manifest, build-web-manifests]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Download deb artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: deb-package
           path: artifacts/deb-package
 
       - name: Download tarball artifact
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tarball
           path: artifacts/tarball
 
       - name: Download deb artifact (arm64)
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: deb-package-arm64
           path: artifacts/deb-package-arm64
 
       - name: Download tarball artifact (arm64)
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: tarball-arm64
           path: artifacts/tarball-arm64
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
         with:
           generate_release_notes: true
           files: |

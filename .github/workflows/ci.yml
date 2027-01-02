@@ -5,15 +5,41 @@ on:
     branches: [main]
   pull_request:
 
+# Read-only token for every job (audit 2027-01, P23).
+permissions:
+  contents: read
+
 jobs:
+  # Workflow lint (audit 2027-01, P23): actionlint for mistakes, zizmor for
+  # security (unpinned actions, token permissions, template injection,
+  # cache poisoning, persisted credentials). Images pinned by digest.
+  workflow-lint:
+    name: Workflow lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            rhysd/actionlint@sha256:887a259a5a534f3c4f36cb02dca341673c6089431057242cdc931e9f133147e9 \
+            -no-color -oneline -ignore 'shellcheck reported issue'
+      - name: zizmor
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo \
+            ghcr.io/zizmorcore/zizmor@sha256:a6460f1b6fe3dc08e588d314e73563bdd218ee30c995a4be5e9ee5bd300391ce \
+            --offline .github/workflows
+
   check:
     name: Build & Lint
     runs-on: ubuntu-latest
     container: debian:trixie-slim
 
     steps:
-      - uses: actions/checkout@v7
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install system dependencies
         run: |
           apt-get update
@@ -31,7 +57,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Cache cargo registry & target
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry
@@ -44,10 +70,10 @@ jobs:
         run: $HOME/.cargo/bin/cargo fmt --check
 
       - name: Clippy
-        run: $HOME/.cargo/bin/cargo clippy --all-targets -- -D warnings
+        run: $HOME/.cargo/bin/cargo clippy --locked --all-targets -- -D warnings
 
       - name: Build
-        run: $HOME/.cargo/bin/cargo build --release
+        run: $HOME/.cargo/bin/cargo build --locked --release
 
       - name: Test
         # Debug profile deliberately, not --release: debug_assertions and
@@ -57,7 +83,7 @@ jobs:
         # silently. Until now nothing here ran the suite at all, so the
         # regression tests guarding past data-loss and access-control bugs
         # were never exercised on a PR.
-        run: $HOME/.cargo/bin/cargo test
+        run: $HOME/.cargo/bin/cargo test --locked
 
       - name: Client tests
         # Plain-node tests of the browser client (tests/*.mjs): no browser
@@ -75,7 +101,7 @@ jobs:
         # Ignored advisories + rationale live in .cargo/audit.toml so new
         # advisories on the same crates still surface.
         run: |
-          $HOME/.cargo/bin/cargo install cargo-audit
+          $HOME/.cargo/bin/cargo install cargo-audit --locked --version 0.23.0
           $HOME/.cargo/bin/cargo audit
 
   web-containers:
@@ -86,13 +112,13 @@ jobs:
     # container, so Docker's bind mounts see the same paths as the test.
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
-
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build Chromium image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: contrib/web-images
           file: contrib/web-images/chromium/Dockerfile
@@ -102,7 +128,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=web-chromium-ci
 
       - name: Build Firefox image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: contrib/web-images
           file: contrib/web-images/firefox/Dockerfile
@@ -124,7 +150,7 @@ jobs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - name: Cache cargo registry & target
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0 # zizmor: ignore[cache-poisoning] CI loads images to test them and never pushes
         with:
           path: |
             ~/.cargo/registry
@@ -147,9 +173,10 @@ jobs:
     runs-on: ubuntu-24.04
 
     steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
 
@@ -166,7 +193,7 @@ jobs:
 
       - name: Keep traces of failures
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-traces
           path: tests/e2e/test-results/
