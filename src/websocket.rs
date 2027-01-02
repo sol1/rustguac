@@ -57,6 +57,7 @@ pub async fn ws_handler(
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Path(session_id): Path<Uuid>,
     Query(query): Query<WsQuery>,
+    uri: axum::http::Uri,
     headers: axum::http::HeaderMap,
     identity: Option<Extension<AuthIdentity>>,
     trusted: Option<Extension<TrustedProxies>>,
@@ -72,9 +73,11 @@ pub async fn ws_handler(
     // Only the hostname is compared (ports stripped) to avoid false rejections
     // behind reverse proxies that may add/remove default ports.
     if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
+        // HTTP/2 has no Host header: the authority is in the URI.
         let host = headers
             .get("host")
             .and_then(|v| v.to_str().ok())
+            .or(uri.authority().map(|a| a.as_str()))
             .unwrap_or("");
         if !origin_host_matches(origin, host) {
             tracing::warn!(

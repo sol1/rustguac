@@ -246,6 +246,14 @@ Then `systemctl reload haproxy`. Afterwards the `/ws/` lines in HAProxy's
 log say `HTTP/1.1`. Turning HTTP/2 off altogether (`alpn http/1.1`) also
 works, but isn't needed.
 
+Between the proxy and rustguac, the plain HTTP listener also speaks HTTP/2
+without TLS (h2c), for proxies configured to use it (HAProxy `proto h2` on
+the `server` line). It accepts WebSockets over it too (RFC 8441). Before
+1.17.4 it offered them but refused the request for a session's WebSocket,
+so such a proxy could not open sessions. rustguac's HTTPS listener does not
+offer WebSockets over HTTP/2, so browsers that connect to it directly open
+them over HTTP/1.1.
+
 ## Trusting the proxy's IP
 
 Whichever proxy you use, set `trusted_proxies` in `config.toml` to match

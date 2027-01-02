@@ -2016,7 +2016,11 @@ async fn run_server(config: Config, database: Db) {
 
     // WebSocket route with optional auth
     let mut ws_route = Router::new()
-        .route("/ws/{session_id}", get(websocket::ws_handler))
+        // GET for HTTP/1.1, CONNECT for WebSockets over HTTP/2 (RFC 8441).
+        .route(
+            "/ws/{session_id}",
+            get(websocket::ws_handler).connect(websocket::ws_handler),
+        )
         .with_state(manager.clone())
         .layer(middleware::from_fn(auth::optional_auth))
         .layer(Extension(ws_ticket_store.clone()))
@@ -2217,7 +2221,12 @@ async fn run_server(config: Config, database: Db) {
             .await
             .expect("Server error");
     } else {
-        let server = axum_server::from_tcp(std_listener).expect("Failed to wrap listener");
+        let mut server = axum_server::from_tcp(std_listener).expect("Failed to wrap listener");
+        // WebSockets over h2c (RFC 8441) for reverse proxies that speak
+        // HTTP/2 to rustguac, as axum::serve offered on this listener before
+        // it moved to axum-server. The HTTPS listener never offered it, so
+        // browsers keep opening their WebSockets over HTTP/1.1 there.
+        server.http_builder().http2().enable_connect_protocol();
         bound_header_reads(server, header_timeout)
             .handle(handle)
             .serve(app)

@@ -404,3 +404,94 @@ async fn idle_http2_connections_are_closed_and_busy_ones_are_not() {
 fn bytes_of(s: &str) -> Vec<u8> {
     s.as_bytes().to_vec()
 }
+
+/// Creates an SSH session (against the fake guacd) and returns its id.
+fn create_session(server: &Server) -> String {
+    let body =
+        r#"{"session_type":"ssh","hostname":"127.0.0.1","port":22,"username":"u","password":"p"}"#;
+    let resp = post_in_pieces(server, "/api/sessions", body, 1, Duration::ZERO);
+    assert!(resp.contains(" 201 "), "session create: {resp}");
+    let id_at = resp.find("\"session_id\":\"").expect("session id") + 14;
+    resp[id_at..id_at + 36].to_string()
+}
+
+// audit 2027-01, review (F-H2WS): the plain listener offers WebSockets over
+// HTTP/2 (RFC 8441) to h2c reverse proxies, and such a session is not closed
+// by the HTTP/2 idle limit.
+#[tokio::test(flavor = "multi_thread")]
+async fn websockets_over_h2c_open_and_outlive_the_idle_limit() {
+    let server = tokio::task::spawn_blocking(|| start(fake_guacd()))
+        .await
+        .unwrap();
+    let addr = server.addr.clone();
+    let key = server.key.clone();
+    let (server, id) = tokio::task::spawn_blocking(move || {
+        let id = create_session(&server);
+        (server, id)
+    })
+    .await
+    .unwrap();
+
+    let tcp = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    let (client, conn) = h2::client::handshake(tcp).await.unwrap();
+    let closed = tokio::spawn(conn);
+    let mut client = client.ready().await.unwrap();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !client.is_extended_connect_protocol_enabled() {
+        assert!(
+            Instant::now() < deadline,
+            "the h2c listener does not offer extended CONNECT"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let ws_request = |origin: String| {
+        http::Request::builder()
+            .method(http::Method::CONNECT)
+            .uri(format!("http://{addr}/ws/{id}"))
+            .header("sec-websocket-version", "13")
+            .header("sec-websocket-protocol", "guacamole")
+            .header("authorization", format!("Bearer {key}"))
+            .header("origin", origin)
+            .extension(h2::ext::Protocol::from_static("websocket"))
+            .body(())
+            .unwrap()
+    };
+    // HTTP/2 has no Host header: the Origin check compares with the
+    // authority, so another site's page is still refused.
+    let (resp, _) = client
+        .send_request(ws_request("http://evil.example".into()), true)
+        .unwrap();
+    assert_eq!(resp.await.unwrap().status(), 403, "cross-origin accepted");
+    let (resp, _send) = client
+        .send_request(ws_request(format!("http://{addr}")), false)
+        .unwrap();
+    let resp = tokio::time::timeout(Duration::from_secs(5), resp)
+        .await
+        .expect("no answer to the WebSocket CONNECT")
+        .unwrap();
+    assert_eq!(resp.status(), 200, "WebSocket over h2c refused");
+
+    // Three times the idle limit (1 s): the stream and connection stay up.
+    let mut body = resp.into_body();
+    let until = Instant::now() + Duration::from_secs(3);
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match tokio::time::timeout(left, body.data()).await {
+            Err(_) => break,
+            Ok(Some(Ok(chunk))) => {
+                let _ = body.flow_control().release_capacity(chunk.len());
+            }
+            Ok(Some(Err(e))) => panic!("WebSocket stream failed: {e}"),
+            Ok(None) => panic!("the WebSocket stream was closed"),
+        }
+    }
+    assert!(!closed.is_finished(), "the connection was closed");
+    // Not even a GOAWAY: the connection still takes new requests.
+    let req = http::Request::get(format!("http://{addr}/api/health"))
+        .body(())
+        .unwrap();
+    let (resp, _) = client
+        .send_request(req, true)
+        .expect("the connection stopped taking requests");
+    assert_eq!(resp.await.unwrap().status(), 200);
+    drop(server);
+}
