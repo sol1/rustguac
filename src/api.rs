@@ -2453,21 +2453,36 @@ fn audit_admin(
 }
 
 /// Remove the VDI containers of the deleted user whose identity `email`
-/// was just reused: they carry the old owner label, so nobody can use
-/// them any more, and removing them now leaves nothing of the old desktop
-/// running. The old home directory stays under its account name, which is
-/// never given out again. Best effort; the idle reaper removes any left.
-async fn remove_deleted_identity_containers(manager: &AppState, email: &str) {
+/// was just reused: they carry the old owner, so nobody can use them any
+/// more, and removing them now leaves nothing of the old desktop running.
+/// The old home directory stays under its account name, which is never
+/// given out again. Best effort; the idle reaper removes any left.
+async fn remove_deleted_identity_containers(manager: &AppState, database: &Db, email: &str) {
     let Some(vdi) = manager.vdi_driver() else {
         return;
     };
-    let old_owner = crate::vdi::owner_label(&crate::identity::key(email));
+    let key = crate::identity::key(email);
+    let (db, k) = (database.clone(), key.clone());
+    let (new_owner, legacy_account) = match tokio::task::spawn_blocking(move || {
+        Ok::<_, rusqlite::Error>((
+            db::identity_owner(&db, &k)?,
+            db::legacy_vdi_account_of(&db, &k)?,
+        ))
+    })
+    .await
+    {
+        Ok(Ok(found)) => found,
+        _ => {
+            tracing::warn!("Could not look up the deleted user's VDI account");
+            return;
+        }
+    };
+    let new_label = crate::vdi::owner_label(&new_owner);
     match vdi.list_managed_containers_detail().await {
         Ok(containers) => {
-            for c in containers
-                .into_iter()
-                .filter(|c| c.owner.as_deref() == Some(old_owner.as_str()))
-            {
+            for c in containers.into_iter().filter(|c| {
+                deleted_identity_container(c, &key, legacy_account.as_deref(), &new_label)
+            }) {
                 tracing::info!(
                     container = %c.container_name,
                     "Removing a deleted user's VDI container, as their email was reused"
@@ -2478,6 +2493,30 @@ async fn remove_deleted_identity_containers(manager: &AppState, email: &str) {
             }
         }
         Err(e) => tracing::warn!("Could not list VDI containers: {}", e),
+    }
+}
+
+/// Whether `c` belongs to a deleted user of identity `key`, now reused by
+/// the user whose owner label is `new_label`: labelled with the bare key
+/// (`user:<key>`), or with the key of an earlier re-creation of it that was
+/// deleted too (`user:<key>#r<n>`, any but the new user's), or unlabelled
+/// (made before containers were labelled) for the account name
+/// `legacy_account` the identity held then (audit 2027-01, F-P14b).
+fn deleted_identity_container(
+    c: &crate::vdi::ManagedContainer,
+    key: &str,
+    legacy_account: Option<&str>,
+    new_label: &str,
+) -> bool {
+    let bare = crate::vdi::owner_label(key);
+    match c.owner.as_deref() {
+        Some(o) if o == new_label => false,
+        Some(o) if o == bare => true,
+        Some(o) => o
+            .strip_prefix(bare.as_str())
+            .and_then(|rest| rest.strip_prefix("#r"))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        None => legacy_account.is_some_and(|a| a == c.username),
     }
 }
 
@@ -2544,7 +2583,7 @@ pub async fn create_user(
             audit_admin(&database, caller, "user.create", &log_email, Some(details));
             let mut body = json!(user);
             if reused {
-                remove_deleted_identity_containers(&manager, &log_email).await;
+                remove_deleted_identity_containers(&manager, &database, &log_email).await;
                 body["warning"] = json!(
                     "This email belonged to a deleted user. The new user starts with a new VDI \
                      account and no credential variables, but folders and entries whose \
@@ -14701,6 +14740,47 @@ mod tests {
             )
             .unwrap(),
             db::OidcLogin::Lookalike
+        ));
+    }
+
+    // audit 2027-01, F-P14b: reusing a deleted identity removes every
+    // container of it: the bare owner label, earlier re-creations that
+    // were deleted too (`#r<n>`), and unlabelled ones for its old account.
+    #[test]
+    fn reuse_removes_every_container_of_the_deleted_identity() {
+        let c = |owner: Option<&str>, username: &str| crate::vdi::ManagedContainer {
+            container_id: "id".into(),
+            container_name: "n".into(),
+            username: username.into(),
+            image: "i".into(),
+            entry_key: None,
+            thumbnail_url: None,
+            has_active_session: false,
+            idle_timeout_mins: None,
+            owner: owner.map(String::from),
+        };
+        let key = "kate@corp.com";
+        let new = "user:kate@corp.com#r9";
+        let gone = |owner: Option<&str>, username: &str| {
+            deleted_identity_container(&c(owner, username), key, Some("kate"), new)
+        };
+        assert!(gone(Some("user:kate@corp.com"), "kate"));
+        assert!(gone(Some("user:kate@corp.com#r5"), "kate_1a2b3c4d"));
+        assert!(gone(None, "kate"));
+        // Not theirs: the new user's, someone else's, another account's
+        // unlabelled one, fixed-account containers, lookalike prefixes.
+        assert!(!gone(Some(new), "kate_99"));
+        assert!(!gone(Some("user:kate@corp.com.au"), "kate"));
+        assert!(!gone(Some("user:kate@corp.com#rx"), "kate"));
+        assert!(!gone(Some("user:kate@corp.com#r"), "kate"));
+        assert!(!gone(Some("account:kate"), "kate"));
+        assert!(!gone(None, "bob"));
+        // No old account recorded: no unlabelled container is theirs.
+        assert!(!deleted_identity_container(
+            &c(None, "kate"),
+            key,
+            None,
+            new
         ));
     }
 

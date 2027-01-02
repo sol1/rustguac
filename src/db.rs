@@ -2713,6 +2713,16 @@ pub fn find_vdi_account(db: &Db, created_by: &str) -> rusqlite::Result<Option<Vd
     recorded_vdi_account(&conn, &owner)
 }
 
+/// The account name recorded on upgrade for the identity `owner_key`
+/// (no suffix) as its old-style name, if any: the account its containers
+/// made before containers were labelled run as.
+pub fn legacy_vdi_account_of(db: &Db, owner_key: &str) -> rusqlite::Result<Option<String>> {
+    let conn = db.lock().unwrap();
+    Ok(recorded_vdi_account(&conn, owner_key)?
+        .filter(|a| a.legacy)
+        .map(|a| a.name))
+}
+
 /// Whether a user may own a VDI account of this name: one is recorded
 /// under it, or a known identity derives it the old way (and may have a
 /// home directory and an older container under it).
