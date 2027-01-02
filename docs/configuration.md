@@ -18,6 +18,7 @@ See `config.example.toml` for a fully commented reference.
 | `static_path` | `./static` | Static web files directory |
 | `db_path` | `./rustguac.db` | SQLite database path |
 | `site_title` | `rustguac` | Browser tab and page header title |
+| `http_header_timeout_secs` | `30` | Seconds a connection may take to send a complete request head (the first one, and each next one on a kept-alive connection) before rustguac closes it. WebSocket sessions are not affected. See [Connection limits](security.md#connection-limits) |
 
 ## Session timeouts
 

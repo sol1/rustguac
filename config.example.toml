@@ -41,6 +41,11 @@ site_title = "rustguac"
 # Default: 60
 session_pending_timeout_secs = 60
 
+# Seconds a connection may take to send a complete request head (the first,
+# and each next one on a kept-alive connection) before it is closed.
+# WebSocket sessions are not affected. Default: 30
+# http_header_timeout_secs = 30
+
 # Maximum duration for active sessions in seconds.
 # Sessions running longer than this are automatically terminated.
 # Default: 28800 (8 hours). Set to 0 to disable.

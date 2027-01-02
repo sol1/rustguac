@@ -351,6 +351,14 @@ The web UI uses DOM API methods (`createElement`, `textContent`, `appendChild`) 
 
 HTTP request bodies are limited to 64KB to prevent memory exhaustion attacks.
 
+## Connection limits
+
+A connection that opens and then sends nothing, or sends its request head a byte at a time, is closed after `http_header_timeout_secs` (default 30). The same limit applies between requests on a kept-alive HTTP/1.1 connection, so an idle one is closed after that long too; browsers and proxies open a new one when they need it. Once a connection is a WebSocket session it is past its request head, and the limit no longer applies. Over HTTPS the TLS handshake has its own 10-second limit. Before 1.17.4 neither listener had these limits, so anyone who could reach the port could hold connections open until rustguac ran out of file descriptors and stopped accepting new ones.
+
+Every connection and every session's guacd stream is a file descriptor. At start-up rustguac raises its soft open-file limit to the hard limit and logs the result (`Open file limit`). The packaged systemd unit and `install.sh` set `LimitNOFILE=65536`. Under Docker the hard limit is whatever the daemon gives containers; set one explicitly with `--ulimit nofile=65536:65536` (Compose: `ulimits: { nofile: 65536 }`).
+
+Behind a reverse proxy that reuses upstream connections (nginx `keepalive` in an `upstream` block, HAProxy connection reuse), keep the proxy's idle time for upstream connections below `http_header_timeout_secs`, or the proxy may send a request down a connection rustguac has just closed.
+
 ## Trusted proxy support
 
 When `trusted_proxies` is configured, rustguac extracts the real client IP from the `X-Forwarded-For` header for connections originating from trusted proxy CIDRs. This ensures correct IP allowlists, rate limiting and audit logging behind reverse proxies.

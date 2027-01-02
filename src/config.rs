@@ -530,6 +530,14 @@ pub struct Config {
     #[serde(default = "default_session_timeout_secs")]
     pub session_pending_timeout_secs: u64,
 
+    /// Seconds a new connection may take to send its first complete request
+    /// head, and a keep-alive connection its next one, before it is closed.
+    /// Bounds idle and half-sent connections, which otherwise each held a
+    /// file descriptor forever (audit 2027-01, P21). Upgraded connections
+    /// (WebSockets) are not affected. Default 30; 0 is treated as 1.
+    #[serde(default = "default_http_header_timeout_secs")]
+    pub http_header_timeout_secs: u64,
+
     /// Maximum duration for active sessions in seconds. Default: 8 hours.
     /// Sessions exceeding this duration are automatically terminated.
     #[serde(default = "default_session_max_duration_secs")]
@@ -2495,6 +2503,10 @@ fn default_session_timeout_secs() -> u64 {
     60
 }
 
+fn default_http_header_timeout_secs() -> u64 {
+    30
+}
+
 fn default_session_max_duration_secs() -> u64 {
     8 * 3600 // 8 hours
 }
@@ -2576,6 +2588,7 @@ impl Default for Config {
             static_path: default_static_path(),
             db_path: default_db_path(),
             session_pending_timeout_secs: default_session_timeout_secs(),
+            http_header_timeout_secs: default_http_header_timeout_secs(),
             session_max_duration_secs: default_session_max_duration_secs(),
             auth_session_ttl_secs: default_auth_session_ttl_secs(),
             xvnc_path: default_xvnc_path(),

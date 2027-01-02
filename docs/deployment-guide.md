@@ -54,6 +54,7 @@ docker run -d \
   -v rustguac-data:/opt/rustguac/data \
   -v rustguac-recordings:/opt/rustguac/recordings \
   -v ./config.toml:/opt/rustguac/config.toml \
+  --ulimit nofile=65536:65536 \
   sol1/rustguac:latest
 ```
 

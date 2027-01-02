@@ -148,8 +148,11 @@ docker run -d --name rustguac -p 8089:8089 \
   -v /var/run/docker.sock:/var/run/docker.sock \
   --group-add $(getent group docker | cut -d: -f3) \
   -v /run/rustguac/web:/run/rustguac/web \
+  --ulimit nofile=65536:65536 \
   sol1/rustguac:latest
 ```
+
+`--ulimit` gives rustguac room for many connections; see [Connection limits](security.md#connection-limits).
 
 The same image is also on the GitHub Container Registry as `ghcr.io/sol1/rustguac` (from 1.14.5), if you'd rather pull from there.
 

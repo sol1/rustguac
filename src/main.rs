@@ -1285,7 +1285,9 @@ async fn run_server(config: Config, database: Db) {
         )
         .init();
 
+    raise_fd_limit();
     let listen_addr = config.listen_addr.clone();
+    let header_timeout = std::time::Duration::from_secs(config.http_header_timeout_secs.max(1));
     let static_path = config.static_path.clone();
     let tls_config = config.tls.clone();
 
@@ -2132,15 +2134,31 @@ async fn run_server(config: Config, database: Db) {
             stop.cancel();
         });
     }
-    // Connections still open this long after the sessions ended (a slow
-    // client, a stuck request) don't hold the stop up any longer.
-    let stopped = {
+    let std_listener = std::net::TcpListener::bind(&listen_addr).expect("Failed to bind listener");
+    std_listener
+        .set_nonblocking(true)
+        .expect("Failed to set listener non-blocking");
+    if let Err(e) = socket2::SockRef::from(&std_listener).set_tcp_keepalive(&keepalive) {
+        tracing::warn!(error = %e, "failed to enable TCP keepalive on listener");
+    }
+    // Disable Nagle so display frames and sync acks flow to the browser
+    // without coalescing. Linux propagates this to accepted sockets.
+    if let Err(e) = socket2::SockRef::from(&std_listener).set_tcp_nodelay(true) {
+        tracing::warn!(error = %e, "failed to set TCP_NODELAY on listener");
+    }
+
+    // On stop, connections still open 5 s later (a slow client, a stuck
+    // request) don't hold it up any longer.
+    let handle = axum_server::Handle::new();
+    {
+        let handle = handle.clone();
         let stop = stop.clone();
-        async move {
+        tokio::spawn(async move {
             stop.cancelled().await;
-            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        }
-    };
+            handle.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
+        });
+    }
+    let app = app.into_make_service_with_connect_info::<SocketAddr>();
 
     if let Some((cert_path, key_path)) = server_tls {
         use axum_server::tls_rustls::RustlsConfig;
@@ -2148,58 +2166,20 @@ async fn run_server(config: Config, database: Db) {
         let rustls_config = RustlsConfig::from_pem_file(&cert_path, &key_path)
             .await
             .expect("Failed to load TLS certificates");
-
-        let std_listener =
-            std::net::TcpListener::bind(&listen_addr).expect("Failed to bind listener");
-        std_listener
-            .set_nonblocking(true)
-            .expect("Failed to set listener non-blocking");
-        if let Err(e) = socket2::SockRef::from(&std_listener).set_tcp_keepalive(&keepalive) {
-            tracing::warn!(error = %e, "failed to enable TCP keepalive on TLS listener");
-        }
-        // Disable Nagle so display frames and sync acks flow to the browser
-        // without coalescing. Linux propagates this to accepted sockets.
-        if let Err(e) = socket2::SockRef::from(&std_listener).set_tcp_nodelay(true) {
-            tracing::warn!(error = %e, "failed to set TCP_NODELAY on TLS listener");
-        }
-
-        let handle = axum_server::Handle::new();
-        {
-            let handle = handle.clone();
-            let stop = stop.clone();
-            tokio::spawn(async move {
-                stop.cancelled().await;
-                handle.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
-            });
-        }
-        axum_server::from_tcp_rustls(std_listener, rustls_config)
-            .expect("Failed to wrap listener")
+        let server = axum_server::from_tcp_rustls(std_listener, rustls_config)
+            .expect("Failed to wrap listener");
+        bound_header_reads(server, header_timeout)
             .handle(handle)
-            .serve(app.into_make_service_with_connect_info::<SocketAddr>())
+            .serve(app)
             .await
             .expect("Server error");
     } else {
-        let listener = tokio::net::TcpListener::bind(&listen_addr)
+        let server = axum_server::from_tcp(std_listener).expect("Failed to wrap listener");
+        bound_header_reads(server, header_timeout)
+            .handle(handle)
+            .serve(app)
             .await
-            .expect("Failed to bind listener");
-        if let Err(e) = socket2::SockRef::from(&listener).set_tcp_keepalive(&keepalive) {
-            tracing::warn!(error = %e, "failed to enable TCP keepalive on listener");
-        }
-        // Disable Nagle so display frames and sync acks flow to the browser
-        // without coalescing. Linux propagates this to accepted sockets.
-        if let Err(e) = socket2::SockRef::from(&listener).set_tcp_nodelay(true) {
-            tracing::warn!(error = %e, "failed to set TCP_NODELAY on listener");
-        }
-
-        let serve = axum::serve(
-            listener,
-            app.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move { stop.cancelled().await });
-        tokio::select! {
-            r = serve => r.expect("Server error"),
-            _ = stopped => tracing::warn!("Connections still open after shutdown, closing anyway"),
-        }
+            .expect("Server error");
     }
 
     // Cleanup LUKS on shutdown
@@ -2211,6 +2191,49 @@ async fn run_server(config: Config, database: Db) {
             }
         }
     }
+}
+
+/// Closes connections that don't send a complete request head in time: a new
+/// connection its first request (this also covers HTTP/2 detection, which
+/// hyper doesn't time), a keep-alive HTTP/1 connection each next one. Without
+/// it an idle or trickling connection held a task and a file descriptor for
+/// as long as the client liked, so a few thousand of them ran the process out
+/// of descriptors (audit 2027-01, P21). A connection upgraded to a WebSocket
+/// is past its request head and is not affected.
+fn bound_header_reads<A>(
+    mut server: axum_server::Server<SocketAddr, A>,
+    timeout: std::time::Duration,
+) -> axum_server::Server<SocketAddr, A> {
+    server.http_builder().http1().header_read_timeout(timeout);
+    server.first_request_timeout(timeout)
+}
+
+/// Raises the soft open-file limit to the hard one. Every browser connection
+/// and every session's guacd stream is a descriptor, and the soft limit many
+/// launchers leave in place (1024, as under Docker) is reached by a busy
+/// instance, or by a flood of connections, long before the hard one (audit
+/// 2027-01, P21). Raising it within the hard limit needs no privilege; the
+/// hard limit is the operator's (LimitNOFILE=, docker --ulimit).
+fn raise_fd_limit() {
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    // SAFETY: getrlimit and setrlimit only read and write the struct passed.
+    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut lim) } != 0 {
+        return;
+    }
+    if lim.rlim_cur < lim.rlim_max {
+        let raised = libc::rlimit {
+            rlim_cur: lim.rlim_max,
+            rlim_max: lim.rlim_max,
+        };
+        // SAFETY: as above.
+        if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &raised) } == 0 {
+            lim = raised;
+        }
+    }
+    tracing::info!(limit = lim.rlim_cur, "Open file limit");
 }
 
 /// Resolves on SIGTERM (systemctl stop, docker stop) or SIGINT (Ctrl-C). The
