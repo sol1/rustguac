@@ -248,42 +248,85 @@ fn enforce_disk_limit(
     deleted
 }
 
-/// Rotate recordings for a specific address book entry.
-/// Deletes oldest recordings whose `.meta` matches `entry_key`
-/// until the count is at most `max`.
+/// The session a recording belongs to: the file name up to its first dot,
+/// for the owner's `<id>.guac` and a joiner's `<id>.<n>.guac` alike.
+fn session_of(path: &Path) -> Option<&str> {
+    let name = path.file_name()?.to_str()?;
+    name.split('.').next().filter(|s| !s.is_empty())
+}
+
+/// Rotate recordings for a specific address book entry: keep the newest
+/// `max` sessions of the entry and delete the recordings of older ones.
 ///
-/// Returns the number of recordings deleted.
-pub fn rotate_per_entry(recording_dir: &Path, entry_key: &str, max: u32) -> usize {
+/// A session counts once, whatever number of files it has: the owner's
+/// `<id>.guac` and each joiner's `<id>.<n>.guac` go together, so a share
+/// link holder who reconnects, or a joiner with control, cannot push the
+/// owner's recording, or other sessions', out of the count (audit 2027-01,
+/// review of P19). A session with a recording in `active` (still being
+/// written) is never deleted; it still counts.
+///
+/// Returns the number of recording files deleted.
+pub fn rotate_per_entry(
+    recording_dir: &Path,
+    entry_key: &str,
+    max: u32,
+    active: &HashSet<PathBuf>,
+) -> usize {
     if max == 0 {
         return 0; // unlimited
     }
 
-    let recordings = list_recordings_by_age(recording_dir);
-
-    // Filter to recordings matching this entry
-    let mut matching: Vec<&PathBuf> = Vec::new();
-    for (path, _, _) in &recordings {
-        if let Some(meta) = read_meta(path) {
-            if meta.address_book_entry.as_deref() == Some(entry_key) {
-                matching.push(path);
+    // The entry's sessions, each with its files and its latest write.
+    struct Group {
+        id: String,
+        files: Vec<PathBuf>,
+        newest: SystemTime,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    for (path, modified, _) in list_recordings_by_age(recording_dir) {
+        let Some(id) = session_of(&path).map(str::to_string) else {
+            continue;
+        };
+        let ours =
+            read_meta(&path).is_some_and(|m| m.address_book_entry.as_deref() == Some(entry_key));
+        match groups.iter_mut().find(|g| g.id == id) {
+            Some(g) => {
+                g.newest = g.newest.max(modified);
+                if ours {
+                    g.files.push(path);
+                }
             }
+            None => groups.push(Group {
+                id,
+                files: if ours { vec![path] } else { Vec::new() },
+                newest: modified,
+            }),
         }
     }
+    groups.retain(|g| !g.files.is_empty());
+    groups.sort_by_key(|g| g.newest);
 
-    // Already sorted oldest-first
-    let over = matching.len().saturating_sub(max as usize);
+    let over = groups.len().saturating_sub(max as usize);
     let mut deleted = 0;
-    for path in matching.iter().take(over) {
-        delete_recording(path);
-        deleted += 1;
+    let mut sessions = 0;
+    for g in groups.iter().take(over) {
+        if g.files.iter().any(|f| active.contains(f)) {
+            continue;
+        }
+        for f in &g.files {
+            delete_recording(f);
+            deleted += 1;
+        }
+        sessions += 1;
     }
 
     if deleted > 0 {
         tracing::info!(
-            "Per-entry rotation for '{}': deleted {} files ({} remaining)",
+            "Per-entry rotation for '{}': deleted {} files of {} sessions ({} sessions remaining)",
             entry_key,
             deleted,
-            matching.len() - deleted
+            sessions,
+            groups.len() - sessions
         );
     }
     deleted
@@ -372,6 +415,84 @@ mod tests {
         let deleted = enforce_disk_limit(&dir, &active, 80.0, || Some(99.0));
         assert_eq!(deleted, 0, "in-progress recordings must never be deleted");
         assert_eq!(list_recordings_by_age(&dir).len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn entry_recording(dir: &Path, name: &str, entry: &str, age_secs: u64) -> PathBuf {
+        let p = make_guac(dir, name);
+        let meta = RecordingMeta {
+            address_book_entry: Some(entry.into()),
+            created_at: String::new(),
+            user: None,
+            folder: None,
+            entry_display_name: None,
+            session_type: None,
+            protocol: None,
+            joiner: name
+                .matches('.')
+                .count()
+                .gt(&1)
+                .then(|| "share link".into()),
+        };
+        write_meta(&p, &meta).unwrap();
+        let when = SystemTime::now() - std::time::Duration::from_secs(age_secs);
+        fs::File::options()
+            .write(true)
+            .open(&p)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        p
+    }
+
+    /// Audit 2027-01, review of P19: a joiner's recording `<id>.<n>.guac`
+    /// belongs to its session, so with max_recordings = 1 it does not push
+    /// out the owner's recording of the same session, and a joiner who
+    /// reconnects again and again does not push out other sessions.
+    #[test]
+    fn per_entry_rotation_counts_sessions_not_joiner_files() {
+        let dir = tmp_dir();
+        let owner = entry_recording(&dir, "aaaa.guac", "shared/f/e", 30);
+        let joiner = entry_recording(&dir, "aaaa.1.guac", "shared/f/e", 20);
+        assert_eq!(rotate_per_entry(&dir, "shared/f/e", 1, &HashSet::new()), 0);
+        assert!(owner.exists() && joiner.exists());
+
+        // Another session with four joiner files: max 2 keeps both sessions.
+        let older = entry_recording(&dir, "bbbb.guac", "shared/f/e", 100);
+        for n in 1..=4 {
+            entry_recording(&dir, &format!("cccc.{n}.guac"), "shared/f/e", 10 - n);
+        }
+        assert_eq!(rotate_per_entry(&dir, "shared/f/e", 3, &HashSet::new()), 0);
+        // max 2: the oldest session goes, every file of it.
+        assert_eq!(rotate_per_entry(&dir, "shared/f/e", 2, &HashSet::new()), 1);
+        assert!(!older.exists() && !older.with_extension("meta").exists());
+        assert!(owner.exists() && joiner.exists());
+        // max 1: session aaaa goes, owner and joiner together.
+        assert_eq!(rotate_per_entry(&dir, "shared/f/e", 1, &HashSet::new()), 2);
+        assert!(!owner.exists() && !joiner.exists());
+        assert_eq!(list_recordings_by_age(&dir).len(), 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A session still being written is never rotated away, and other
+    /// entries' recordings are left alone.
+    #[test]
+    fn per_entry_rotation_skips_live_sessions_and_other_entries() {
+        let dir = tmp_dir();
+        let live = entry_recording(&dir, "aaaa.guac", "shared/f/e", 300);
+        let live_joiner = entry_recording(&dir, "aaaa.2.guac", "shared/f/e", 250);
+        let old = entry_recording(&dir, "bbbb.guac", "shared/f/e", 200);
+        let other = entry_recording(&dir, "dddd.guac", "shared/f/other", 400);
+        let newest = entry_recording(&dir, "cccc.guac", "shared/f/e", 100);
+        let active: HashSet<PathBuf> = [live_joiner.clone()].into_iter().collect();
+        assert_eq!(rotate_per_entry(&dir, "shared/f/e", 1, &active), 1);
+        assert!(
+            live.exists() && live_joiner.exists(),
+            "live session deleted"
+        );
+        assert!(!old.exists());
+        assert!(newest.exists(), "the newest session is always kept");
+        assert!(other.exists(), "another entry's recording deleted");
         let _ = fs::remove_dir_all(&dir);
     }
 

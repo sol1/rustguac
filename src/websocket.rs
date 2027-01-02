@@ -450,8 +450,10 @@ async fn handle_ws(
         {
             if max_recs > 0 {
                 let rec_dir = manager.recording_path().to_path_buf();
+                // Other sessions of the entry may still be writing theirs.
+                let active = manager.active_recording_paths().await;
                 tokio::task::spawn_blocking(move || {
-                    crate::recording::rotate_per_entry(&rec_dir, &entry_key, max_recs);
+                    crate::recording::rotate_per_entry(&rec_dir, &entry_key, max_recs, &active);
                 });
             }
         }
