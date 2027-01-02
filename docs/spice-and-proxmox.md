@@ -62,7 +62,7 @@ Admins create entries in the Connections editor: choose **New Entry**, then set 
 | Ignore certificate | `ignore_cert` | Accept any TLS certificate (insecure) |
 | CA certificate | `spice_ca_cert` | PEM CA certificate for verifying the server's TLS certificate (optional) |
 | Certificate subject | `spice_cert_subject` | Expected TLS certificate subject, e.g. `OU=..., CN=...` (optional) |
-| Proxy | `spice_proxy` | SPICE proxy URL, e.g. `http://proxy.example.com:3128` (optional) |
+| Proxy | `spice_proxy` | SPICE proxy URL, e.g. `http://proxy.example.com:3128` (optional). Entries and admins only: ignored in ad-hoc sessions from non-admins. An `http://` proxy is handed to guacd as the address it resolves to. |
 | Prompt for credentials at connect time | `prompt_credentials` | Ask for credentials at connect time instead of using the stored ones |
 
 A SPICE entry with no stored password also prompts at connect time: its button reads **Login...** instead of **Connect**. Prompted credentials are used for that session only and never stored (see [Credential prompting](integrations.md#credential-prompting)).

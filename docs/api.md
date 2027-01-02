@@ -247,7 +247,7 @@ The `jump_hosts` array defines an ordered chain of SSH bastion hops. Each hop co
 | `rdp_console` | boolean | RDP | Connect to the console (admin) session, like `mstsc /admin`. Also skips RD Connection Broker load balancing |
 | `rdp_resize_method` | string | RDP | What a browser resize does: `display-update` (default) resizes in place, `reconnect` reconnects at the new size, `none` keeps the remote size (for servers such as GNOME Remote Desktop that end the session on a resize) |
 | `auth_pkg` | string | RDP | NLA auth package: `kerberos`, `ntlm`, or empty (negotiate) |
-| `kdc_url` | string | RDP | Kerberos KDC or KDC Proxy URL |
+| `kdc_url` | string | RDP | Kerberos KDC or KDC Proxy URL. Ignored in ad-hoc sessions from non-admins |
 | `kerberos_cache` | string | RDP | Path to Kerberos credential cache (advanced) |
 | `color_depth` | integer | RDP | Color depth in bits (8, 16, 24, 32) |
 | `vnc_resize` | boolean | VNC | Ask the VNC server to resize its screen to the browser window (default `false`: the screen is scaled to fit). Only for servers with their own virtual screen (TigerVNC, Xvnc); a physical console such as UltraVNC, RealVNC or x11vnc can't resize, and the session stalls if asked. |
@@ -299,7 +299,7 @@ Requests from admins, an admin API key included, are used as sent.
 | `spice_tls_port` | integer | TLS port, when different from `port` (defaults to `port`) |
 | `spice_ca_cert` | string | PEM CA certificate for TLS verification |
 | `spice_cert_subject` | string | Expected TLS certificate subject |
-| `spice_proxy` | string | SPICE proxy URL, e.g. `http://host:3128` |
+| `spice_proxy` | string | SPICE proxy URL, e.g. `http://host:3128`. Ignored in ad-hoc sessions from non-admins |
 | `ignore_cert` | boolean | Accept any TLS certificate (insecure) |
 | `color_depth` | integer | Color depth in bits |
 

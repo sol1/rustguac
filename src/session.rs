@@ -291,6 +291,10 @@ impl CreateSessionRequest {
     ///   ad-hoc session keeps the ad-hoc default.
     /// - `wol_*`: Wake-on-LAN makes rustguac send packets to an address of
     ///   the caller's choosing, so it is configured on entries.
+    /// - `spice_proxy` and `kdc_url` name a host guacd connects to besides
+    ///   the target (an HTTP proxy it sends CONNECT to, a Kerberos KDC), which
+    ///   no allowlist fences, so only an entry may set them (audit 2027-01,
+    ///   P9).
     pub fn clear_entry_only_fields(&mut self) {
         self.address_book_entry = None;
         self.address_book_folder = None;
@@ -311,6 +315,8 @@ impl CreateSessionRequest {
         self.web_proxy = None;
         self.web_proxy_filter = None;
         self.web_policy = None;
+        self.spice_proxy = None;
+        self.kdc_url = None;
     }
 
     /// Fields that only say how the session is drawn in this browser, not
@@ -1004,6 +1010,45 @@ async fn guacd_target(
     Ok(checked.ip.to_string())
 }
 
+/// A SPICE proxy an entry or admin set. An `http` proxy is pinned like the
+/// one Proxmox returns ([`pinned_spice_proxy`]); any other is kept as written
+/// (a TLS proxy needs its name) after checking that none of its addresses is
+/// rustguac's own.
+async fn unfenced_spice_proxy(proxy: &str) -> Result<String, SessionError> {
+    if proxy.starts_with("http://") || !proxy.contains("://") {
+        return pinned_spice_proxy(proxy, None).await;
+    }
+    refuse_internal(proxy, 3128).await?;
+    Ok(proxy.to_string())
+}
+
+/// Refuse a host (a URL or `host[:port]`) that a daemon will resolve and
+/// connect to itself, when any address it resolves to is rustguac's own
+/// (127.0.0.2). For fields whose name must be kept as written, which only
+/// entries and admins set. A name that does not resolve here is left to the
+/// daemon, which uses the same resolver, rather than failing a session that
+/// may not need it (a KDC, with NTLM to fall back on).
+async fn refuse_internal(input: &str, default_port: u16) -> Result<(), SessionError> {
+    let (host, port) = parse_host_port(input, default_port)?;
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let addrs: Vec<std::net::IpAddr> = match bare.parse::<std::net::IpAddr>() {
+        Ok(ip) => vec![ip],
+        Err(_) => match resolve_host(bare, port).await {
+            Ok(addrs) => addrs.into_iter().map(|a| a.ip()).collect(),
+            Err(e) => {
+                tracing::debug!(host = %bare, "Not checked here: {e}");
+                Vec::new()
+            }
+        },
+    };
+    if addrs.into_iter().any(crate::internal_addr::is_internal) {
+        return Err(SessionError::ValidationError(format!(
+            "host {host} is reserved for rustguac's own connections"
+        )));
+    }
+    Ok(())
+}
+
 /// A Proxmox VE API URL, reduced to what rustguac uses.
 #[derive(Debug, PartialEq)]
 struct PveUrl {
@@ -1655,6 +1700,15 @@ impl SessionManager {
                 )
                 .await?;
                 let auth_pkg = resolve_rdp_auth_pkg(req.auth_pkg.as_deref(), &self.config);
+                // Entries and admins only (cleared for ad-hoc callers); it
+                // still may not be rustguac's own address (audit 2027-01, P9).
+                if let Some(kdc) = req.kdc_url.as_deref().map(str::trim) {
+                    if !kdc.is_empty() {
+                        refuse_internal(kdc, 88)
+                            .await
+                            .map_err(|e| SessionError::ValidationError(format!("KDC URL: {e}")))?;
+                    }
+                }
                 // A fenced caller's target is pinned to its address (audit
                 // 2027-01, P8), and Kerberos builds the server's principal
                 // from the name guacd dials, so it cannot work. Say so now
@@ -1885,6 +1939,18 @@ impl SessionManager {
                     hostname.clone()
                 };
 
+                // Set only by entries and admins (ad-hoc callers have it
+                // cleared), so no allowlist applies; it still may not be
+                // rustguac's own address (audit 2027-01, P9).
+                let spice_proxy = match req.spice_proxy.as_deref().map(str::trim) {
+                    Some(p) if !p.is_empty() => {
+                        Some(unfenced_spice_proxy(p).await.map_err(|e| {
+                            SessionError::ValidationError(format!("SPICE proxy: {e}"))
+                        })?)
+                    }
+                    _ => None,
+                };
+
                 let spice = guacd::SpiceParams {
                     hostname: connect_host,
                     port,
@@ -1895,7 +1961,7 @@ impl SessionManager {
                     ca_cert: checked_spice_ca(req.spice_ca_cert.clone())?,
                     cert_subject: req.spice_cert_subject.clone(),
                     ignore_cert: req.ignore_cert.unwrap_or(false),
-                    proxy: req.spice_proxy.clone(),
+                    proxy: spice_proxy,
                     color_depth: req.color_depth,
                     width,
                     height,
@@ -5044,6 +5110,77 @@ mod tests {
 
         let msg = proxmox_error(&mgr, fenced_proxmox(&format!("http://{secret}"))).await;
         assert!(msg.contains("403") && !msg.contains("SECRET"), "got: {msg}");
+    }
+
+    /// audit 2027-01, P9: `spice_proxy` and `kdc_url` name hosts guacd
+    /// connects to that no allowlist fences, so an ad-hoc caller below admin
+    /// may not set them.
+    #[test]
+    fn adhoc_policy_drops_spice_proxy_and_kdc_url() {
+        let mut req: CreateSessionRequest = serde_json::from_value(serde_json::json!({
+            "session_type": "spice",
+            "hostname": "10.0.0.5",
+            "spice_proxy": "http://127.0.0.2:3128",
+            "kdc_url": "127.0.0.2:88",
+        }))
+        .unwrap();
+        apply_adhoc_policy(&mut req, false, &crate::config::Config::default());
+        assert!(req.spice_proxy.is_none() && req.kdc_url.is_none());
+    }
+
+    /// audit 2027-01, P9: even from an entry or an admin, a SPICE proxy or
+    /// KDC may not be rustguac's own address, and an http proxy is handed to
+    /// guacd as its checked address.
+    #[tokio::test]
+    async fn entry_spice_proxy_and_kdc_may_not_be_internal() {
+        let (addr, rx) = fake_guacd(&["hostname", "port", "proxy"]).await;
+        let mgr = manager_with_guacd(&addr, &["127.0.0.0/8"]);
+        let spice = |proxy: &str| -> CreateSessionRequest {
+            serde_json::from_value(serde_json::json!({
+                "session_type": "spice",
+                "hostname": "127.0.0.1",
+                "port": 5900,
+                "spice_proxy": proxy,
+            }))
+            .unwrap()
+        };
+        for proxy in [
+            "http://127.0.0.2:3128",
+            "127.0.0.2:3128",
+            "http://[::ffff:127.0.0.2]:3128",
+        ] {
+            match mgr.create_session(spice(proxy), "admin".into()).await {
+                Err(SessionError::ValidationError(msg)) => {
+                    assert!(msg.contains("SPICE proxy"), "{proxy}: {msg}")
+                }
+                other => panic!(
+                    "{proxy}: expected refusal, got {:?}",
+                    other.map(|i| i.session_id)
+                ),
+            }
+        }
+        let _ = mgr
+            .create_session(spice("http://localhost:3128"), "admin".into())
+            .await;
+        let args = tokio::time::timeout(std::time::Duration::from_secs(10), rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            args["proxy"] == "http://127.0.0.1:3128" || args["proxy"] == "http://[::1]:3128",
+            "got {}",
+            args["proxy"]
+        );
+
+        let mut rdp = rdp_request("127.0.0.1", false);
+        rdp.kdc_url = Some("https://127.0.0.2/KdcProxy".into());
+        match mgr.create_session(rdp, "admin".into()).await {
+            Err(SessionError::ValidationError(msg)) => assert!(msg.contains("KDC"), "{msg}"),
+            other => panic!(
+                "expected KDC refusal, got {:?}",
+                other.map(|i| i.session_id)
+            ),
+        }
     }
 
     #[tokio::test]
