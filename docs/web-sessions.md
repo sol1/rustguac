@@ -435,6 +435,15 @@ cdn.example.com
 
 Subdomains are automatically included: adding `example.com` also allows `*.example.com`. `*.example.com` allows subdomains only. In host mode localhost (`127.0.0.1`) is always allowed, apart from the DevTools port range; in container mode a localhost URL is the rustguac machine and must be allowed like any other host.
 
+Each value must be a host name or an IPv4 address:
+
+- a host name is labels of ASCII letters, digits, `-` and `_` separated by dots (`wiki.example.com`, `intranet`), optionally starting with `*.` to allow subdomains only. Enter an internationalised name in its `xn--` form.
+- an IPv4 address is written as four plain numbers (`10.0.0.5`), without `*.`.
+
+Nothing else is accepted: no other `*` or `?`, no commas or spaces, no ports, paths or `https://`, no IPv6 addresses, and no other spellings of an address (`127.1`, `0x7f.0.0.1`). Saving an entry, or starting a session through the API, with such a value is refused with a message naming it. In host mode each value becomes a `--host-rules` exception, which Chromium reads as a pattern in a comma-separated list, so a value such as `*` or `a.com, EXCLUDE *` lifted the rules that keep the browser off other sessions' DevTools ports and rustguac's own loopback address.
+
+**Upgrading from 1.17.3 or earlier:** an entry saved with a value that is not accepted still loads in the editor, but saving it is refused until the value is fixed, and connecting to it is refused with the same message. No such value is ever passed to Chromium.
+
 ### Two-layer restriction
 
 There are two separate mechanisms that control what a web session can access:

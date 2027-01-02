@@ -5,6 +5,7 @@ mod browser;
 mod config;
 mod db;
 mod doc_anchors;
+mod domain_pattern;
 mod drive;
 mod entry_protocols;
 mod folder_move;

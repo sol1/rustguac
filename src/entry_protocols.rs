@@ -422,6 +422,10 @@ impl AddressBookEntry {
                     PROTOCOL_TYPES.join(", ")
                 ));
             }
+            // Each value becomes a host-mode browser rule (audit 2027-01,
+            // review of P18).
+            crate::domain_pattern::check_all(self.allowed_domains.as_deref())
+                .map_err(EntryShapeError)?;
             return Ok(());
         };
         if protocols.is_empty() {
@@ -475,8 +479,14 @@ impl AddressBookEntry {
             if p.settings.contains_key("protocols") {
                 return err(format!("protocols[{i}]: a protocol cannot list protocols"));
             }
-            if let Err(e) = effective_of(&host, p) {
-                return err(format!("protocols[{i}]: {e}"));
+            match effective_of(&host, p) {
+                Err(e) => return err(format!("protocols[{i}]: {e}")),
+                Ok(eff) => {
+                    if let Err(e) = crate::domain_pattern::check_all(eff.allowed_domains.as_deref())
+                    {
+                        return err(format!("protocols[{i}]: {e}"));
+                    }
+                }
             }
         }
         Ok(())
@@ -1024,6 +1034,31 @@ mod tests {
                     .is_ok(),
                 "{t}"
             );
+        }
+    }
+
+    /// Audit 2027-01, review of P18: allowed_domains values become host-mode
+    /// browser rules, so a save refuses any that is not a domain name, in
+    /// the flat form, on the host and on a protocol.
+    #[test]
+    fn check_shape_refuses_allowed_domains_that_are_not_domains() {
+        let url = "https://x.test/";
+        for good in [
+            json!({"type": "web", "url": url, "allowed_domains": ["x.test", "*.corp.test", ""]}),
+            json!({"url": url, "allowed_domains": ["x.test"], "protocols": [{"type": "web"}]}),
+            json!({"url": url, "protocols": [{"type": "web", "allowed_domains": ["10.0.0.5"]}]}),
+        ] {
+            assert!(entry(good.clone()).check_shape().is_ok(), "{good}");
+        }
+        for d in ["*", "127.0.0.?", "a.com, EXCLUDE *"] {
+            for bad in [
+                json!({"type": "web", "url": url, "allowed_domains": ["x.test", d]}),
+                json!({"url": url, "allowed_domains": [d], "protocols": [{"type": "web"}]}),
+                json!({"url": url, "protocols": [{"type": "web"}, {"type": "web", "name": "w2", "allowed_domains": [d]}]}),
+            ] {
+                let err = entry(bad.clone()).check_shape().unwrap_err().to_string();
+                assert!(err.contains("allowed_domains"), "{bad}: {err}");
+            }
         }
     }
 

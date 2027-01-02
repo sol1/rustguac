@@ -258,7 +258,7 @@ The `jump_hosts` array defines an ordered chain of SSH bastion hops. Each hop co
 | `disable_copy` | boolean | All | Disable clipboard copy (server → client) |
 | `disable_paste` | boolean | All | Disable clipboard paste (client → server) |
 | `autofill` | string | Web | JSON array of autofill credentials (see below) |
-| `allowed_domains` | array | Web | Domain allowlist — browser can only reach these domains |
+| `allowed_domains` | array | Web | Domain allowlist — browser can only reach these domains. Host names (optionally `*.name`) or IPv4 addresses only; anything else is refused (see [Domain allowlisting](web-sessions.md#configuring-allowed-domains)) |
 | `login_script` | string | Web | Login script filename (relative to `login_scripts_dir`) |
 | `jump_hosts` | array | All | Multi-hop SSH tunnel chain (see below) |
 | `width` | integer | All | Display width in pixels |
@@ -784,7 +784,7 @@ Create a connection entry. The body includes a `name` field plus all entry field
 | `disable_copy` | boolean | All | Disable clipboard copy (server → client) |
 | `disable_paste` | boolean | All | Disable clipboard paste (client → server) |
 | `autofill` | string | Web | JSON array of autofill credentials |
-| `allowed_domains` | array | Web | Domain allowlist for the browser session |
+| `allowed_domains` | array | Web | Domain allowlist for the browser session: host names (optionally `*.name`) or IPv4 addresses (see [Domain allowlisting](web-sessions.md#configuring-allowed-domains)) |
 | `login_script` | string | Web | Login script filename |
 | `display_name` | string | All | Friendly display name (shown as banner) |
 | `prompt_credentials` | boolean | All | Prompt user for credentials at connect time |

@@ -2385,6 +2385,12 @@ impl SessionManager {
                     }
                 }
 
+                // Every value becomes a host-mode browser rule; an entry
+                // saved before 1.17.4 may still hold one that is not a
+                // domain name (audit 2027-01, review of P18).
+                crate::domain_pattern::check_all(req.allowed_domains.as_deref())
+                    .map_err(SessionError::ValidationError)?;
+
                 let url_host = parsed
                     .host_str()
                     .ok_or_else(|| SessionError::ValidationError("URL has no host".into()))?;
@@ -5587,6 +5593,31 @@ mod tests {
                 "expected Proxmox refusal, got {:?}",
                 other.map(|i| i.session_id)
             ),
+        }
+    }
+
+    /// Audit 2027-01, review of P18: allowed_domains values become
+    /// host-mode `--host-rules` entries, so a session (ad hoc, or from an
+    /// entry saved before the check) with one that is not a domain name is
+    /// refused before any browser starts.
+    #[tokio::test]
+    async fn web_session_refuses_allowed_domains_that_are_not_domains() {
+        let mgr = new_manager_for_tests();
+        for bad in ["*", "127.0.0.?", "a.com, EXCLUDE *"] {
+            let req = fenced_request(serde_json::json!({
+                "session_type": "web",
+                "url": "https://example.com/",
+                "allowed_domains": ["example.com", bad],
+            }));
+            match mgr.create_session(req, "pu@example.com".into()).await {
+                Err(SessionError::ValidationError(msg)) => {
+                    assert!(msg.contains("allowed_domains"), "{bad}: {msg}")
+                }
+                other => panic!(
+                    "{bad}: expected a refusal, got {:?}",
+                    other.map(|i| i.session_id)
+                ),
+            }
         }
     }
 

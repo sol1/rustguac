@@ -645,7 +645,8 @@ fn port_globs(start: u16, end: u16) -> Vec<String> {
 /// container DevTools relays. So, for every request the browser makes:
 ///
 /// - the DevTools range on every name for the loopback host (127.0.0.1,
-///   `localhost`, `*.localhost`, `::1`) does not resolve;
+///   `localhost`, `*.localhost`, `localhost6`, `::1` and the like) does
+///   not resolve;
 /// - 127.0.0.2 does not resolve, except `own_tunnel`, this session's own
 ///   jump-host tunnel;
 /// - nor do `0.0.0.0`, `::` and IPv4-mapped IPv6 addresses, which reach
@@ -655,8 +656,9 @@ fn port_globs(start: u16, end: u16) -> Vec<String> {
 ///
 /// Chromium uses the first MAP rule that matches, and an EXCLUDE exempts a
 /// host from every MAP rule, so the loopback hosts are let through with
-/// rules that map them to themselves, never with EXCLUDE, and an allowed
-/// domain that names a loopback host is not turned into an EXCLUDE.
+/// rules that map them to themselves, never with EXCLUDE, an allowed
+/// domain that names a loopback host is not turned into an EXCLUDE, and
+/// only a value [`crate::domain_pattern`] accepts becomes one.
 pub fn host_rules(
     allowed_domains: Option<&[String]>,
     cdp_range: (u16, u16),
@@ -671,6 +673,9 @@ pub fn host_rules(
             "localhost.",
             "*.localhost",
             "*.localhost.",
+            "localhost.localdomain",
+            "localhost6",
+            "localhost6.localdomain6",
             "[::1]",
         ] {
             rules.push(format!("MAP {host}:{port} ~NOTFOUND"));
@@ -696,19 +701,47 @@ pub fn host_rules(
         rules.push("MAP localhost localhost".into());
         rules.push("MAP * ~NOTFOUND".into());
         for d in domains {
-            let base = d.strip_prefix("*.").unwrap_or(d).trim_end_matches('.');
-            let loopback = base.eq_ignore_ascii_case("localhost")
-                || base
-                    .trim_start_matches('[')
-                    .trim_end_matches(']')
-                    .parse::<std::net::IpAddr>()
-                    .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+            // Only a valid name or address becomes an EXCLUDE: Chromium
+            // reads the value as a pattern in a comma-separated list, so
+            // `*`, `127.0.0.?` or `a.com, EXCLUDE *` would reopen every
+            // rule above. Saves and session starts refuse such values; one
+            // that gets here anyway is dropped, and `MAP * ~NOTFOUND`
+            // still stands, so it allows nothing (audit 2027-01, review
+            // of P18).
+            use crate::domain_pattern::DomainPattern;
+            let pattern = match crate::domain_pattern::parse(d) {
+                Ok(Some(p)) => p,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!("host-mode browser: {e}; the value is ignored");
+                    continue;
+                }
+            };
+            // The names Chromium takes as loopback, whose Host header its
+            // DevTools server also serves.
+            let loopback = match &pattern {
+                DomainPattern::Name { name, .. } => {
+                    name == "localhost"
+                        || name.ends_with(".localhost")
+                        || name == "localhost.localdomain"
+                        || name == "localhost6"
+                        || name == "localhost6.localdomain6"
+                }
+                DomainPattern::Ipv4(ip) => ip.is_loopback() || ip.is_unspecified(),
+            };
             if loopback {
                 continue;
             }
-            rules.push(format!("EXCLUDE {d}"));
-            if !d.starts_with("*.") {
-                rules.push(format!("EXCLUDE *.{d}"));
+            let p = pattern.pattern();
+            rules.push(format!("EXCLUDE {p}"));
+            if matches!(
+                pattern,
+                DomainPattern::Name {
+                    wildcard: false,
+                    ..
+                }
+            ) {
+                rules.push(format!("EXCLUDE *.{p}"));
             }
         }
     }
@@ -1022,6 +1055,36 @@ mod tests {
             assert!(!rules.contains("EXCLUDE *.localhost"), "{rules}");
             assert!(!rules.contains("EXCLUDE [::1]"), "{rules}");
         }
+        // audit 2027-01, review of P18: a value that is not a domain name
+        // never becomes an EXCLUDE, and the catch-all MAP stays, so a list
+        // of nothing but bad values allows nothing rather than everything.
+        for bad in [
+            "*",
+            "127.0.0.?",
+            "*1",
+            "a.com, EXCLUDE *",
+            "[::ffff:7f00:2]",
+            "foo.localhost",
+            "localhost6",
+        ] {
+            let rules = super::host_rules(Some(&[bad.to_string()]), (9200, 9299), None);
+            assert!(rules.contains("MAP * ~NOTFOUND"), "{bad}: {rules}");
+            assert!(!rules.contains("EXCLUDE"), "{bad}: {rules}");
+            let rules = super::host_rules(
+                Some(&["ok.test".to_string(), bad.to_string()]),
+                (9200, 9299),
+                None,
+            );
+            assert!(
+                rules.ends_with("MAP * ~NOTFOUND, EXCLUDE ok.test, EXCLUDE *.ok.test"),
+                "{bad}: {rules}"
+            );
+        }
+        let rules = super::host_rules(Some(&["10.0.0.5".to_string()]), (9200, 9299), None);
+        assert!(
+            rules.ends_with("MAP * ~NOTFOUND, EXCLUDE 10.0.0.5"),
+            "{rules}"
+        );
         let open = super::host_rules(None, (9200, 9299), None);
         assert!(!open.contains("MAP * "), "{open}");
         let fenced = super::host_rules(Some(&["example.com".into()]), (9200, 9299), None);
@@ -1039,6 +1102,25 @@ mod tests {
     /// session's own tunnel and ordinary loopback ports do.
     #[tokio::test]
     async fn host_mode_browser_cannot_reach_devtools_or_the_internal_address() {
+        probe_host_mode_browser(None, (291, 299), (19290, 19299), 19297).await;
+    }
+
+    /// Audit 2027-01, review of P18: `*` in allowed_domains became
+    /// `EXCLUDE *`, which exempted every host from the DevTools and
+    /// 127.0.0.2 rules. Handed straight to the browser (past the checks at
+    /// save and session start), it still reaches neither.
+    #[tokio::test]
+    async fn host_mode_browser_allowed_domains_cannot_reopen_devtools() {
+        let domains = vec!["*".to_string(), "a.com, EXCLUDE *".to_string()];
+        probe_host_mode_browser(Some(&domains), (13660, 13669), (19590, 19599), 19597).await;
+    }
+
+    async fn probe_host_mode_browser(
+        allowed_domains: Option<&[String]>,
+        displays: (u32, u32),
+        cdp_range: (u16, u16),
+        cdp_port: u16,
+    ) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let (xvnc, chromium) = ("/usr/bin/Xvnc", "/usr/bin/chromium");
         if !std::path::Path::new(xvnc).exists() || !std::path::Path::new(chromium).exists() {
@@ -1049,7 +1131,6 @@ mod tests {
         // (another session's tunnel), and this session's own tunnel.
         let bind =
             |addr: &'static str| async move { tokio::net::TcpListener::bind(addr).await.unwrap() };
-        let cdp_port = 19297u16;
         let Ok(devtools) = tokio::net::TcpListener::bind(("127.0.0.1", cdp_port)).await else {
             eprintln!("skipped: port {cdp_port} busy");
             return;
@@ -1102,10 +1183,10 @@ mod tests {
         let manager = super::BrowserManager::new(
             xvnc.into(),
             chromium.into(),
-            291,
-            299,
-            19290,
-            19299,
+            displays.0,
+            displays.1,
+            cdp_range.0,
+            cdp_range.1,
             "/nonexistent".into(),
             10,
         );
@@ -1116,7 +1197,7 @@ mod tests {
                 600,
                 false,
                 None,
-                None,
+                allowed_domains,
                 Some(own_addr),
             )
             .await
