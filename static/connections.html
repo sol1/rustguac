@@ -4820,7 +4820,9 @@
                     body: JSON.stringify({ name: fullPath, allowed_groups: groups, allowed_users: users, description: desc, display_name: displayName, scope: postScope, inherit_from_parent: document.getElementById('fm-inherit').checked })
                 })
                 .then(function(res) {
-                    if (!res.ok) return res.text().then(function(t) { throw new Error(t); });
+                    // 409: a folder of that name is already there; creating
+                    // never changes it (edit that folder instead).
+                    if (!res.ok) return res.text().then(function(t) { throw new Error(apiErrorText(t)); });
                     return saveFmDefaults(postScope, fullPath);
                 })
                 .then(function() {

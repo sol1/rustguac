@@ -3196,6 +3196,18 @@ impl VaultBackends {
             .await
     }
 
+    pub async fn put_folder_config_if_absent(
+        &self,
+        scope: &str,
+        folder: &str,
+        config: &FolderConfig,
+    ) -> Result<bool, VaultError> {
+        self.scoped(scope)
+            .await?
+            .put_folder_config_if_absent(scope, folder, config)
+            .await
+    }
+
     pub async fn get_folder_defaults(
         &self,
         scope: &str,
@@ -5783,6 +5795,25 @@ pub async fn ab_create_folder(
     } else {
         req.name.contains('/')
     };
+    // A path that already holds entries or subfolders but no .config is
+    // open to nobody (see `resolve_folder_access`). Giving it a .config that
+    // inherits opens what is in it to the parent's audience, which is an
+    // access change, not a create (audit 2027-01, P3).
+    if !can_manage_access && inherit {
+        match vault.list_entries(&req.scope, &req.name).await {
+            Ok(keys) if !keys.is_empty() => {
+                return ab_error(
+                    StatusCode::FORBIDDEN,
+                    "this folder already holds entries; opening it to its parent's users needs folders.manage_access",
+                )
+            }
+            Ok(_) | Err(VaultError::NotFound) => {}
+            Err(e) => {
+                let (status, msg) = ab_vault_error(e);
+                return ab_error(status, msg);
+            }
+        }
+    }
     let allowed_users = match normalize_allowed_users(req.allowed_users) {
         Ok(u) => u,
         Err(msg) => return ab_error(StatusCode::BAD_REQUEST, msg),
@@ -5797,11 +5828,20 @@ pub async fn ab_create_folder(
         inherit_from_parent: inherit,
     };
 
+    // Create only: an existing folder's config (who can open it, its
+    // title and description) is changed with PUT, which checks
+    // folders.manage_access. Vault refuses the write when a .config is
+    // there, so a concurrent create cannot slip past either (audit 2027-01,
+    // P3).
     match vault
-        .put_folder_config(&req.scope, &req.name, &config)
+        .put_folder_config_if_absent(&req.scope, &req.name, &config)
         .await
     {
-        Ok(()) => {
+        Ok(false) => ab_error(
+            StatusCode::CONFLICT,
+            format!("a folder named {} already exists", req.name),
+        ),
+        Ok(true) => {
             let ip = audit_client_ip(&headers, &addr, trusted.as_ref());
             let details = json!({
                 "allowed_groups_count": allowed_count,
@@ -11557,6 +11597,204 @@ mod tests {
 
     fn mem_db() -> Db {
         db::init_db(std::path::Path::new(":memory:")).unwrap()
+    }
+
+    /// A Vault speaking AppRole and enough KV v2 for folders and entries:
+    /// data read and write (honouring check-and-set 0), LIST on metadata.
+    /// Keys are the path below the mount (`rustguac/shared/Open/.config`).
+    async fn fake_folder_vault() -> (VaultState, KvStore, tokio::task::JoinHandle<()>) {
+        use axum::extract::{Path as P, Query as Q, State};
+        use axum::routing::{get, post};
+        let store: KvStore = Default::default();
+        async fn read(State(s): State<KvStore>, P(key): P<String>) -> Response {
+            match s.lock().unwrap().get(&key) {
+                Some(d) => Json(json!({"data": {"data": d}})).into_response(),
+                None => StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+        async fn write(
+            State(s): State<KvStore>,
+            P(key): P<String>,
+            Json(body): Json<serde_json::Value>,
+        ) -> Response {
+            let mut s = s.lock().unwrap();
+            if body["options"]["cas"] == json!(0) && s.contains_key(&key) {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    "check-and-set parameter did not match the current version",
+                )
+                    .into_response();
+            }
+            s.insert(key, body["data"].clone());
+            StatusCode::NO_CONTENT.into_response()
+        }
+        async fn list(
+            State(s): State<KvStore>,
+            P(key): P<String>,
+            Q(_q): Q<std::collections::HashMap<String, String>>,
+        ) -> Response {
+            let prefix = format!("{}/", key.trim_end_matches('/'));
+            let mut keys: Vec<String> = s
+                .lock()
+                .unwrap()
+                .keys()
+                .filter_map(|k| k.strip_prefix(&prefix))
+                .map(|rest| match rest.split_once('/') {
+                    Some((dir, _)) => format!("{dir}/"),
+                    None => rest.to_string(),
+                })
+                .collect();
+            keys.sort();
+            keys.dedup();
+            if keys.is_empty() {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            Json(json!({"data": {"keys": keys}})).into_response()
+        }
+        let app = axum::Router::new()
+            .route(
+                "/v1/auth/approle/login",
+                post(|| async {
+                    Json(json!({"auth": {"client_token": "t", "lease_duration": 3600}}))
+                }),
+            )
+            .route("/v1/secret/data/{*key}", get(read).post(write))
+            .route("/v1/secret/metadata/{*key}", get(list))
+            .with_state(store.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let config = crate::config::VaultConfig {
+            addr: format!("http://{addr}"),
+            mount: "secret".into(),
+            base_path: "rustguac".into(),
+            role_id: "role".into(),
+            jwt_auth: None,
+            token_file: None,
+            namespace: None,
+            instance_name: None,
+            tls_skip_verify: false,
+            ca_cert: None,
+            client_cert: None,
+            client_key: None,
+        };
+        let client = Arc::new(VaultClient::new(&config, "secret").await.unwrap());
+        let cell: VaultCell = Arc::new(tokio::sync::RwLock::new(Some(client)));
+        let vault = Arc::new(VaultBackends {
+            default: cell.clone(),
+            shared: cell.clone(),
+            local: cell,
+            user_db: None,
+            legacy_takeover: false,
+        });
+        (vault, store, server)
+    }
+
+    /// Someone who may edit connections but not folder access.
+    fn connection_editor() -> AuthIdentity {
+        use crate::perms::{Perm, PermSet};
+        AuthIdentity::User {
+            email: "eddie@example.com".into(),
+            role: "custom".into(),
+            groups: vec![],
+            roles: vec!["connection-editor".into()],
+            perms: PermSet::of(&[Perm::ConnectionsConnect, Perm::ConnectionsEdit]),
+        }
+    }
+
+    async fn create_folder_as(
+        vault: &VaultState,
+        who: AuthIdentity,
+        body: serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let resp = super::ab_create_folder(
+            ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 9))),
+            axum::http::HeaderMap::new(),
+            Some(Extension(who)),
+            None,
+            Extension(mem_db()),
+            Extension(vault.clone()),
+            Json(serde_json::from_value(body).unwrap()),
+        )
+        .await
+        .into_response();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    /// Audit 2027-01, P3: creating a folder whose name is taken never
+    /// replaces its config (who can open it, title, description), for an
+    /// editor or an admin; it is a 409 and the stored config is unchanged.
+    #[tokio::test]
+    async fn creating_an_existing_folder_is_refused_and_changes_nothing() {
+        let (vault, store, server) = fake_folder_vault().await;
+        let top = json!({"allowed_groups": ["ops"], "allowed_users": ["alice@corp.test"],
+                         "description": "restricted", "display_name": "R", "inherit_from_parent": false});
+        let sub = json!({"allowed_groups": [], "allowed_users": ["alice@corp.test"],
+                         "description": "isolated", "display_name": "", "inherit_from_parent": false});
+        store
+            .lock()
+            .unwrap()
+            .insert("rustguac/shared/Restricted/.config".into(), top.clone());
+        store
+            .lock()
+            .unwrap()
+            .insert("rustguac/shared/Open/Secret/.config".into(), sub.clone());
+        for who in [connection_editor(), user("admin@example.com", "admin")] {
+            for (name, before) in [("Restricted", &top), ("Open/Secret", &sub)] {
+                let (status, body) = create_folder_as(
+                    &vault,
+                    who.clone(),
+                    json!({"name": name, "allowed_groups": [], "scope": "shared"}),
+                )
+                .await;
+                assert_eq!(status, StatusCode::CONFLICT, "{name}: {body}");
+                assert!(body["error"].as_str().unwrap().contains("already exists"));
+                assert_eq!(
+                    raw(&store, &format!("rustguac/shared/{name}/.config")).as_ref(),
+                    Some(before),
+                    "{name}"
+                );
+            }
+        }
+        // A new folder is still created.
+        let (status, _) = create_folder_as(
+            &vault,
+            connection_editor(),
+            json!({"name": "Open/New", "allowed_groups": [], "scope": "shared"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+        assert_eq!(
+            raw(&store, "rustguac/shared/Open/New/.config").unwrap()["inherit_from_parent"],
+            json!(true)
+        );
+        server.abort();
+    }
+
+    /// Audit 2027-01, P3: a path that holds entries but has no .config is
+    /// open to nobody; an editor "creating" it as a subfolder would open its
+    /// entries to the parent's users, so that needs folders.manage_access.
+    #[tokio::test]
+    async fn creating_a_subfolder_over_existing_entries_needs_manage_access() {
+        let (vault, store, server) = fake_folder_vault().await;
+        store.lock().unwrap().insert(
+            "rustguac/shared/Open/Loose/db".into(),
+            json!({"type": "ssh", "hostname": "db", "password": "PW"}),
+        );
+        let body = json!({"name": "Open/Loose", "allowed_groups": [], "scope": "shared"});
+        let (status, _) = create_folder_as(&vault, connection_editor(), body.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(raw(&store, "rustguac/shared/Open/Loose/.config").is_none());
+        let (status, _) = create_folder_as(&vault, user("admin@example.com", "admin"), body).await;
+        assert_eq!(status, StatusCode::CREATED);
+        server.abort();
     }
 
     #[tokio::test]

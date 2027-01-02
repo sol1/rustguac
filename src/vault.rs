@@ -1818,19 +1818,52 @@ impl VaultClient {
         folder: &str,
         config: &FolderConfig,
     ) -> Result<(), VaultError> {
+        self.write_folder_config(scope, folder, config, false)
+            .await
+            .map(|_| ())
+    }
+
+    /// Write a folder's .config only if it has none, enforced by Vault (KV
+    /// v2 check-and-set with `cas: 0`), as `put_entry_if_absent` does for
+    /// entries. Returns `Ok(false)` when a .config is already there, so
+    /// creating a folder never replaces an existing folder's access rules
+    /// (audit 2027-01, P3).
+    pub async fn put_folder_config_if_absent(
+        &self,
+        scope: &str,
+        folder: &str,
+        config: &FolderConfig,
+    ) -> Result<bool, VaultError> {
+        self.write_folder_config(scope, folder, config, true).await
+    }
+
+    async fn write_folder_config(
+        &self,
+        scope: &str,
+        folder: &str,
+        config: &FolderConfig,
+        only_if_absent: bool,
+    ) -> Result<bool, VaultError> {
         validate_path(folder)?;
         let scope_prefix = self.resolve_scope_prefix(scope)?;
         let path = self.data_path(&scope_prefix, &format!("{}/{}", folder, ".config"));
-        let body = serde_json::json!({ "data": config });
+        let body = if only_if_absent {
+            serde_json::json!({ "options": { "cas": 0 }, "data": config })
+        } else {
+            serde_json::json!({ "data": config })
+        };
         let resp = self
             .request(reqwest::Method::POST, &path, Some(&body))
             .await?;
 
         match resp.status().as_u16() {
-            200 | 204 => Ok(()),
+            200 | 204 => Ok(true),
             403 => Err(VaultError::Forbidden),
             s => {
                 let text = resp.text().await.unwrap_or_default();
+                if only_if_absent && s == 400 && text.contains("check-and-set") {
+                    return Ok(false);
+                }
                 Err(VaultError::Parse(format!(
                     "put folder config failed ({}): {}",
                     s, text

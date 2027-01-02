@@ -671,6 +671,8 @@ Create a folder.
 - `allowed_users` (optional): login emails of individual users who can see the folder. They need not have logged in yet. Up to 500 per folder; blanks and repeats (ignoring case) are dropped, and an entry containing spaces or control characters is refused with `400`.
 - With both lists empty the folder is admin-only. See [Folder access control](roles-and-access-control.md#folder-access-control).
 - `display_name` (optional): a title shown over the folder name in Connections and in search results, for example a customer's full name over a short folder key. The folder name stays the key used in paths and the API. Left out of the stored config when empty.
+- Create only: if a folder of that name already exists the response is `409` and nothing is changed, whoever asks. Change an existing folder with `PUT`.
+- Without `folders.manage_access`, the access lists must be empty and a subfolder inherits its parent's access. A path that already holds entries but was never created as a folder is open to nobody, so creating it as a subfolder (which would open those entries to the parent's users) is refused with `403` unless the caller has `folders.manage_access`.
 
 ### `PUT /api/addressbook/folders/:scope/:folder` (admin)
 
