@@ -70,6 +70,14 @@ SSH sessions from guacd to their targets are the gap. Closing it needs post-quan
 
 All session targets are validated against CIDR allowlists before connections are made. A hostname passes when it resolves to at least one address inside an allowed range; addresses outside the allowlist are ignored, so a dual-stack host whose IPv6 address is not listed still works over IPv4.
 
+Built-in rules apply to every list, for every session type and for rustguac's web proxy:
+
+- **A catch-all entry does not cover loopback, link-local or unspecified addresses.** `0.0.0.0/0` and `::/0` mean "any host out there", not the services on the rustguac machine or the cloud instance's credentials: they do not admit `127.0.0.0/8`, `::1`, `169.254.0.0/16` (which holds the cloud metadata service at `169.254.169.254`), `fe80::/10`, AWS's IPv6 metadata address `fd00:ec2::254`, `0.0.0.0/8` or `::`. To reach one of these, list it explicitly, for example `127.0.0.0/8` (the default lists do).
+- **IPv4-mapped IPv6 addresses are checked as IPv4.** `::ffff:10.0.0.5` is matched against the IPv4 entries, because a connection to it goes to `10.0.0.5`. So `::/0` admits IPv6 only, not every IPv4 address in mapped form.
+- **`127.0.0.2` is never a target**, whatever the lists say (see below).
+
+**Upgrading from 1.17.3 or earlier:** a list that relied on `0.0.0.0/0` or `::/0` to reach loopback or link-local addresses (a web session to a service on the rustguac host, say) now refuses them. Add the range explicitly, e.g. `web_allowed_networks = ["0.0.0.0/0", "::/0", "127.0.0.0/8", "::1/128"]`. A list that named only `::ffff:` mapped forms of IPv4 addresses needs the IPv4 ranges instead. Lists that name specific ranges, including the defaults, behave as before.
+
 ```toml
 ssh_allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8"]
 rdp_allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8"]
@@ -86,7 +94,7 @@ What each list covers:
 | `ssh_allowed_networks` | SSH targets. For ad-hoc sessions from non-admins, also the first jump host (rustguac dials it directly) and the SSH host-key probe |
 | `rdp_allowed_networks` | RDP targets |
 | `vnc_allowed_networks` | VNC and SPICE targets. For ad-hoc sessions from non-admins, also the Proxmox VE API URL and the SPICE proxy that Proxmox returns |
-| `web_allowed_networks` | The host in a web session's starting URL |
+| `web_allowed_networks` | Web sessions. Container mode: every address a page connects to, checked by rustguac's proxy. Host mode: the host in the starting URL |
 
 rustguac's own loopback address, `127.0.0.2`, is never a target, whatever the lists say. The VNC servers of web session browsers, the DevTools relays for container-mode login scripts, and jump-host tunnels listen there rather than on `127.0.0.1`, so no session can be pointed at another user's browser or tunnel. Don't run anything else on `127.0.0.2` on a rustguac machine.
 

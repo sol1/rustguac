@@ -70,14 +70,15 @@ impl ProxyPolicy {
     }
 
     fn ip_allowed(&self, ip: IpAddr, port: u16) -> bool {
-        // rustguac's own listeners: other sessions' browsers and tunnels.
-        if crate::internal_addr::is_internal(ip) {
-            return false;
-        }
+        // Compared canonically, so `::ffff:127.0.0.1` is 127.0.0.1.
+        let ip = ip.to_canonical();
         if self.denied_addrs.contains(&SocketAddr::new(ip, port)) {
             return false;
         }
-        self.allowed_networks.iter().any(|n| n.contains(ip))
+        // The shared allowlist rules (crate::allowlist): never 127.0.0.2
+        // (other sessions' browsers and tunnels), and no loopback or
+        // link-local through a catch-all entry (audit 2027-01, P10).
+        crate::allowlist::ip_allowed(ip, &self.allowed_networks)
     }
 }
 
@@ -595,6 +596,26 @@ mod tests {
         }
         p.allowed_networks = vec!["0.0.0.0/0".parse().unwrap()];
         assert!(decide(&p, "127.0.0.2", 80).await.is_err());
+        // audit 2027-01, P10: a catch-all entry does not admit loopback,
+        // link-local (cloud metadata) or unspecified addresses, in any
+        // spelling; an explicit entry is needed for those.
+        for host in [
+            "127.0.0.1",
+            "127.1",
+            "localhost",
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "0.0.0.0",
+        ] {
+            assert!(
+                matches!(decide(&p, host, 80).await, Err(Refusal::Network(_))),
+                "{host}"
+            );
+        }
+        assert!(decide(&p, "10.1.2.3", 80).await.is_ok());
+        p.allowed_networks = vec!["::/0".parse().unwrap()];
+        assert!(decide(&p, "::ffff:10.1.2.3", 80).await.is_err());
+        p.allowed_networks = vec!["0.0.0.0/0".parse().unwrap()];
         p.upstream = Some("127.0.0.1:3128".into());
         assert!(decide(&p, "127.0.0.2", 80).await.is_err());
         p.upstream = None;

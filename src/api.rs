@@ -4833,14 +4833,19 @@ pub async fn ssh_probe_host_key(
     // address, which allowed_address refuses whatever the list says.
     let unrestricted =
         matches!(&identity, Some(Extension(id)) if id.has_perm(Perm::ConnectionsUnrestricted));
-    let anywhere = ["0.0.0.0/0".to_string(), "::/0".to_string()];
-    let networks: &[String] = if unrestricted {
-        &anywhere
+    let checked = if unrestricted {
+        // Not "0.0.0.0/0", which does not admit loopback (audit 2027-01, P10).
+        crate::session::unfenced_address(&body.hostname, port).await
     } else {
-        &manager.config().ssh_allowed_networks
+        crate::session::allowed_address(
+            &body.hostname,
+            port,
+            &manager.config().ssh_allowed_networks,
+        )
+        .await
     };
     let dial = {
-        match crate::session::allowed_address(&body.hostname, port, networks).await {
+        match checked {
             Ok(ip) => crate::session::dial_host(ip),
             Err(e) => {
                 return (

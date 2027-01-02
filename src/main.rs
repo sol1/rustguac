@@ -1,3 +1,4 @@
+mod allowlist;
 mod api;
 mod auth;
 mod browser;

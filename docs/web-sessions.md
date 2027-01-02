@@ -291,6 +291,8 @@ web_allowed_networks = ["10.0.0.0/8", "172.16.0.0/12"]
 
 In container mode rustguac's proxy applies this to every address a page connects to, not only the URL's host. In host mode it is checked once, for the URL's host, when the session starts. See [Domain allowlisting](#domain-allowlisting) for the per-entry restriction.
 
+To browse any public site, `web_allowed_networks = ["0.0.0.0/0", "::/0"]` is enough: a catch-all entry does not cover loopback, link-local (including the cloud metadata service at `169.254.169.254`) or unspecified addresses, so pages cannot reach services on the rustguac machine or the instance's cloud credentials. List those ranges explicitly if a session needs them. See [Network allowlists](security.md#network-allowlists-ssrf-protection).
+
 ### Reconnecting after a disconnect
 
 When the viewer disconnects (a closed tab, a dropped network, a laptop going to sleep), the session's browser is kept for `[web] idle_timeout_mins` minutes, 3 unless set. Connecting to the same entry again in that time brings back the same browser: same page, still logged in, nothing reloaded. After that it is shut down and thrown away as before. This works in both modes.

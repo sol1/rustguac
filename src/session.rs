@@ -880,6 +880,17 @@ pub(crate) async fn allowed_address(
     check_target(host, port, Some(allowed)).await.map(|c| c.ip)
 }
 
+/// Resolve `host` for a connection that no allowlist fences (a saved entry,
+/// an admin), and return the first address that is not rustguac's own
+/// (127.0.0.2). Dial this address rather than the name, as with
+/// [`allowed_address`].
+pub(crate) async fn unfenced_address(
+    host: &str,
+    port: u16,
+) -> Result<std::net::IpAddr, SessionError> {
+    check_target(host, port, None).await.map(|c| c.ip)
+}
+
 /// What [`check_target`] found.
 struct CheckedTarget {
     /// The first address that passed: the one to dial.
@@ -911,15 +922,16 @@ async fn check_target(
         ));
     }
 
-    let allowed_ip = |ip: std::net::IpAddr| {
-        !crate::internal_addr::is_internal(ip)
-            && networks
-                .as_ref()
-                .is_none_or(|n| n.iter().any(|net| net.contains(ip)))
+    // The shared allowlist rules (crate::allowlist): canonical form, no
+    // loopback or link-local through a catch-all entry, never 127.0.0.2.
+    let allowed_ip = |ip: std::net::IpAddr| match networks.as_ref() {
+        Some(n) => crate::allowlist::ip_allowed(ip, n),
+        None => !crate::internal_addr::is_internal(ip),
     };
 
     // Try parsing host as an IP address directly first
     if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        let ip = ip.to_canonical();
         if crate::internal_addr::is_internal(ip) {
             return Err(SessionError::ValidationError(format!(
                 "host {} is reserved for rustguac's own connections",
@@ -932,6 +944,13 @@ async fn check_target(
                 literal: true,
                 all_allowed: true,
             });
+        }
+        if crate::allowlist::needs_explicit_entry(ip) {
+            return Err(SessionError::ValidationError(format!(
+                "host {} is not in the allowed network list (loopback and link-local \
+                 addresses must be listed explicitly; 0.0.0.0/0 and ::/0 do not cover them)",
+                host
+            )));
         }
         return Err(SessionError::ValidationError(format!(
             "host {} is not in the allowed network list",
@@ -951,7 +970,7 @@ async fn check_target(
 
     let ip = addrs
         .iter()
-        .map(|a| a.ip())
+        .map(|a| a.ip().to_canonical())
         .find(|ip| allowed_ip(*ip))
         .ok_or_else(|| {
             SessionError::ValidationError(if networks.is_some() {
@@ -1532,15 +1551,19 @@ impl SessionManager {
         // inside the chain and resolve from the bastion's point of view.
         let mut jump_hops = jump_hops;
         if let Some(first) = jump_hops.first_mut() {
-            let anywhere = ["0.0.0.0/0".to_string(), "::/0".to_string()];
-            let networks: &[String] = if fence_all_targets {
-                &self.config.ssh_allowed_networks
-            } else {
-                &anywhere
-            };
-            let ip = allowed_address(&first.hostname, first.port, networks)
+            let ip = if fence_all_targets {
+                allowed_address(
+                    &first.hostname,
+                    first.port,
+                    &self.config.ssh_allowed_networks,
+                )
                 .await
-                .map_err(|e| SessionError::ValidationError(format!("jump host: {e}")))?;
+            } else {
+                // Not "0.0.0.0/0": a catch-all entry does not admit loopback
+                // (audit 2027-01, P10), and an entry's bastion may be there.
+                unfenced_address(&first.hostname, first.port).await
+            }
+            .map_err(|e| SessionError::ValidationError(format!("jump host: {e}")))?;
             first.hostname = dial_host(ip);
         }
         // Tunnels the Proxmox branch establishes in-branch (PVE API + SPICE
@@ -4785,9 +4808,54 @@ mod tests {
                 let err = allowed_address(host, 5900, &allowed).await.unwrap_err();
                 assert!(err.to_string().contains("reserved"), "{host}: {err}");
             }
-            assert!(allowed_address("127.0.0.1", 5900, &allowed).await.is_ok());
-            assert!(allowed_address("127.0.0.3", 5900, &allowed).await.is_ok());
+            // Other loopback addresses only when loopback is listed: a
+            // catch-all entry does not cover it (audit 2027-01, P10).
+            let loopback_listed = allowed[0] == "127.0.0.0/8";
+            for host in ["127.0.0.1", "127.0.0.3"] {
+                assert_eq!(
+                    allowed_address(host, 5900, &allowed).await.is_ok(),
+                    loopback_listed,
+                    "{host} with {allowed:?}"
+                );
+            }
         }
+    }
+
+    /// audit 2027-01, P10: every session type goes through the shared rules,
+    /// so the documented "allow any" value does not reach the metadata
+    /// service or loopback, and `::/0` does not admit IPv4 via `::ffff:`.
+    #[tokio::test]
+    async fn catch_all_allowlist_keeps_loopback_link_local_and_mapped_ipv4_out() {
+        let any = vec!["0.0.0.0/0".to_string(), "::/0".to_string()];
+        for host in [
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "fd00:ec2::254",
+            "127.0.0.1",
+            "0.0.0.0",
+            "::1",
+        ] {
+            assert!(allowed_address(host, 80, &any).await.is_err(), "{host}");
+        }
+        assert!(allowed_address("localhost", 80, &any).await.is_err());
+        assert_eq!(
+            allowed_address("::ffff:10.0.0.5", 80, &any)
+                .await
+                .unwrap()
+                .to_string(),
+            "10.0.0.5"
+        );
+        let v6_any = vec!["10.99.0.0/24".to_string(), "::/0".to_string()];
+        assert!(allowed_address("::ffff:169.254.169.254", 5900, &v6_any)
+            .await
+            .is_err());
+        assert!(allowed_address("::ffff:8.8.8.8", 5900, &v6_any)
+            .await
+            .is_err());
+        // The default lists name loopback explicitly, so it keeps working.
+        let default = crate::config::Config::default().ssh_allowed_networks;
+        assert!(allowed_address("127.0.0.1", 22, &default).await.is_ok());
+        assert!(allowed_address("::1", 22, &default).await.is_ok());
     }
 
     #[tokio::test]

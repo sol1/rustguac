@@ -16,6 +16,8 @@ display_range_end = 199
 # ssh_allowed_networks = ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "192.168.0.0/16"]
 # rdp_allowed_networks = ["10.0.0.0/8"]
 # web_allowed_networks = ["0.0.0.0/0", "::/0"]
+# (0.0.0.0/0 and ::/0 never cover loopback, link-local such as the cloud
+# metadata service 169.254.169.254, or 0.0.0.0; list those explicitly.)
 
 # DEPRECATED: use [recording] section below
 # recording_path = "/opt/rustguac/recordings"

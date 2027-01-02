@@ -57,6 +57,8 @@ CIDR ranges controlling which hosts sessions can connect to. All default to loca
 | `vnc_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Allowed VNC and SPICE targets (plus Proxmox VE API and SPICE proxy hosts for non-admin ad-hoc use; see [SPICE and Proxmox VE](spice-and-proxmox.md#network-allowlists)) |
 | `web_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Allowed web session targets. Container mode: checked by rustguac's proxy for every address a page connects to. Host mode: the URL's host, checked when the session starts. |
 
+A catch-all entry (`0.0.0.0/0`, `::/0`) does not cover loopback, link-local (including the cloud metadata service at `169.254.169.254`) or unspecified addresses; list those explicitly if a session needs them. IPv4-mapped IPv6 addresses are checked as IPv4, so `::/0` does not admit IPv4. `127.0.0.2` is never allowed. See [Network allowlists](security.md#network-allowlists-ssrf-protection), including the note on upgrading from 1.17.3 or earlier.
+
 ## Trusted proxies
 
 | Key | Default | Description |
