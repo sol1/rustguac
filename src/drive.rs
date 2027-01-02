@@ -121,10 +121,64 @@ pub fn create_session_dir(config: &DriveConfig, session_id: Uuid) -> Result<Path
     Ok(abs_dir)
 }
 
+/// Whether `mount_point` is safe to hand to `sudo mount` and `sudo chown`
+/// (audit 2027-01, review of P22). Both follow symlinks, so if the service
+/// user could replace the mount point (it can write to a directory above it)
+/// it could point it at /etc and mount its own filesystem there, or take
+/// ownership of any file. Every directory above the mount point must be
+/// owned by root and not writable by group or others, and the mount point
+/// itself must not be a symlink. The default /mnt/rustguac-drives passes.
+#[cfg(unix)]
+pub fn check_mount_point(mount_point: &Path) -> Result<(), DriveError> {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(meta) = std::fs::symlink_metadata(mount_point) {
+        if meta.file_type().is_symlink() {
+            return Err(DriveError::Luks(format!(
+                "drive_path {mount_point:?} is a symlink; use a real directory"
+            )));
+        }
+    }
+    let parent = mount_point.parent().unwrap_or(Path::new("/"));
+    let parent = std::fs::canonicalize(parent).map_err(|e| {
+        DriveError::Io(format!(
+            "cannot resolve the directory above {mount_point:?}: {e}"
+        ))
+    })?;
+    for dir in parent.ancestors() {
+        let meta = std::fs::metadata(dir)
+            .map_err(|e| DriveError::Io(format!("cannot inspect {dir:?}: {e}")))?;
+        if meta.uid() != 0 || meta.mode() & 0o022 != 0 {
+            return Err(DriveError::Luks(format!(
+                "drive_path {mount_point:?} is under {dir:?}, which is not a root-owned \
+                 directory closed to other users; the rustguac user could replace the \
+                 mount point. Use a mount point such as /mnt/rustguac-drives"
+            )));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
+
+    /// Review of P22: a mount point the service user could swap for a
+    /// symlink (because it can write above it) is refused before sudo runs.
+    #[test]
+    fn mount_point_must_sit_in_root_owned_directories() {
+        let base = std::env::temp_dir().join(format!("rustguac-mnt-test-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        // A directory this (non-root) test user owns: refused.
+        assert!(check_mount_point(&base.join("drives")).is_err());
+        // A symlink as the mount point: refused.
+        let link = base.join("link");
+        std::os::unix::fs::symlink("/etc", &link).unwrap();
+        assert!(check_mount_point(&link).is_err());
+        let _ = std::fs::remove_dir_all(&base);
+        // Under root-owned, closed directories: allowed (it needn't exist).
+        assert!(check_mount_point(Path::new("/usr/share/rustguac-test-drives")).is_ok());
+    }
 
     #[test]
     fn session_drive_directory_has_restricted_permissions() {
@@ -247,6 +301,7 @@ pub async fn mount_luks(
     }
 
     // 3. Mount if not already mounted
+    check_mount_point(&config.drive_path)?;
     std::fs::create_dir_all(&config.drive_path).map_err(|e| {
         DriveError::Io(format!(
             "failed to create mount point {:?}: {}",
@@ -286,7 +341,7 @@ pub async fn mount_luks(
     let uid = unsafe { libc::getuid() };
     let gid = unsafe { libc::getgid() };
     let _ = tokio::process::Command::new("sudo")
-        .args(["chown", &format!("{}:{}", uid, gid)])
+        .args(["chown", "-h", &format!("{}:{}", uid, gid)])
         .arg(&config.drive_path)
         .status()
         .await;

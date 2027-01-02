@@ -1,5 +1,5 @@
 ---
-source_sha256: 358c726f9d48ca2e48a4e4292247e2a0eb16beeb8a67aac6379d3ab416ec501c
+source_sha256: 971f54749f0b45307a7ebd5e07282c0600072408ca1a0bb1820b4fc9103ca396
 ---
 
 # Integrationen
@@ -1136,10 +1136,10 @@ rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup open --type luks --key-file=-
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup close <name>
 rustguac ALL=(root) NOPASSWD: /usr/bin/mount -o nosuid\,nodev\,noexec /dev/mapper/<name> <mount_point>
 rustguac ALL=(root) NOPASSWD: /usr/bin/umount <mount_point>
-rustguac ALL=(root) NOPASSWD: /usr/bin/chown <uid>\:<gid> <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/chown -h <uid>\:<gid> <mount_point>
 ```
 
-`<uid>` und `<gid>` sind die numerischen IDs des Benutzers rustguac (`id -u rustguac`, `id -g rustguac`). Jede Regel ist ein exakter Befehl. Verwenden Sie darin nie einen Platzhalter (`*`): In sudoers passt ein Platzhalter auch auf Leerzeichen, daher erlaubt eine Regel wie `chown *:* <mount_point>` dem Benutzer rustguac, beliebige Dateien an den Befehl anzuhängen und sie zu übernehmen, womit er root wird. drive-setup.sh vor 1.17.4 hat eine solche Regel installiert; ein Upgrade des Pakets schreibt sie neu. Die LUKS-Containerdatei gehört root, da nur `sudo cryptsetup` sie öffnet.
+`<uid>` und `<gid>` sind die numerischen IDs des Benutzers rustguac (`id -u rustguac`, `id -g rustguac`). Jede Regel ist ein exakter Befehl. Verwenden Sie darin nie einen Platzhalter (`*`): In sudoers passt ein Platzhalter auch auf Leerzeichen, daher erlaubt eine Regel wie `chown *:* <mount_point>` dem Benutzer rustguac, beliebige Dateien an den Befehl anzuhängen und sie zu übernehmen, womit er root wird. drive-setup.sh vor 1.17.4 hat eine solche Regel installiert; ein Upgrade des Pakets schreibt sie neu. Die LUKS-Containerdatei gehört root, da nur `sudo cryptsetup` sie öffnet. `mount` und `chown` folgen symbolischen Links, daher muss der Einhängepunkt in Verzeichnissen liegen, die root gehören und für andere Benutzer nicht beschreibbar sind (wie beim Standard `/mnt/rustguac-drives`); an anderer Stelle hängt rustguac nicht ein. Wenn Sie diese Regeln von Hand in einer anderen Datei als `/etc/sudoers.d/rustguac-drive` angelegt haben, ersetzen Sie sie beim Upgrade auf 1.17.4 durch die obigen: Der mount-Befehl übergibt jetzt `-o nosuid,nodev,noexec`, was ältere Regeln nicht erlauben.
 
 ---
 

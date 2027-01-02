@@ -140,8 +140,8 @@ rustguac ALL=(root) NOPASSWD: /bin/mount -o nosuid\,nodev\,noexec /dev/mapper/$L
 rustguac ALL=(root) NOPASSWD: /usr/bin/mount -o nosuid\,nodev\,noexec /dev/mapper/$LUKS_NAME $MOUNT_POINT
 rustguac ALL=(root) NOPASSWD: /bin/umount $MOUNT_POINT
 rustguac ALL=(root) NOPASSWD: /usr/bin/umount $MOUNT_POINT
-rustguac ALL=(root) NOPASSWD: /bin/chown $RG_UID\:$RG_GID $MOUNT_POINT
-rustguac ALL=(root) NOPASSWD: /usr/bin/chown $RG_UID\:$RG_GID $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /bin/chown -h $RG_UID\:$RG_GID $MOUNT_POINT
+rustguac ALL=(root) NOPASSWD: /usr/bin/chown -h $RG_UID\:$RG_GID $MOUNT_POINT
 SUDOERS
 chmod 0440 "$SUDOERS_TMP"
 visudo -cf "$SUDOERS_TMP" >/dev/null || { rm -f "$SUDOERS_TMP"; error "generated sudoers rules do not parse"; exit 1; }

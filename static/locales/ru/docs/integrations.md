@@ -1,5 +1,5 @@
 ---
-source_sha256: 358c726f9d48ca2e48a4e4292247e2a0eb16beeb8a67aac6379d3ab416ec501c
+source_sha256: 971f54749f0b45307a7ebd5e07282c0600072408ca1a0bb1820b4fc9103ca396
 ---
 
 # Интеграции
@@ -1033,10 +1033,10 @@ rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup open --type luks --key-file=-
 rustguac ALL=(root) NOPASSWD: /usr/sbin/cryptsetup close <name>
 rustguac ALL=(root) NOPASSWD: /usr/bin/mount -o nosuid\,nodev\,noexec /dev/mapper/<name> <mount_point>
 rustguac ALL=(root) NOPASSWD: /usr/bin/umount <mount_point>
-rustguac ALL=(root) NOPASSWD: /usr/bin/chown <uid>\:<gid> <mount_point>
+rustguac ALL=(root) NOPASSWD: /usr/bin/chown -h <uid>\:<gid> <mount_point>
 ```
 
-Здесь `<uid>` и `<gid>` обозначают числовые идентификаторы пользователя rustguac (`id -u rustguac`, `id -g rustguac`). Каждое правило задает точную команду. Никогда не используйте в них шаблон (`*`): в sudoers шаблон совпадает и с пробелами, поэтому правило вида `chown *:* <mount_point>` позволяет пользователю rustguac добавить к команде любой файл и стать его владельцем, то есть получить root. drive-setup.sh до версии 1.17.4 устанавливал такое правило; обновление пакета переписывает его. Файл LUKS-контейнера принадлежит root, так как его открывает только `sudo cryptsetup`.
+Здесь `<uid>` и `<gid>` обозначают числовые идентификаторы пользователя rustguac (`id -u rustguac`, `id -g rustguac`). Каждое правило задает точную команду. Никогда не используйте в них шаблон (`*`): в sudoers шаблон совпадает и с пробелами, поэтому правило вида `chown *:* <mount_point>` позволяет пользователю rustguac добавить к команде любой файл и стать его владельцем, то есть получить root. drive-setup.sh до версии 1.17.4 устанавливал такое правило; обновление пакета переписывает его. Файл LUKS-контейнера принадлежит root, так как его открывает только `sudo cryptsetup`. `mount` и `chown` следуют по символическим ссылкам, поэтому точка монтирования должна находиться в каталогах, которые принадлежат root и недоступны другим пользователям на запись (как стандартная `/mnt/rustguac-drives`); в другом месте rustguac монтировать откажется. Если вы написали эти правила вручную в файле, отличном от `/etc/sudoers.d/rustguac-drive`, замените их приведёнными выше при обновлении до 1.17.4: команда mount теперь передаёт `-o nosuid,nodev,noexec`, что старые правила не разрешают.
 
 ---
 
