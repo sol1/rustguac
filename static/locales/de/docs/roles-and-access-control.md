@@ -1,5 +1,5 @@
 ---
-source_sha256: 0e696a955e008aa51a8ed318efdf639c6020980117e79875cdeeacd89ab1af26
+source_sha256: c0a72f191f60dd993df28bc37414003e4eb5366023773b9dff7f91d117add55e
 ---
 
 # Rollen und Zugriffssteuerung
@@ -48,7 +48,7 @@ Admins können aus diesen Berechtigungen eigene Rollen zusammenstellen: unter **
 | Verbindungseditor | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Verbindungen standortweit verwalten, ohne Einstellungen für Ordnerzugriff, Berichte, Aufzeichnungen oder Administration. Siehe den Hinweis unten dazu, was ein Editor erreichen kann |
 | Nur verbinden | `connections.connect` | Externe Dienstleister, die nur die ihnen freigegebenen Ordner sehen und sich verbinden. Einträge, die sie nutzen, brauchen gespeicherte oder abgefragte Anmeldedaten, da sie keine eigenen speichern können. |
 
-`connections.edit` ist eine heikle Berechtigung: Ein Editor kann gespeicherte Passwörter und Schlüssel nicht lesen, bestimmt aber, wohin sich Einträge verbinden. Standard-Anmeldedaten eines Ordners werden jedem Eintrag im Ordner ohne eigene Anmeldedaten geliehen, auch einem, den ein Editor anlegt, und ein Eintrag, der [Anmeldedaten-Variablen](credential-variables.md) verwendet, sendet die Werte jedes sich verbindenden Benutzers an den Host, den er nennt. Ein Editor, der einen Eintrag auf einen eigenen Host richtet, erhält diese. Gespeicherte Geheimnisse eines Eintrags werden nicht auf ein neues Ziel übertragen: Eine Aktualisierung durch jemand anderen als einen Voll-Admin, die ändert, wohin sich ein Eintrag verbindet, verwirft die Geheimnisse, die sie weglässt (siehe [`PUT .../entries/:entry`](api.md)). Netzwerk-Allowlists gelten weiterhin für die Ziele von Einträgen, und rustguacs eigene Adresse wird überall abgelehnt. Geben Sie `connections.edit` nur Personen, denen Sie die Anmeldedaten anvertrauen würden, die die Ordner verwenden.
+`connections.edit` ist eine heikle Berechtigung: Ein Editor kann gespeicherte Passwörter und Schlüssel nicht lesen, bestimmt aber, wohin sich Einträge verbinden. Standard-Anmeldedaten eines Ordners werden jedem Eintrag im Ordner ohne eigene Anmeldedaten geliehen, auch einem, den ein Editor anlegt, und ein Eintrag, der [Anmeldedaten-Variablen](credential-variables.md) verwendet, sendet die Werte jedes sich verbindenden Benutzers an den Host, den er nennt. Ein Editor, der einen Eintrag auf einen eigenen Host richtet, erhält diese. Gespeicherte Geheimnisse eines Eintrags werden nicht auf ein neues Ziel übertragen: Eine Aktualisierung durch jemand anderen als einen Voll-Admin, die ändert, wohin sich ein Eintrag verbindet, verwirft die Geheimnisse, die sie weglässt (siehe [`PUT .../entries/:entry`](api.md#put-apiaddressbookfoldersscopefolderentriesentry-admin)). Netzwerk-Allowlists gelten weiterhin für die Ziele von Einträgen, und rustguacs eigene Adresse wird überall abgelehnt. Geben Sie `connections.edit` nur Personen, denen Sie die Anmeldedaten anvertrauen würden, die die Ordner verwenden.
 
 Regeln, die dies sicher halten:
 

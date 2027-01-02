@@ -165,7 +165,7 @@ SPICE proxy (http://<node>:3128) ---> VM console (tls-port)
    - `password`: the one-time ticket
    - `ca`: the cluster CA
    - `host-subject`: the expected certificate subject
-4. rustguac hands these to guacd straight away, in the same request. The ticket is valid for about 30 seconds and can be used once. rustguac never logs the token or the ticket. When a Proxmox call fails, the error includes Proxmox's own message; only a successful response carries a ticket, and that is never put in an error.
+4. rustguac hands these to guacd straight away, in the same request. The ticket is valid for about 30 seconds and can be used once. rustguac never logs the token or the ticket. When a Proxmox call fails, the error gives the HTTP status and a hint, and Proxmox's own message goes to rustguac's log only; only a successful response carries a ticket, and that is never put in an error or the log.
 5. guacd connects to the SPICE proxy, which forwards the connection to the VM's console. Proxmox SPICE is TLS-only, so rustguac sends guacd only the TLS port.
 
 The proxy URL is whatever Proxmox returns, and Proxmox gives the node's **name**, not the address you used in `proxmox_url` (for example `http://pve.example.internal:3128`). rustguac does not send a `proxy` override, so Proxmox picks the proxy itself, by default the node that handled the API request. Unless you use jump hosts, the machine running rustguac and guacd must be able to resolve that name and reach it on port 3128.
@@ -219,7 +219,7 @@ Verification used to be off by default. Now it is on for every Proxmox session w
 
 Both session types can go through a chain of SSH jump hosts. Configure the chain under **SSH Tunnel / Jump Hosts** in the entry editor, or with `jump_hosts` in an API request. How the chain works, and per-hop credentials, are covered in [SSH Tunnel / Multi-Hop Jump Hosts](integrations.md#ssh-tunnel--multi-hop-jump-hosts).
 
-**SPICE.** The tunnel forwards to the SPICE server. With TLS on it forwards to the TLS port (or to Port when TLS port is blank), otherwise to the plain port. guacd then connects to the local end of the tunnel on `127.0.0.1`. The server presents the same certificate either way, so a **Certificate subject** check still passes when tunnelled. Without a subject, guacd checks the certificate against the hostname it dials, `127.0.0.1`, which the certificate will not match. For tunnelled TLS entries, set **Certificate subject**.
+**SPICE.** The tunnel forwards to the SPICE server. With TLS on it forwards to the TLS port (or to Port when TLS port is blank), otherwise to the plain port. guacd then connects to the local end of the tunnel on `127.0.0.2`. The server presents the same certificate either way, so a **Certificate subject** check still passes when tunnelled. Without a subject, guacd checks the certificate against the hostname it dials, `127.0.0.2`, which the certificate will not match. For tunnelled TLS entries, set **Certificate subject**.
 
 **Proxmox VE.** rustguac builds the tunnels itself, two through the same chain:
 

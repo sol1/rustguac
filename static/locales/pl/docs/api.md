@@ -1,5 +1,5 @@
 ---
-source_sha256: 9cdcc1fea0e38591f901ba186780a57bee4c990aa748e887cada2b633f6a60ea
+source_sha256: 58028b86af759b5951fa5dc230f1b6d9c39a132a10d9a1e7c3d76af82be5d7fc
 ---
 
 # Dokumentacja API
@@ -220,7 +220,7 @@ Pole `autofill` to ciąg JSON zawierający tablicę obiektów z polami `url`, `u
 }
 ```
 
-W sesjach webowych tunel przekierowuje ruch na host i port z URL-a (wyznaczany ze schematu: 80 dla HTTP, 443 dla HTTPS albo port podany jawnie w URL-u). Dla Chromium URL jest przepisywany na `{scheme}://127.0.0.1:{tunnel_port}{path}`. Cele HTTPS będą wyświetlać ostrzeżenia o certyfikacie, ponieważ zmienia się nazwa hosta.
+W sesjach webowych tunel przekierowuje ruch na host i port z URL-a (wyznaczany ze schematu: 80 dla HTTP, 443 dla HTTPS albo port podany jawnie w URL-u). Dla Chromium URL jest przepisywany na `{scheme}://127.0.0.2:{tunnel_port}{path}`. Cele HTTPS będą wyświetlać ostrzeżenia o certyfikacie, ponieważ zmienia się nazwa hosta.
 
 Tablica `jump_hosts` definiuje uporządkowany łańcuch przeskoków przez bastiony SSH. Każdy przeskok łączy się przez tunel poprzedniego. Ostatni przeskok przekierowuje ruch do celu sesji. Hosty pośredniczące są obsługiwane dla wszystkich typów sesji.
 

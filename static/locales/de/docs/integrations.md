@@ -1,5 +1,5 @@
 ---
-source_sha256: 3794073db6bf65bcb2d86682d67757b37c674e152b923d6b746bfc5bb3f2f73f
+source_sha256: 358c726f9d48ca2e48a4e4292247e2a0eb16beeb8a67aac6379d3ab416ec501c
 ---
 
 # Integrationen
@@ -783,12 +783,12 @@ Pro Hop sollte mindestens `password` oder `private_key` angegeben werden.
 | SSH | Ja | Der Tunnel leitet zum SSH-Ziel weiter |
 | RDP | Ja | Der Tunnel leitet zum RDP-Ziel weiter |
 | VNC | Ja | Der Tunnel leitet zum VNC-Ziel weiter |
-| Web | Ja | Der Tunnel leitet zu Host:Port der URL weiter; die URL wird in `127.0.0.1:{tunnel_port}` umgeschrieben |
+| Web | Ja | Der Tunnel leitet zu Host:Port der URL weiter; die URL wird in `127.0.0.2:{tunnel_port}` umgeschrieben |
 | SPICE | Ja | Der Tunnel leitet zum SPICE-Host weiter; bei aktiviertem TLS zu `tls_port` (oder `port`, wenn kein TLS-Port gesetzt ist), sonst zu `port`. Siehe [SPICE und Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | Proxmox VE | Ja | Zwei Tunnel: einer zur PVE-API, einer zum SPICE-Proxy, den Proxmox zurückgibt, jeweils durch die Kette. Siehe [SPICE und Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | VDI | Nicht zutreffend | Der Container läuft auf dem rustguac-Host, daher blenden der Verbindungseditor und die Seite Sitzungen den Jump-Host-Abschnitt für VDI aus |
 
-**Umschreiben der URL bei Websitzungen:** Wenn für eine Webbrowser-Sitzung Jump-Hosts konfiguriert sind, leitet der SSH-Tunnel zu Host und Port der URL weiter (abgeleitet aus dem Schema: 80 für HTTP, 443 für HTTPS, oder ein expliziter Port). Die an Chromium übergebene URL wird in `{scheme}://127.0.0.1:{tunnel_port}{path}` umgeschrieben. Daher zeigen HTTPS-Ziele Zertifikatswarnungen an, da der Hostname nicht mehr zum Zertifikat passt. In der Sitzungsliste wird weiterhin die ursprüngliche URL angezeigt.
+**Umschreiben der URL bei Websitzungen:** Wenn für eine Webbrowser-Sitzung Jump-Hosts konfiguriert sind, leitet der SSH-Tunnel zu Host und Port der URL weiter (abgeleitet aus dem Schema: 80 für HTTP, 443 für HTTPS, oder ein expliziter Port). Die an Chromium übergebene URL wird in `{scheme}://127.0.0.2:{tunnel_port}{path}` umgeschrieben. Daher zeigen HTTPS-Ziele Zertifikatswarnungen an, da der Hostname nicht mehr zum Zertifikat passt. In der Sitzungsliste wird weiterhin die ursprüngliche URL angezeigt.
 
 **Proxmox VE über Jump-Hosts:** rustguac öffnet für die Konsolenanfrage eine Tunnelkette zur PVE-API (`proxmox_url`, Port 8006, wenn die URL keinen angibt), dann eine zweite Kette zum SPICE-Proxy, der in der Konsolenantwort genannt wird (Port 3128, wenn sie keinen angibt), und richtet guacd auf diese lokale Weiterleitung aus. Der API-Aufruf nennt weiterhin den API-Host, daher wird sein Zertifikat wie bei einer direkten Verbindung geprüft (siehe [TLS-Prüfung für Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox)). Die SPICE-TLS-Verbindung wird innerhalb des `CONNECT` des Proxys transportiert, sodass bei aktiviertem `proxmox_verify_tls` das Zertifikat des SPICE-Servers weiterhin gegen die CA des Clusters geprüft wird.
 

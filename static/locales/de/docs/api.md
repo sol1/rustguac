@@ -1,5 +1,5 @@
 ---
-source_sha256: 9cdcc1fea0e38591f901ba186780a57bee4c990aa748e887cada2b633f6a60ea
+source_sha256: 58028b86af759b5951fa5dc230f1b6d9c39a132a10d9a1e7c3d76af82be5d7fc
 ---
 
 # API-Referenz
@@ -220,7 +220,7 @@ Das Feld `autofill` ist ein JSON-String mit einem Array von Objekten mit `url`, 
 }
 ```
 
-Bei Websitzungen leitet der Tunnel an Host und Port der URL weiter (abgeleitet aus dem Schema: 80 für HTTP, 443 für HTTPS oder ein expliziter Port in der URL). Für Chromium wird die URL in `{scheme}://127.0.0.1:{tunnel_port}{path}` umgeschrieben. HTTPS-Ziele zeigen Zertifikatswarnungen, da sich der Hostname ändert.
+Bei Websitzungen leitet der Tunnel an Host und Port der URL weiter (abgeleitet aus dem Schema: 80 für HTTP, 443 für HTTPS oder ein expliziter Port in der URL). Für Chromium wird die URL in `{scheme}://127.0.0.2:{tunnel_port}{path}` umgeschrieben. HTTPS-Ziele zeigen Zertifikatswarnungen, da sich der Hostname ändert.
 
 Das Array `jump_hosts` definiert eine geordnete Kette von SSH-Bastion-Sprüngen. Jeder Sprung verbindet sich durch den Tunnel des vorherigen Sprungs. Der letzte Sprung leitet an das Ziel der Sitzung weiter. Jump-Hosts werden für alle Sitzungstypen unterstützt.
 

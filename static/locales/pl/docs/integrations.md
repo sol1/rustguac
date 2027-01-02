@@ -1,5 +1,5 @@
 ---
-source_sha256: 3794073db6bf65bcb2d86682d67757b37c674e152b923d6b746bfc5bb3f2f73f
+source_sha256: 358c726f9d48ca2e48a4e4292247e2a0eb16beeb8a67aac6379d3ab416ec501c
 ---
 
 # Integracje
@@ -782,12 +782,12 @@ Dla każdego skoku należy podać co najmniej jedno z pól `password` lub `priva
 | SSH | Tak | Tunel przekierowuje do celu SSH |
 | RDP | Tak | Tunel przekierowuje do celu RDP |
 | VNC | Tak | Tunel przekierowuje do celu VNC |
-| Web | Tak | Tunel przekierowuje do host:port z adresu URL; URL jest przepisywany na `127.0.0.1:{tunnel_port}` |
+| Web | Tak | Tunel przekierowuje do host:port z adresu URL; URL jest przepisywany na `127.0.0.2:{tunnel_port}` |
 | SPICE | Tak | Tunel przekierowuje do hosta SPICE; przy włączonym TLS do `tls_port` (lub `port`, jeśli nie ustawiono portu TLS), w przeciwnym razie do `port`. Zob. [SPICE i Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | Proxmox VE | Tak | Dwa tunele: jeden do API PVE, drugi do serwera proxy SPICE zwróconego przez Proxmox, każdy przez łańcuch. Zob. [SPICE i Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | VDI | Nie dotyczy | Kontener działa na hoście rustguac, więc edytor połączeń i strona Sesje ukrywają sekcję hostów pośrednich dla VDI |
 
-**Przepisywanie adresów URL w sesjach webowych:** Gdy dla sesji przeglądarki webowej skonfigurowano hosty pośrednie, tunel SSH przekierowuje do hosta i portu z adresu URL (wywnioskowanego ze schematu: 80 dla HTTP, 443 dla HTTPS, lub podanego jawnie). Adres URL przekazywany do Chromium jest przepisywany na `{scheme}://127.0.0.1:{tunnel_port}{path}`. Oznacza to, że cele HTTPS będą wyświetlać ostrzeżenia o certyfikacie, ponieważ nazwa hosta nie zgadza się już z certyfikatem. Na liście sesji nadal wyświetlany jest oryginalny URL.
+**Przepisywanie adresów URL w sesjach webowych:** Gdy dla sesji przeglądarki webowej skonfigurowano hosty pośrednie, tunel SSH przekierowuje do hosta i portu z adresu URL (wywnioskowanego ze schematu: 80 dla HTTP, 443 dla HTTPS, lub podanego jawnie). Adres URL przekazywany do Chromium jest przepisywany na `{scheme}://127.0.0.2:{tunnel_port}{path}`. Oznacza to, że cele HTTPS będą wyświetlać ostrzeżenia o certyfikacie, ponieważ nazwa hosta nie zgadza się już z certyfikatem. Na liście sesji nadal wyświetlany jest oryginalny URL.
 
 **Proxmox VE przez hosty pośrednie:** rustguac otwiera jeden łańcuch tuneli do API PVE (`proxmox_url`, port 8006, jeśli URL go nie podaje) na potrzeby żądania konsoli, a następnie drugi łańcuch do serwera proxy SPICE wskazanego w odpowiedzi konsoli (port 3128, jeśli go nie podaje), i kieruje guacd na to lokalne przekierowanie. Wywołanie API nadal podaje nazwę hosta API, więc jego certyfikat jest weryfikowany tak samo jak przy połączeniu bezpośrednim (zob. [Weryfikacja TLS dla Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox)). Połączenie TLS SPICE jest przenoszone wewnątrz `CONNECT` serwera proxy, więc gdy `proxmox_verify_tls` jest włączone, certyfikat serwera SPICE nadal jest weryfikowany względem CA klastra.
 

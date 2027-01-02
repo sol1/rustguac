@@ -1,5 +1,5 @@
 ---
-source_sha256: 0e696a955e008aa51a8ed318efdf639c6020980117e79875cdeeacd89ab1af26
+source_sha256: c0a72f191f60dd993df28bc37414003e4eb5366023773b9dff7f91d117add55e
 ---
 
 # Roles y control de acceso
@@ -48,7 +48,7 @@ Los administradores pueden crear sus propios roles a partir de estos permisos: *
 | Editor de conexiones | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Gestionar las conexiones de todo el sitio, sin configuración de acceso a carpetas, informes, grabaciones ni administración. Consulta la nota de abajo sobre lo que un editor puede alcanzar |
 | Solo conectar | `connections.connect` | Personal externo que solo ve las carpetas que se le asignan y se conecta. Las entradas que usa necesitan credenciales almacenadas o solicitadas, ya que no puede guardar las suyas. |
 
-`connections.edit` es un permiso delicado: un editor no puede leer las contraseñas y claves almacenadas, pero decide adónde se conectan las entradas. Las credenciales predeterminadas de una carpeta se prestan a cualquier entrada de la carpeta que no tenga credenciales propias, incluida una que cree un editor, y una entrada que usa [variables de credenciales](credential-variables.md) envía los valores de cada usuario que se conecta al host que nombra. Un editor que apunta una entrada a un host suyo los recibe. Los secretos almacenados de una entrada no se llevan a un destino nuevo: una actualización hecha por cualquiera que no sea un admin completo y que cambia adónde se conecta una entrada descarta los secretos que omite (consulta [`PUT .../entries/:entry`](api.md)). Las listas de redes permitidas siguen aplicándose a los destinos de las entradas, y la propia dirección de rustguac se rechaza en todas partes. Da `connections.edit` solo a personas a las que confiarías las credenciales que usan las carpetas.
+`connections.edit` es un permiso delicado: un editor no puede leer las contraseñas y claves almacenadas, pero decide adónde se conectan las entradas. Las credenciales predeterminadas de una carpeta se prestan a cualquier entrada de la carpeta que no tenga credenciales propias, incluida una que cree un editor, y una entrada que usa [variables de credenciales](credential-variables.md) envía los valores de cada usuario que se conecta al host que nombra. Un editor que apunta una entrada a un host suyo los recibe. Los secretos almacenados de una entrada no se llevan a un destino nuevo: una actualización hecha por cualquiera que no sea un admin completo y que cambia adónde se conecta una entrada descarta los secretos que omite (consulta [`PUT .../entries/:entry`](api.md#put-apiaddressbookfoldersscopefolderentriesentry-admin)). Las listas de redes permitidas siguen aplicándose a los destinos de las entradas, y la propia dirección de rustguac se rechaza en todas partes. Da `connections.edit` solo a personas a las que confiarías las credenciales que usan las carpetas.
 
 Reglas que mantienen esto seguro:
 

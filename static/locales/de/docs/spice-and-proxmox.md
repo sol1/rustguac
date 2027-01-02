@@ -1,5 +1,5 @@
 ---
-source_sha256: 6c6011856b3a4a2f4dccad7a7daaa64c338f8c287d13828190e989cf2b1d48a0
+source_sha256: dee2de9a10343a54eea49ce1cc8eb99d26b99006408440471cc6a628f6900fe1
 ---
 
 # SPICE- und Proxmox-VE-Sitzungen
@@ -169,7 +169,7 @@ SPICE proxy (http://<node>:3128) ---> VM console (tls-port)
    - `password`: das einmalige Ticket
    - `ca`: die CA des Clusters
    - `host-subject`: der erwartete Zertifikatsinhaber
-4. rustguac übergibt diese sofort, in derselben Anfrage, an guacd. Das Ticket ist etwa 30 Sekunden gültig und kann einmal verwendet werden. rustguac protokolliert weder den Token noch das Ticket. Schlägt ein Proxmox-Aufruf fehl, enthält die Fehlermeldung die eigene Meldung von Proxmox; nur eine erfolgreiche Antwort enthält ein Ticket, und dieses landet nie in einer Fehlermeldung.
+4. rustguac übergibt diese sofort, in derselben Anfrage, an guacd. Das Ticket ist etwa 30 Sekunden gültig und kann einmal verwendet werden. rustguac protokolliert weder den Token noch das Ticket. Schlägt ein Proxmox-Aufruf fehl, nennt die Fehlermeldung den HTTP-Status und einen Hinweis, und die eigene Meldung von Proxmox landet nur im Protokoll von rustguac; nur eine erfolgreiche Antwort enthält ein Ticket, und dieses landet nie in einer Fehlermeldung oder im Protokoll.
 5. guacd verbindet sich mit dem SPICE-Proxy, der die Verbindung an die Konsole der VM weiterleitet. Proxmox-SPICE funktioniert nur mit TLS, daher sendet rustguac guacd nur den TLS-Port.
 
 Die Proxy-URL ist das, was Proxmox zurückgibt, und Proxmox liefert den **Namen** des Knotens, nicht die Adresse, die Sie in `proxmox_url` verwendet haben (zum Beispiel `http://pve.example.internal:3128`). rustguac sendet keine `proxy`-Überschreibung, daher wählt Proxmox den Proxy selbst, standardmäßig den Knoten, der die API-Anfrage bearbeitet hat. Sofern Sie keine Jump-Hosts verwenden, muss der Rechner, auf dem rustguac und guacd laufen, diesen Namen auflösen und auf Port 3128 erreichen können.
@@ -223,7 +223,7 @@ Die Prüfung war früher standardmäßig ausgeschaltet. Jetzt ist sie für jede 
 
 Beide Sitzungstypen können über eine Kette von SSH-Jump-Hosts laufen. Konfigurieren Sie die Kette im Eintragseditor unter **SSH-Tunnel / Jump-Hosts** oder mit `jump_hosts` in einer API-Anfrage. Wie die Kette funktioniert und wie Anmeldedaten pro Hop funktionieren, beschreibt [SSH-Tunnel / Jump-Hosts über mehrere Hops](integrations.md#ssh-tunnel--multi-hop-jump-hosts).
 
-**SPICE.** Der Tunnel leitet an den SPICE-Server weiter. Mit TLS leitet er an den TLS-Port weiter (oder an Port, wenn TLS-Port leer ist), sonst an den unverschlüsselten Port. guacd verbindet sich dann mit dem lokalen Ende des Tunnels auf `127.0.0.1`. Der Server präsentiert in beiden Fällen dasselbe Zertifikat, sodass eine Prüfung über **Zertifikatsinhaber** auch durch den Tunnel besteht. Ohne Zertifikatsinhaber prüft guacd das Zertifikat gegen den Hostnamen, den es anwählt, `127.0.0.1`, zu dem das Zertifikat nicht passt. Setzen Sie bei getunnelten TLS-Einträgen **Zertifikatsinhaber**.
+**SPICE.** Der Tunnel leitet an den SPICE-Server weiter. Mit TLS leitet er an den TLS-Port weiter (oder an Port, wenn TLS-Port leer ist), sonst an den unverschlüsselten Port. guacd verbindet sich dann mit dem lokalen Ende des Tunnels auf `127.0.0.2`. Der Server präsentiert in beiden Fällen dasselbe Zertifikat, sodass eine Prüfung über **Zertifikatsinhaber** auch durch den Tunnel besteht. Ohne Zertifikatsinhaber prüft guacd das Zertifikat gegen den Hostnamen, den es anwählt, `127.0.0.2`, zu dem das Zertifikat nicht passt. Setzen Sie bei getunnelten TLS-Einträgen **Zertifikatsinhaber**.
 
 **Proxmox VE.** rustguac baut die Tunnel selbst auf, zwei über dieselbe Kette:
 

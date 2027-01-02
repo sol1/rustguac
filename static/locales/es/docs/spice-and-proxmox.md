@@ -1,5 +1,5 @@
 ---
-source_sha256: 6c6011856b3a4a2f4dccad7a7daaa64c338f8c287d13828190e989cf2b1d48a0
+source_sha256: dee2de9a10343a54eea49ce1cc8eb99d26b99006408440471cc6a628f6900fe1
 ---
 
 # Sesiones SPICE y Proxmox VE
@@ -169,7 +169,7 @@ SPICE proxy (http://<node>:3128) ---> VM console (tls-port)
    - `password`: el ticket de un solo uso
    - `ca`: la CA del clúster
    - `host-subject`: el sujeto esperado del certificado
-4. rustguac se los pasa a guacd de inmediato, en la misma solicitud. El ticket es válido unos 30 segundos y solo se puede usar una vez. rustguac nunca registra el token ni el ticket. Cuando una llamada a Proxmox falla, el error incluye el propio mensaje de Proxmox; solo una respuesta correcta lleva un ticket, y ese nunca se incluye en un error.
+4. rustguac se los pasa a guacd de inmediato, en la misma solicitud. El ticket es válido unos 30 segundos y solo se puede usar una vez. rustguac nunca registra el token ni el ticket. Cuando una llamada a Proxmox falla, el error indica el estado HTTP y una pista, y el propio mensaje de Proxmox va solo al registro de rustguac; solo una respuesta correcta lleva un ticket, y ese nunca se incluye en un error ni en el registro.
 5. guacd se conecta al proxy SPICE, que reenvía la conexión a la consola de la VM. SPICE en Proxmox es solo TLS, así que rustguac envía a guacd únicamente el puerto TLS.
 
 La URL del proxy es la que devuelva Proxmox, y Proxmox da el **nombre** del nodo, no la dirección que usaste en `proxmox_url` (por ejemplo `http://pve.example.internal:3128`). rustguac no envía un valor `proxy` propio, así que Proxmox elige el proxy por sí mismo, por defecto el nodo que atendió la solicitud a la API. Salvo que uses hosts de salto, la máquina que ejecuta rustguac y guacd debe poder resolver ese nombre y llegar a él en el puerto 3128.
@@ -223,7 +223,7 @@ Antes, la verificación estaba desactivada por defecto. Ahora está activada en 
 
 Ambos tipos de sesión pueden pasar por una cadena de hosts de salto SSH. Configura la cadena en **Túnel SSH / hosts de salto** en el editor de entradas, o con `jump_hosts` en una solicitud a la API. Cómo funciona la cadena, y las credenciales por salto, se explican en [Túnel SSH / hosts de salto multisalto](integrations.md#ssh-tunnel--multi-hop-jump-hosts).
 
-**SPICE.** El túnel reenvía al servidor SPICE. Con TLS activado reenvía al puerto TLS (o a Puerto cuando Puerto TLS está en blanco); si no, al puerto sin cifrar. guacd se conecta entonces al extremo local del túnel en `127.0.0.1`. El servidor presenta el mismo certificado en ambos casos, así que una comprobación de **Sujeto del certificado** sigue pasando a través del túnel. Sin un sujeto, guacd comprueba el certificado contra el nombre de host al que se conecta, `127.0.0.1`, con el que el certificado no coincidirá. En las entradas TLS con túnel, define **Sujeto del certificado**.
+**SPICE.** El túnel reenvía al servidor SPICE. Con TLS activado reenvía al puerto TLS (o a Puerto cuando Puerto TLS está en blanco); si no, al puerto sin cifrar. guacd se conecta entonces al extremo local del túnel en `127.0.0.2`. El servidor presenta el mismo certificado en ambos casos, así que una comprobación de **Sujeto del certificado** sigue pasando a través del túnel. Sin un sujeto, guacd comprueba el certificado contra el nombre de host al que se conecta, `127.0.0.2`, con el que el certificado no coincidirá. En las entradas TLS con túnel, define **Sujeto del certificado**.
 
 **Proxmox VE.** rustguac construye los túneles por sí mismo, dos a través de la misma cadena:
 

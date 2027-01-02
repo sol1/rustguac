@@ -779,12 +779,12 @@ At least one of `password` or `private_key` should be provided per hop.
 | SSH | Yes | Tunnel forwards to SSH target |
 | RDP | Yes | Tunnel forwards to RDP target |
 | VNC | Yes | Tunnel forwards to VNC target |
-| Web | Yes | Tunnel forwards to URL host:port; URL is rewritten to `127.0.0.1:{tunnel_port}` |
+| Web | Yes | Tunnel forwards to URL host:port; URL is rewritten to `127.0.0.2:{tunnel_port}` |
 | SPICE | Yes | Tunnel forwards to the SPICE host; with TLS on, to `tls_port` (or `port` if no TLS port is set), otherwise to `port`. See [SPICE and Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | Proxmox VE | Yes | Two tunnels: one to the PVE API, one to the SPICE proxy Proxmox returns, each through the chain. See [SPICE and Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | VDI | Not applicable | The container runs on the rustguac host, so the connections editor and the Sessions page hide the jump host section for VDI |
 
-**Web session URL rewriting:** When jump hosts are configured for a web browser session, the SSH tunnel forwards to the URL's host and port (inferred from the scheme: 80 for HTTP, 443 for HTTPS, or explicit port). The URL passed to Chromium is rewritten to `{scheme}://127.0.0.1:{tunnel_port}{path}`. This means HTTPS targets will show certificate warnings since the hostname no longer matches the certificate. The original URL is still displayed in the session list.
+**Web session URL rewriting:** When jump hosts are configured for a web browser session, the SSH tunnel forwards to the URL's host and port (inferred from the scheme: 80 for HTTP, 443 for HTTPS, or explicit port). The URL passed to Chromium is rewritten to `{scheme}://127.0.0.2:{tunnel_port}{path}`. This means HTTPS targets will show certificate warnings since the hostname no longer matches the certificate. The original URL is still displayed in the session list.
 
 **Proxmox VE through jump hosts:** rustguac opens one tunnel chain to the PVE API (`proxmox_url`, port 8006 if the URL gives none) for the console request, then a second chain to the SPICE proxy named in the console response (port 3128 if it gives none), and points guacd at that local forward. The API call still names the API host, so its certificate is verified as on a direct connection (see [TLS verification for Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox)). The SPICE TLS connection is carried inside the proxy's `CONNECT`, so when `proxmox_verify_tls` is on, the SPICE server certificate is still verified against the cluster CA.
 

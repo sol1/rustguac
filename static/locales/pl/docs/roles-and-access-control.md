@@ -1,5 +1,5 @@
 ---
-source_sha256: 0e696a955e008aa51a8ed318efdf639c6020980117e79875cdeeacd89ab1af26
+source_sha256: c0a72f191f60dd993df28bc37414003e4eb5366023773b9dff7f91d117add55e
 ---
 
 # Role i kontrola dostępu
@@ -48,7 +48,7 @@ Administratorzy mogą tworzyć własne role z tych uprawnień: **Administracja >
 | Edytor połączeń | `connections.connect`, `connections.edit`, `credentials.self`, `docs.view` | Zarządzanie połączeniami w całym systemie, bez ustawień dostępu do folderów, raportów, nagrań i administracji. Zob. uwagę poniżej o tym, do czego edytor ma dostęp |
 | Tylko łączenie | `connections.connect` | Wykonawcy zewnętrzni, którzy widzą tylko przydzielone im foldery i się łączą. Używane przez nich wpisy potrzebują zapisanych lub wpisywanych na żądanie danych logowania, ponieważ nie mogą zapisywać własnych. |
 
-`connections.edit` to uprawnienie wrażliwe: edytor nie może odczytać zapisanych haseł ani kluczy, ale decyduje, dokąd wpisy się łączą. Domyślne dane logowania folderu są użyczane każdemu wpisowi w folderze, który nie ma własnych danych logowania, także wpisowi utworzonemu przez edytora, a wpis korzystający ze [zmiennych danych logowania](credential-variables.md) wysyła wartości każdego łączącego się użytkownika do wskazanego hosta. Edytor, który skieruje wpis na własny host, otrzyma te dane. Zapisane sekrety wpisu nie są przenoszone na nowy cel: aktualizacja wykonana przez kogokolwiek poza pełnym administratorem, która zmienia miejsce, z którym wpis się łączy, usuwa pominięte w niej sekrety (patrz [`PUT .../entries/:entry`](api.md)). Listy dozwolonych sieci nadal obowiązują dla celów wpisów, a własny adres rustguac jest wszędzie odrzucany. `connections.edit` należy nadawać tylko osobom, którym można powierzyć dane logowania używane przez foldery.
+`connections.edit` to uprawnienie wrażliwe: edytor nie może odczytać zapisanych haseł ani kluczy, ale decyduje, dokąd wpisy się łączą. Domyślne dane logowania folderu są użyczane każdemu wpisowi w folderze, który nie ma własnych danych logowania, także wpisowi utworzonemu przez edytora, a wpis korzystający ze [zmiennych danych logowania](credential-variables.md) wysyła wartości każdego łączącego się użytkownika do wskazanego hosta. Edytor, który skieruje wpis na własny host, otrzyma te dane. Zapisane sekrety wpisu nie są przenoszone na nowy cel: aktualizacja wykonana przez kogokolwiek poza pełnym administratorem, która zmienia miejsce, z którym wpis się łączy, usuwa pominięte w niej sekrety (patrz [`PUT .../entries/:entry`](api.md#put-apiaddressbookfoldersscopefolderentriesentry-admin)). Listy dozwolonych sieci nadal obowiązują dla celów wpisów, a własny adres rustguac jest wszędzie odrzucany. `connections.edit` należy nadawać tylko osobom, którym można powierzyć dane logowania używane przez foldery.
 
 Zasady, które zapewniają bezpieczeństwo:
 

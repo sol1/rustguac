@@ -1,5 +1,5 @@
 ---
-source_sha256: 6c6011856b3a4a2f4dccad7a7daaa64c338f8c287d13828190e989cf2b1d48a0
+source_sha256: dee2de9a10343a54eea49ce1cc8eb99d26b99006408440471cc6a628f6900fe1
 ---
 
 # Sesje SPICE i Proxmox VE
@@ -169,7 +169,7 @@ SPICE proxy (http://<node>:3128) ---> VM console (tls-port)
    - `password`: jednorazowy bilet
    - `ca`: CA klastra
    - `host-subject`: oczekiwany podmiot certyfikatu
-4. rustguac od razu przekazuje te dane do guacd, w tym samym żądaniu. Bilet jest ważny przez około 30 sekund i można go użyć raz. rustguac nigdy nie loguje tokenu ani biletu. Gdy wywołanie Proxmox się nie powiedzie, błąd zawiera własny komunikat Proxmox; tylko udana odpowiedź zawiera bilet, a ten nigdy nie trafia do komunikatu błędu.
+4. rustguac od razu przekazuje te dane do guacd, w tym samym żądaniu. Bilet jest ważny przez około 30 sekund i można go użyć raz. rustguac nigdy nie loguje tokenu ani biletu. Gdy wywołanie Proxmox się nie powiedzie, błąd podaje status HTTP i wskazówkę, a własny komunikat Proxmox trafia tylko do logu rustguac; tylko udana odpowiedź zawiera bilet, a ten nigdy nie trafia do komunikatu błędu ani do logu.
 5. guacd łączy się z proxy SPICE, które przekazuje połączenie do konsoli maszyny wirtualnej. SPICE w Proxmox działa tylko przez TLS, więc rustguac wysyła do guacd wyłącznie port TLS.
 
 Adres URL proxy jest taki, jaki zwróci Proxmox, a Proxmox podaje **nazwę** węzła, a nie adres użyty w `proxmox_url` (na przykład `http://pve.example.internal:3128`). rustguac nie wysyła nadpisania `proxy`, więc Proxmox sam wybiera proxy, domyślnie węzeł, który obsłużył żądanie API. Jeśli nie używa się hostów pośrednich, maszyna, na której działają rustguac i guacd, musi umieć rozwiązać tę nazwę i połączyć się z nią na porcie 3128.
@@ -223,7 +223,7 @@ Weryfikacja była wcześniej domyślnie wyłączona. Teraz jest włączona dla k
 
 Oba typy sesji mogą przechodzić przez łańcuch hostów pośrednich SSH. Łańcuch konfiguruje się w sekcji **Tunel SSH / hosty pośrednie** w edytorze wpisu lub za pomocą `jump_hosts` w żądaniu API. Działanie łańcucha i poświadczenia dla poszczególnych przeskoków opisano w [Tunel SSH / wieloetapowe hosty pośrednie](integrations.md#ssh-tunnel--multi-hop-jump-hosts).
 
-**SPICE.** Tunel przekierowuje do serwera SPICE. Przy włączonym TLS przekierowuje do portu TLS (lub do pola Port, gdy Port TLS jest pusty), w przeciwnym razie do zwykłego portu. guacd łączy się następnie z lokalnym końcem tunelu na `127.0.0.1`. Serwer przedstawia ten sam certyfikat w obu przypadkach, więc sprawdzenie **Podmiotu certyfikatu** przechodzi również przy tunelowaniu. Bez podmiotu guacd sprawdza certyfikat względem nazwy hosta, z którą się łączy, czyli `127.0.0.1`, a z nią certyfikat nie będzie zgodny. Dla tunelowanych wpisów TLS należy ustawić **Podmiot certyfikatu**.
+**SPICE.** Tunel przekierowuje do serwera SPICE. Przy włączonym TLS przekierowuje do portu TLS (lub do pola Port, gdy Port TLS jest pusty), w przeciwnym razie do zwykłego portu. guacd łączy się następnie z lokalnym końcem tunelu na `127.0.0.2`. Serwer przedstawia ten sam certyfikat w obu przypadkach, więc sprawdzenie **Podmiotu certyfikatu** przechodzi również przy tunelowaniu. Bez podmiotu guacd sprawdza certyfikat względem nazwy hosta, z którą się łączy, czyli `127.0.0.2`, a z nią certyfikat nie będzie zgodny. Dla tunelowanych wpisów TLS należy ustawić **Podmiot certyfikatu**.
 
 **Proxmox VE.** rustguac sam buduje tunele, dwa przez ten sam łańcuch:
 

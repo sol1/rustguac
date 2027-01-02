@@ -1,5 +1,5 @@
 ---
-source_sha256: 9cdcc1fea0e38591f901ba186780a57bee4c990aa748e887cada2b633f6a60ea
+source_sha256: 58028b86af759b5951fa5dc230f1b6d9c39a132a10d9a1e7c3d76af82be5d7fc
 ---
 
 # Referencia de la API
@@ -220,7 +220,7 @@ El campo `autofill` es una cadena JSON que contiene un array de objetos con `url
 }
 ```
 
-En las sesiones web, el túnel reenvía al host y puerto de la URL (deducido del esquema: 80 para HTTP, 443 para HTTPS, o el puerto explícito de la URL). La URL se reescribe como `{scheme}://127.0.0.1:{tunnel_port}{path}` para Chromium. Los destinos HTTPS mostrarán advertencias de certificado, ya que el nombre de host cambia.
+En las sesiones web, el túnel reenvía al host y puerto de la URL (deducido del esquema: 80 para HTTP, 443 para HTTPS, o el puerto explícito de la URL). La URL se reescribe como `{scheme}://127.0.0.2:{tunnel_port}{path}` para Chromium. Los destinos HTTPS mostrarán advertencias de certificado, ya que el nombre de host cambia.
 
 El array `jump_hosts` define una cadena ordenada de saltos por bastiones SSH. Cada salto se conecta a través del túnel del salto anterior. El último salto reenvía al destino de la sesión. Los hosts de salto se admiten en todos los tipos de sesión.
 

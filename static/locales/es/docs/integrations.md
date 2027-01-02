@@ -1,5 +1,5 @@
 ---
-source_sha256: 3794073db6bf65bcb2d86682d67757b37c674e152b923d6b746bfc5bb3f2f73f
+source_sha256: 358c726f9d48ca2e48a4e4292247e2a0eb16beeb8a67aac6379d3ab416ec501c
 ---
 
 # Integraciones
@@ -783,12 +783,12 @@ Debe proporcionarse al menos uno de `password` o `private_key` por salto.
 | SSH | Sí | El túnel reenvía al destino SSH |
 | RDP | Sí | El túnel reenvía al destino RDP |
 | VNC | Sí | El túnel reenvía al destino VNC |
-| Web | Sí | El túnel reenvía al host:puerto de la URL; la URL se reescribe a `127.0.0.1:{tunnel_port}` |
+| Web | Sí | El túnel reenvía al host:puerto de la URL; la URL se reescribe a `127.0.0.2:{tunnel_port}` |
 | SPICE | Sí | El túnel reenvía al host SPICE; con TLS activado, a `tls_port` (o a `port` si no hay puerto TLS definido), y si no, a `port`. Consulta [SPICE y Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | Proxmox VE | Sí | Dos túneles: uno a la API de PVE y otro al proxy SPICE que devuelve Proxmox, cada uno a través de la cadena. Consulta [SPICE y Proxmox VE](spice-and-proxmox.md#ssh-tunnels-and-jump-hosts) |
 | VDI | No aplicable | El contenedor se ejecuta en el host de rustguac, por lo que el editor de conexiones y la página Sesiones ocultan la sección de hosts de salto para VDI |
 
-**Reescritura de URL en sesiones web:** Cuando se configuran hosts de salto para una sesión de navegador web, el túnel SSH reenvía al host y al puerto de la URL (deducido del esquema: 80 para HTTP, 443 para HTTPS, o el puerto explícito). La URL que se pasa a Chromium se reescribe como `{scheme}://127.0.0.1:{tunnel_port}{path}`. Esto significa que los destinos HTTPS mostrarán avisos de certificado, ya que el nombre de host deja de coincidir con el certificado. La URL original se sigue mostrando en la lista de sesiones.
+**Reescritura de URL en sesiones web:** Cuando se configuran hosts de salto para una sesión de navegador web, el túnel SSH reenvía al host y al puerto de la URL (deducido del esquema: 80 para HTTP, 443 para HTTPS, o el puerto explícito). La URL que se pasa a Chromium se reescribe como `{scheme}://127.0.0.2:{tunnel_port}{path}`. Esto significa que los destinos HTTPS mostrarán avisos de certificado, ya que el nombre de host deja de coincidir con el certificado. La URL original se sigue mostrando en la lista de sesiones.
 
 **Proxmox VE a través de hosts de salto:** rustguac abre una cadena de túneles hacia la API de PVE (`proxmox_url`, puerto 8006 si la URL no indica ninguno) para la solicitud de consola y, después, una segunda cadena hacia el proxy SPICE indicado en la respuesta de la consola (puerto 3128 si no indica ninguno), y apunta guacd a ese reenvío local. La llamada a la API sigue nombrando el host de la API, así que su certificado se verifica igual que en una conexión directa (consulta [Verificación TLS para Proxmox](spice-and-proxmox.md#tls-verification-for-proxmox)). La conexión TLS de SPICE viaja dentro del `CONNECT` del proxy, de modo que, cuando `proxmox_verify_tls` está activado, el certificado del servidor SPICE se sigue verificando contra la CA del clúster.
 
