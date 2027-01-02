@@ -234,6 +234,28 @@ fn request(port: u16, method: &str, path: &str, headers: &[(&str, String)]) -> (
     (status, body)
 }
 
+/// Whether an answer came from a route's handler: not 401 (auth), 405 (no
+/// such method on the route) or a failed request, and a 404 only with the
+/// JSON error body handlers send, never the empty one of the static-file
+/// fallback that answers paths no route matches.
+fn reached_handler(status: u16, body: &str) -> bool {
+    match status {
+        0 | 401 | 405 => false,
+        404 => body.trim_start().starts_with('{'),
+        _ => true,
+    }
+}
+
+#[test]
+fn reached_handler_needs_more_than_a_non_401() {
+    assert!(!reached_handler(404, ""));
+    assert!(!reached_handler(405, ""));
+    assert!(!reached_handler(401, "{\"error\":\"x\"}"));
+    assert!(reached_handler(404, "{\"error\":\"session not found\"}"));
+    assert!(reached_handler(400, ""));
+    assert!(reached_handler(200, ""));
+}
+
 #[test]
 fn every_route_is_classified() {
     let unclassified: Vec<String> = routes_in_main()
@@ -322,14 +344,36 @@ fn protected_routes_refuse_bad_credentials() {
                 failures.push(format!("{path} [{label}]: no method answered 401/403"));
             }
         }
-        // The valid key must get past auth on some method, or the sweep
-        // above proved nothing about this path.
+        // The valid key must reach the handler on some method, or the sweep
+        // above proved nothing about this path. 401 is the auth layer, 405
+        // the router refusing the method, and a 404 can be the router not
+        // matching the path (the static-file fallback), so none of those
+        // counts (audit 2027-01, review of the route matrix).
         let auth = vec![("Authorization", format!("Bearer {}", keys.valid))];
-        let passes = ["GET", "POST", "PUT", "DELETE"]
+        let answers: Vec<(&str, u16, String)> = ["GET", "POST", "PUT", "DELETE", "PATCH"]
             .iter()
-            .any(|m| request(port, m, &path, &auth).0 != 401);
-        if !passes {
-            failures.push(format!("{path}: even a valid admin key gets 401"));
+            .map(|m| {
+                let (status, body) = request(port, m, &path, &auth);
+                (*m, status, body)
+            })
+            .collect();
+        // A handler may itself answer 401 (a route for signed-in users
+        // that an API key cannot use); that is told from the auth layer by
+        // its body.
+        let handler_401 = |status: u16, body: &String| {
+            status == 401 && !body.is_empty() && !refusal_bodies.contains(body)
+        };
+        if !answers
+            .iter()
+            .any(|(_, status, body)| reached_handler(*status, body) || handler_401(*status, body))
+        {
+            failures.push(format!(
+                "{path}: a valid admin key never reached a handler: {:?}",
+                answers
+                    .iter()
+                    .map(|(m, s, _)| format!("{m} {s}"))
+                    .collect::<Vec<_>>()
+            ));
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));

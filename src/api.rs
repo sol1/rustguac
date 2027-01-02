@@ -472,6 +472,18 @@ pub async fn delete_session(
 /// PUT /api/sessions/:id/thumbnail — Upload a session thumbnail (JPEG).
 /// Called by the client periodically to update the session preview.
 /// Only the session owner (or an admin) can upload.
+/// The one answer both thumbnail routes give for a session that does not
+/// exist, is not the caller's, or has no thumbnail, so none of those can be
+/// told apart. A JSON body like every other handler's 404, which also tells
+/// it from a path no route matches.
+fn thumbnail_not_found() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({"error": "thumbnail not found"})),
+    )
+        .into_response()
+}
+
 pub async fn put_session_thumbnail(
     State(manager): State<AppState>,
     Path(id): Path<Uuid>,
@@ -480,7 +492,7 @@ pub async fn put_session_thumbnail(
 ) -> impl IntoResponse {
     // Validate: session must exist
     let Some(info) = manager.get_session(id).await else {
-        return StatusCode::NOT_FOUND.into_response();
+        return thumbnail_not_found();
     };
     // Authorise: owner or admin only (privacy — GitHub #102)
     let is_admin = identity
@@ -492,7 +504,7 @@ pub async fn put_session_thumbnail(
         .map(|Extension(id)| crate::identity::same(&info.created_by, id.display_name()))
         .unwrap_or(false);
     if !is_admin && !is_owner {
-        return StatusCode::NOT_FOUND.into_response();
+        return thumbnail_not_found();
     }
     // Reject oversized thumbnails (100KB max)
     if body.len() > 100_000 {
@@ -528,7 +540,7 @@ pub async fn get_session_thumbnail(
     identity: Option<Extension<AuthIdentity>>,
 ) -> impl IntoResponse {
     let Some(info) = manager.get_session(id).await else {
-        return StatusCode::NOT_FOUND.into_response();
+        return thumbnail_not_found();
     };
     let is_admin = identity
         .as_ref()
@@ -539,7 +551,7 @@ pub async fn get_session_thumbnail(
         .map(|Extension(id)| crate::identity::same(&info.created_by, id.display_name()))
         .unwrap_or(false);
     if !is_admin && !is_owner {
-        return StatusCode::NOT_FOUND.into_response();
+        return thumbnail_not_found();
     }
 
     let path = manager.thumbnail_path(id);
@@ -553,7 +565,7 @@ pub async fn get_session_thumbnail(
             data,
         )
             .into_response(),
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => thumbnail_not_found(),
     }
 }
 
