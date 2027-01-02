@@ -777,7 +777,7 @@ In container mode the browser policy is written per session and the container it
 Key restrictions:
 
 - DevTools UI is blocked by URL filter (`chrome://*` is in URLBlocklist), downloads, printing, and file dialogs are disabled
-- `--host-rules` keep every host-mode browser off the DevTools port range on the loopback host (so no session can open another browser's DevTools, which a login script's browser keeps open for its whole life) and off rustguac's own loopback address `127.0.0.2`, apart from the session's own jump-host tunnel
+- `--host-rules` keep every host-mode browser off the DevTools port range on the loopback host (so no session can open another browser's DevTools, which a login script's browser keeps open for its whole life) and off rustguac's own loopback address `127.0.0.2`, apart from the session's own jump-host tunnel. The rules match host names as written, so a DNS name that resolves to `127.0.0.2` gets past them; see [Network allowlists](security.md#network-allowlists-ssrf-protection) for what that reaches and what to do about it
 - Extensions cannot be installed
 - Dangerous URL schemes (`file://`, `chrome://`, `javascript:`) are blocked
 - Browser sign-in and sync are disabled
