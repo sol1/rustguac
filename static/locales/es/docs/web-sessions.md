@@ -1,5 +1,5 @@
 ---
-source_sha256: 5ae116a4caa4f45a36723d385b5b263d396f92429ca5c59e72b04b2cd39e2fc8
+source_sha256: 6368b07f140b0c1c6ba0915b4c25b2d0b3f6472a6e69812e78706aeec95751df
 ---
 
 # Sesiones de navegador web
@@ -439,6 +439,15 @@ cdn.example.com
 
 Los subdominios se incluyen automáticamente: añadir `example.com` también permite `*.example.com`. `*.example.com` permite solo los subdominios. En modo host, localhost (`127.0.0.1`) siempre está permitido, salvo el rango de puertos de DevTools; en modo contenedor, una URL localhost es la máquina de rustguac y debe permitirse como cualquier otro host.
 
+Cada valor debe ser un nombre de host o una dirección IPv4:
+
+- un nombre de host son etiquetas de letras ASCII, dígitos, `-` y `_` separadas por puntos (`wiki.example.com`, `intranet`), que opcionalmente empiezan por `*.` para permitir solo los subdominios. Introduce un nombre internacionalizado en su forma `xn--`.
+- una dirección IPv4 se escribe como cuatro números simples (`10.0.0.5`), sin `*.`.
+
+No se acepta nada más: ningún otro `*` ni `?`, ni comas ni espacios, ni puertos, rutas o `https://`, ni direcciones IPv6, ni otras formas de escribir una dirección (`127.1`, `0x7f.0.0.1`). Guardar una entrada, o iniciar una sesión mediante la API, con un valor así se rechaza con un mensaje que lo nombra. En modo host cada valor se convierte en una excepción de `--host-rules`, que Chromium lee como un patrón en una lista separada por comas, así que un valor como `*` o `a.com, EXCLUDE *` levantaba las reglas que mantienen al navegador fuera de los puertos de DevTools de otras sesiones y de la dirección de loopback propia de rustguac.
+
+**Actualización desde la 1.17.3 o anteriores:** una entrada guardada con un valor que no se acepta sigue cargándose en el editor, pero guardarla se rechaza hasta que se corrija el valor, y conectarse a ella se rechaza con el mismo mensaje. Ningún valor así se pasa nunca a Chromium.
+
 ### Restricción en dos capas
 
 Hay dos mecanismos independientes que controlan a qué puede acceder una sesión web:
@@ -772,7 +781,7 @@ En modo contenedor, la directiva del navegador se escribe para cada sesión y el
 Restricciones principales:
 
 - La interfaz de DevTools está bloqueada por el filtro de URL (`chrome://*` está en URLBlocklist), y las descargas, la impresión y los diálogos de archivos están desactivados
-- `--host-rules` mantiene a todos los navegadores en modo host fuera del rango de puertos de DevTools en el host de loopback (así ninguna sesión puede abrir las DevTools de otro navegador, que el navegador de un script de inicio de sesión mantiene abiertas durante toda su vida) y fuera de la dirección de loopback propia de rustguac, `127.0.0.2`, salvo el túnel de host de salto de la propia sesión
+- `--host-rules` mantiene a todos los navegadores en modo host fuera del rango de puertos de DevTools en el host de loopback (así ninguna sesión puede abrir las DevTools de otro navegador, que el navegador de un script de inicio de sesión mantiene abiertas durante toda su vida) y fuera de la dirección de loopback propia de rustguac, `127.0.0.2`, salvo el túnel de host de salto de la propia sesión. Las reglas comparan los nombres de host tal como están escritos, así que un nombre DNS que resuelve a `127.0.0.2` las sortea; consulta [Listas de redes permitidas](security.md#network-allowlists-ssrf-protection) para saber a qué llega y qué hacer al respecto
 - No se pueden instalar extensiones
 - Los esquemas de URL peligrosos (`file://`, `chrome://`, `javascript:`) están bloqueados
 - El inicio de sesión en el navegador y la sincronización están desactivados

@@ -1,5 +1,5 @@
 ---
-source_sha256: 5ae116a4caa4f45a36723d385b5b263d396f92429ca5c59e72b04b2cd39e2fc8
+source_sha256: 6368b07f140b0c1c6ba0915b4c25b2d0b3f6472a6e69812e78706aeec95751df
 ---
 
 # Sesje przeglądarki internetowej
@@ -439,6 +439,15 @@ cdn.example.com
 
 Subdomeny są uwzględniane automatycznie: dodanie `example.com` dopuszcza również `*.example.com`. `*.example.com` dopuszcza tylko subdomeny. W trybie hosta localhost (`127.0.0.1`) jest zawsze dozwolony, z wyjątkiem zakresu portów DevTools; w trybie kontenera adres URL localhost oznacza maszynę rustguac i musi zostać dopuszczony jak każdy inny host.
 
+Każda wartość musi być nazwą hosta albo adresem IPv4:
+
+- nazwa hosta to etykiety z liter ASCII, cyfr, `-` i `_` rozdzielone kropkami (`wiki.example.com`, `intranet`), opcjonalnie zaczynająca się od `*.`, aby dopuścić tylko subdomeny. Nazwę umiędzynarodowioną należy wpisać w postaci `xn--`.
+- adres IPv4 zapisuje się jako cztery zwykłe liczby (`10.0.0.5`), bez `*.`.
+
+Nic innego nie jest akceptowane: żadne inne `*` ani `?`, żadne przecinki ani spacje, żadne porty, ścieżki ani `https://`, żadne adresy IPv6 ani inne zapisy adresu (`127.1`, `0x7f.0.0.1`). Zapisanie wpisu albo uruchomienie sesji przez API z taką wartością jest odrzucane z komunikatem, który ją wskazuje. W trybie hosta każda wartość staje się wyjątkiem w `--host-rules`, który Chromium odczytuje jako wzorzec na liście rozdzielanej przecinkami, więc wartość taka jak `*` albo `a.com, EXCLUDE *` znosiła reguły trzymające przeglądarkę z dala od portów DevTools innych sesji i od własnego adresu pętli zwrotnej rustguac.
+
+**Aktualizacja z wersji 1.17.3 lub wcześniejszej:** wpis zapisany z wartością, która nie jest akceptowana, nadal wczytuje się w edytorze, ale jego zapisanie jest odrzucane, dopóki wartość nie zostanie poprawiona, a łączenie z nim jest odrzucane z tym samym komunikatem. Żadna taka wartość nigdy nie jest przekazywana do Chromium.
+
 ### Ograniczenie dwuwarstwowe
 
 Istnieją dwa niezależne mechanizmy kontrolujące, do czego sesja webowa ma dostęp:
@@ -772,7 +781,7 @@ W trybie kontenera zasady przeglądarki są zapisywane dla każdej sesji, a gran
 Najważniejsze ograniczenia:
 
 - Interfejs DevTools jest blokowany przez filtr adresów URL (`chrome://*` jest na URLBlocklist), pobieranie plików, drukowanie i okna dialogowe plików są wyłączone
-- `--host-rules` trzymają każdą przeglądarkę w trybie hosta z dala od zakresu portów DevTools na hoście pętli zwrotnej (więc żadna sesja nie może otworzyć DevTools innej przeglądarki, które przeglądarka ze skryptem logowania utrzymuje otwarte przez cały czas życia) oraz od własnego adresu pętli zwrotnej rustguac `127.0.0.2`, z wyjątkiem tunelu hosta pośredniczącego danej sesji
+- `--host-rules` trzymają każdą przeglądarkę w trybie hosta z dala od zakresu portów DevTools na hoście pętli zwrotnej (więc żadna sesja nie może otworzyć DevTools innej przeglądarki, które przeglądarka ze skryptem logowania utrzymuje otwarte przez cały czas życia) oraz od własnego adresu pętli zwrotnej rustguac `127.0.0.2`, z wyjątkiem tunelu hosta pośredniczącego danej sesji. Reguły dopasowują nazwy hostów w postaci zapisanej, więc nazwa DNS rozwiązująca się na `127.0.0.2` je omija; do czego w ten sposób można dotrzeć i co z tym zrobić, opisano w [Listy dozwolonych sieci](security.md#network-allowlists-ssrf-protection)
 - Nie można instalować rozszerzeń
 - Niebezpieczne schematy adresów URL (`file://`, `chrome://`, `javascript:`) są blokowane
 - Logowanie w przeglądarce i synchronizacja są wyłączone

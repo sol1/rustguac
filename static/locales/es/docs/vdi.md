@@ -1,5 +1,5 @@
 ---
-source_sha256: 84ebee962ea1c2249bd8b6bf5a6b873c7e49aa0f95d6c9e6c3419d7064d5fda1
+source_sha256: a5bcbd10faa05d56ff1151eb667c8bfe23f100904dad582afb816cddeafa10f1
 ---
 
 # Contenedores de escritorio VDI
@@ -88,7 +88,7 @@ El nombre del contenedor sigue siendo determinista a partir del nombre de usuari
 Un `container_username` fijo se rechaza al conectar si:
 
 - es, o fue, el nombre de cuenta VDI propio de un usuario (consulta [Nombres de cuenta](#account-names)), ya que todos los que usan la entrada obtendrían el directorio home y el escritorio de ese usuario;
-- es un nombre de cuenta o de grupo del sistema, como `root`, `daemon`, `xrdp`, `sudo` o `systemd-*`, cuya contraseña establecería el entrypoint de la imagen;
+- es un nombre de cuenta o de grupo del sistema, como `root`, `daemon`, `xrdp`, `sudo`, `admin` o `systemd-*`, cuya contraseña establecería el entrypoint de la imagen, o solo tiene dígitos (las herramientas lo toman por un id numérico, y `0` es root);
 - es una [variable de credenciales](credential-variables.md). Ni `container_username` ni `container_password` pueden serlo: de lo contrario, un operador podría nombrar cualquier cuenta, la de otro usuario o `root`.
 
 **Actualización desde la 1.17.3 o anteriores:** una entrada cuyo `container_username` o `container_password` es una `$variable`, o nombra la cuenta de un usuario o una cuenta del sistema, ya no se conecta. Dale un nombre de cuenta fijo que no tenga ningún usuario.
@@ -176,7 +176,7 @@ Cada identidad (correo de inicio de sesión, sin distinguir mayúsculas y minús
 
 - El nombre habitual es la parte del correo anterior a `@`, en minúsculas, con cualquier carácter que no sea letra o dígito sustituido por `_` (`j.doe@example.com` obtiene `j_doe`).
 - Cuando el correo de otro usuario conocido da el mismo nombre (`j.doe@example.com` y `j_doe@example.com`, o `alice@corp.com` y `alice@gmail.com`), cuando el nombre ya está registrado para otra persona, o cuando ya existe bajo `home_base` un directorio home con ese nombre sin estar registrado para nadie, el usuario obtiene en su lugar el nombre habitual seguido de `_` y 8 caracteres hexadecimales derivados de su correo (`alice_3f2a9c1e`).
-- Nunca se usa un nombre de cuenta del sistema (`root`, `daemon`, `sshd` y similares): `root@example.com` obtiene `root_` y 8 caracteres hexadecimales. Un usuario al que una versión anterior dio un nombre así recibe uno nuevo la próxima vez que inicia un VDI, con una advertencia en el log que nombra el antiguo.
+- Nunca se usa un nombre de cuenta o de grupo del sistema (`root`, `daemon`, `sshd`, `admin` y similares) ni un nombre que solo tenga dígitos: `root@example.com` obtiene `root_` y 8 caracteres hexadecimales, `1000@example.com` obtiene `1000_` y 8 caracteres hexadecimales. Un usuario al que una versión anterior dio un nombre así recibe uno nuevo la próxima vez que inicia un VDI, con una advertencia en el log que nombra el antiguo.
 - Un nombre registrado nunca se asigna a otra persona, ni siquiera después de eliminar a su usuario, de modo que un usuario creado más tarde no puede apropiarse del directorio home de un usuario existente. El correo de un usuario eliminado solo se puede volver a crear como una identidad nueva (consulta [Eliminar usuarios](roles-and-access-control.md#deleting-users)), que recibe un nombre nuevo y un directorio home vacío.
 
 Las versiones anteriores derivaban el nombre solo del correo, así que dos de esos usuarios compartían un contenedor y un directorio home.
@@ -229,6 +229,10 @@ Cada entrada VDI de Conexiones puede sobrescribir:
 - **Tiempo de inactividad** (minutos): sobrescribe `idle_timeout_mins`
 - **Variables de entorno**: pares `KEY=VALUE` personalizados que se pasan al contenedor
 - **Banner**: mensaje que se muestra antes de que empiece la sesión
+
+La imagen (`container_image`) y las variables de entorno (`container_env`) solo las puede establecer o cambiar un admin completo (con todos los permisos): el entrypoint del contenedor se ejecuta como root con ellas, y el directorio personal del usuario está montado, así que cualquiera de las dos equivale a root en el escritorio de todos los que usan la entrada. Un editor de conexiones (`connections.edit`) sin todos los permisos puede cambiar los demás ajustes y volver a guardar la entrada tal como está, pero un cambio de imagen o de entorno se rechaza con `403`. Consulta [Roles y control de acceso](roles-and-access-control.md#custom-roles).
+
+**Actualización desde la 1.17.3 o anteriores:** los editores de conexiones que no son admins completos ya no pueden crear entradas VDI con una imagen o un entorno, ni cambiarlos; eso lo hace un admin completo, y los editores siguen gestionando el resto.
 
 ## Sesiones VDI ad hoc
 

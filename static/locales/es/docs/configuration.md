@@ -1,5 +1,5 @@
 ---
-source_sha256: b03ad4011127e8220565e1f6c172c693259df68103c62b827364b1630da9818a
+source_sha256: 6a8b4fd19f0a48368fb23afb7ccc3c356af233b012d6b11f84011080a1d2d415
 ---
 
 # Referencia de configuración
@@ -22,7 +22,8 @@ Consulta `config.example.toml` para una referencia con comentarios completos.
 | `static_path` | `./static` | Directorio de archivos web estáticos |
 | `db_path` | `./rustguac.db` | Ruta de la base de datos SQLite |
 | `site_title` | `rustguac` | Título de la pestaña del navegador y de la cabecera de la página |
-| `http_header_timeout_secs` | `30` | Segundos que puede tardar una conexión en enviar una cabecera de petición completa (la primera, y cada una de las siguientes en una conexión keep-alive) antes de que rustguac la cierre. No afecta a las sesiones WebSocket. Consulta [Límites de conexión](security.md#connection-limits) |
+| `http_header_timeout_secs` | `30` | Segundos que puede tardar una conexión en enviar una cabecera de petición completa (la primera, y cada una de las siguientes en una conexión keep-alive) antes de que rustguac la cierre; también cuánto tiempo puede estar una conexión HTTP/2 sin ninguna petición en curso. No afecta a las sesiones WebSocket. Consulta [Límites de conexión](security.md#connection-limits) |
+| `http_body_timeout_secs` | `60` | Segundos que puede tardar en llegar completo el cuerpo de una petición, desde su cabecera, antes de que rustguac rechace la petición y cierre la conexión. No afecta a las descargas ni a las sesiones WebSocket. Consulta [Límites de conexión](security.md#connection-limits) |
 
 ## Tiempos de espera de las sesiones
 
@@ -62,7 +63,7 @@ Rangos CIDR que controlan a qué hosts pueden conectarse las sesiones. Todos per
 | `vnc_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Destinos VNC y SPICE permitidos (además de los hosts de la API de Proxmox VE y de proxy SPICE en el uso ad hoc por parte de no administradores; consulta [SPICE y Proxmox VE](spice-and-proxmox.md#network-allowlists)) |
 | `web_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Destinos permitidos para las sesiones web. Modo contenedor: el proxy de rustguac lo comprueba para cada dirección a la que se conecta una página. Modo host: el host de la URL, comprobado al iniciar la sesión. |
 
-Una entrada que lo abarca todo (`0.0.0.0/0`, `::/0`) no cubre las direcciones de loopback, link-local (incluido el servicio de metadatos de la nube en `169.254.169.254`) ni las no especificadas; añádelas explícitamente si una sesión las necesita. Las direcciones IPv6 mapeadas de IPv4 se comprueban como IPv4, así que `::/0` no admite IPv4. `127.0.0.2` nunca se permite. Consulta [Listas de redes permitidas](security.md#network-allowlists-ssrf-protection), incluida la nota sobre la actualización desde la 1.17.3 o anteriores.
+Una entrada que lo abarca todo (`0.0.0.0/0`, `::/0`), o cualquier entrada más amplia que un `/8` (IPv4) o un `/10` (IPv6), no cubre las direcciones de loopback, link-local (incluido el servicio de metadatos de la nube en `169.254.169.254`), no especificadas ni otras direcciones de metadatos de la nube; añádelas explícitamente, en una entrada al menos así de estrecha, si una sesión las necesita. Las direcciones IPv6 mapeadas de IPv4 se comprueban como IPv4, así que `::/0` no admite IPv4. `127.0.0.2` nunca se permite. Consulta [Listas de redes permitidas](security.md#network-allowlists-ssrf-protection), incluida la nota sobre la actualización desde la 1.17.3 o anteriores.
 
 ## Proxies de confianza
 

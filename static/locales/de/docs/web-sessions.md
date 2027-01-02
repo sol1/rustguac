@@ -1,5 +1,5 @@
 ---
-source_sha256: 5ae116a4caa4f45a36723d385b5b263d396f92429ca5c59e72b04b2cd39e2fc8
+source_sha256: 6368b07f140b0c1c6ba0915b4c25b2d0b3f6472a6e69812e78706aeec95751df
 ---
 
 # Webbrowser-Sitzungen
@@ -439,6 +439,15 @@ cdn.example.com
 
 Subdomains sind automatisch eingeschlossen: Wenn Sie `example.com` hinzufügen, ist auch `*.example.com` erlaubt. `*.example.com` erlaubt nur Subdomains. Im Host-Modus ist localhost (`127.0.0.1`) immer erlaubt, abgesehen vom Portbereich für DevTools; im Container-Modus ist eine localhost-URL der rustguac-Rechner und muss wie jeder andere Host erlaubt werden.
 
+Jeder Wert muss ein Hostname oder eine IPv4-Adresse sein:
+
+- Ein Hostname besteht aus Labels aus ASCII-Buchstaben, Ziffern, `-` und `_`, getrennt durch Punkte (`wiki.example.com`, `intranet`), optional beginnend mit `*.`, um nur Subdomains zu erlauben. Geben Sie einen internationalisierten Namen in seiner `xn--`-Form ein.
+- Eine IPv4-Adresse wird als vier einfache Zahlen geschrieben (`10.0.0.5`), ohne `*.`.
+
+Nichts anderes wird akzeptiert: kein weiteres `*` oder `?`, keine Kommas oder Leerzeichen, keine Ports, Pfade oder `https://`, keine IPv6-Adressen und keine anderen Schreibweisen einer Adresse (`127.1`, `0x7f.0.0.1`). Das Speichern eines Eintrags oder das Starten einer Sitzung über die API mit einem solchen Wert wird mit einer Meldung abgelehnt, die ihn nennt. Im Host-Modus wird jeder Wert zu einer Ausnahme in `--host-rules`, die Chromium als Muster in einer kommagetrennten Liste liest, sodass ein Wert wie `*` oder `a.com, EXCLUDE *` die Regeln aufhob, die den Browser von den DevTools-Ports anderer Sitzungen und von rustguacs eigener Loopback-Adresse fernhalten.
+
+**Upgrade von 1.17.3 oder älter:** Ein Eintrag, der mit einem nicht akzeptierten Wert gespeichert wurde, lässt sich weiterhin im Editor laden, aber das Speichern wird abgelehnt, bis der Wert korrigiert ist, und eine Verbindung damit wird mit derselben Meldung abgelehnt. Ein solcher Wert wird nie an Chromium übergeben.
+
 ### Einschränkung auf zwei Ebenen
 
 Es gibt zwei getrennte Mechanismen, die steuern, worauf eine Websitzung zugreifen kann:
@@ -772,7 +781,7 @@ Im Container-Modus wird die Browserrichtlinie pro Sitzung geschrieben, und der C
 Wichtige Einschränkungen:
 
 - Die DevTools-Oberfläche ist per URL-Filter blockiert (`chrome://*` steht in URLBlocklist), Downloads, Drucken und Dateidialoge sind deaktiviert
-- `--host-rules` halten jeden Browser im Host-Modus vom DevTools-Portbereich auf dem Loopback-Host fern (sodass keine Sitzung die DevTools eines anderen Browsers öffnen kann, die der Browser eines Anmeldeskripts während seiner gesamten Lebensdauer offen hält) und von rustguacs eigener Loopback-Adresse `127.0.0.2`, abgesehen vom eigenen Jump-Host-Tunnel der Sitzung
+- `--host-rules` halten jeden Browser im Host-Modus vom DevTools-Portbereich auf dem Loopback-Host fern (sodass keine Sitzung die DevTools eines anderen Browsers öffnen kann, die der Browser eines Anmeldeskripts während seiner gesamten Lebensdauer offen hält) und von rustguacs eigener Loopback-Adresse `127.0.0.2`, abgesehen vom eigenen Jump-Host-Tunnel der Sitzung. Die Regeln prüfen Hostnamen so, wie sie geschrieben sind, daher kommt ein DNS-Name, der zu `127.0.0.2` aufgelöst wird, an ihnen vorbei; unter [Netzwerk-Allowlists](security.md#network-allowlists-ssrf-protection) steht, was er damit erreicht und was dagegen zu tun ist
 - Erweiterungen können nicht installiert werden
 - Gefährliche URL-Schemata (`file://`, `chrome://`, `javascript:`) sind blockiert
 - Anmeldung im Browser und Synchronisierung sind deaktiviert

@@ -1,5 +1,5 @@
 ---
-source_sha256: b03ad4011127e8220565e1f6c172c693259df68103c62b827364b1630da9818a
+source_sha256: 6a8b4fd19f0a48368fb23afb7ccc3c356af233b012d6b11f84011080a1d2d415
 ---
 
 # Konfigurationsreferenz
@@ -22,7 +22,8 @@ Eine vollständig kommentierte Referenz finden Sie in `config.example.toml`.
 | `static_path` | `./static` | Verzeichnis der statischen Webdateien |
 | `db_path` | `./rustguac.db` | Pfad der SQLite-Datenbank |
 | `site_title` | `rustguac` | Titel im Browser-Tab und in der Kopfzeile der Seite |
-| `http_header_timeout_secs` | `30` | Sekunden, die eine Verbindung brauchen darf, um einen vollständigen Request-Kopf zu senden (den ersten und jeden weiteren auf einer per Keep-Alive offen gehaltenen Verbindung), bevor rustguac sie schließt. WebSocket-Sitzungen sind nicht betroffen. Siehe [Verbindungslimits](security.md#connection-limits) |
+| `http_header_timeout_secs` | `30` | Sekunden, die eine Verbindung brauchen darf, um einen vollständigen Request-Kopf zu senden (den ersten und jeden weiteren auf einer per Keep-Alive offen gehaltenen Verbindung), bevor rustguac sie schließt; außerdem, wie lange eine HTTP/2-Verbindung ohne laufende Anfrage bestehen darf. WebSocket-Sitzungen sind nicht betroffen. Siehe [Verbindungslimits](security.md#connection-limits) |
+| `http_body_timeout_secs` | `60` | Sekunden, die ein Request-Body ab seinem Request-Kopf brauchen darf, um vollständig anzukommen, bevor rustguac die Anfrage ablehnt und die Verbindung schließt. Downloads und WebSocket-Sitzungen sind nicht betroffen. Siehe [Verbindungslimits](security.md#connection-limits) |
 
 ## Sitzungs-Timeouts
 
@@ -62,7 +63,7 @@ CIDR-Bereiche, die steuern, mit welchen Hosts sich Sitzungen verbinden dürfen. 
 | `vnc_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Erlaubte VNC- und SPICE-Ziele (dazu Proxmox-VE-API- und SPICE-Proxy-Hosts bei Ad-hoc-Nutzung durch Nicht-Administratoren; siehe [SPICE und Proxmox VE](spice-and-proxmox.md#network-allowlists)) |
 | `web_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Erlaubte Ziele für Websitzungen. Container-Modus: vom Proxy von rustguac für jede Adresse geprüft, mit der sich eine Seite verbindet. Host-Modus: der Host der URL, geprüft beim Start der Sitzung. |
 
-Ein Sammeleintrag (`0.0.0.0/0`, `::/0`) deckt weder Loopback- noch Link-Local-Adressen (einschließlich des Cloud-Metadatendienstes unter `169.254.169.254`) noch unspezifizierte Adressen ab; führen Sie diese ausdrücklich auf, wenn eine Sitzung sie braucht. IPv4-gemappte IPv6-Adressen werden als IPv4 geprüft, daher lässt `::/0` kein IPv4 zu. `127.0.0.2` ist nie erlaubt. Siehe [Netzwerk-Allowlists](security.md#network-allowlists-ssrf-protection), einschließlich des Hinweises zum Upgrade von 1.17.3 oder älter.
+Ein Sammeleintrag (`0.0.0.0/0`, `::/0`) oder ein Eintrag, der breiter als ein `/8` (IPv4) oder `/10` (IPv6) ist, deckt weder Loopback- noch Link-Local-Adressen (einschließlich des Cloud-Metadatendienstes unter `169.254.169.254`) noch unspezifizierte oder andere Cloud-Metadaten-Adressen ab; führen Sie diese ausdrücklich in einem Eintrag auf, der mindestens so schmal ist, wenn eine Sitzung sie braucht. IPv4-gemappte IPv6-Adressen werden als IPv4 geprüft, daher lässt `::/0` kein IPv4 zu. `127.0.0.2` ist nie erlaubt. Siehe [Netzwerk-Allowlists](security.md#network-allowlists-ssrf-protection), einschließlich des Hinweises zum Upgrade von 1.17.3 oder älter.
 
 ## Vertrauenswürdige Proxys
 

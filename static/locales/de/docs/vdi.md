@@ -1,5 +1,5 @@
 ---
-source_sha256: 84ebee962ea1c2249bd8b6bf5a6b873c7e49aa0f95d6c9e6c3419d7064d5fda1
+source_sha256: a5bcbd10faa05d56ff1151eb667c8bfe23f100904dad582afb816cddeafa10f1
 ---
 
 # VDI-Desktop-Container
@@ -88,7 +88,7 @@ Der Containername wird weiterhin deterministisch aus dem aufgelösten Benutzerna
 Ein fester `container_username` wird beim Verbinden abgelehnt, wenn er:
 
 - der eigene VDI-Kontoname eines Benutzers ist oder war (siehe [Kontonamen](#account-names)), da alle, die den Eintrag verwenden, das Home-Verzeichnis und den Desktop dieses Benutzers bekämen;
-- ein System-Konto- oder Gruppenname ist, etwa `root`, `daemon`, `xrdp`, `sudo` oder `systemd-*`, dessen Passwort der Entrypoint des Images setzen würde;
+- ein System-Konto- oder Gruppenname ist, etwa `root`, `daemon`, `xrdp`, `sudo`, `admin` oder `systemd-*`, dessen Passwort der Entrypoint des Images setzen würde, oder nur aus Ziffern besteht (Werkzeuge halten ihn für eine numerische ID, und `0` ist root);
 - eine [Anmeldedaten-Variable](credential-variables.md) ist. Weder `container_username` noch `container_password` kann eine sein: Ein Operator könnte sonst ein beliebiges Konto angeben, das eines anderen Benutzers oder `root`.
 
 **Upgrade von 1.17.3 oder älter:** Ein Eintrag, dessen `container_username` oder `container_password` eine `$variable` ist oder das Konto eines Benutzers oder ein System-Konto nennt, verbindet sich nicht mehr. Geben Sie ihm einen festen Kontonamen, den kein Benutzer hat.
@@ -176,7 +176,7 @@ Jede Identität (Anmelde-E-Mail-Adresse ohne Beachtung der Groß-/Kleinschreibun
 
 - Der übliche Name ist der Teil der E-Mail-Adresse vor dem `@`, in Kleinbuchstaben, wobei alles außer Buchstaben und Ziffern durch `_` ersetzt wird (`j.doe@example.com` ergibt `j_doe`).
 - Wenn die E-Mail-Adresse eines anderen bekannten Benutzers denselben Namen ergibt (`j.doe@example.com` und `j_doe@example.com` oder `alice@corp.com` und `alice@gmail.com`), wenn der Name bereits für jemand anderen gespeichert ist oder wenn unter `home_base` bereits ein Home-Verzeichnis dieses Namens existiert, ohne für jemanden gespeichert zu sein, erhält der Benutzer stattdessen den üblichen Namen, gefolgt von `_` und 8 Hex-Zeichen aus seiner E-Mail-Adresse (`alice_3f2a9c1e`).
-- Ein System-Kontoname (`root`, `daemon`, `sshd` und dergleichen) wird nie verwendet: `root@example.com` erhält `root_` und 8 Hex-Zeichen. Ein Benutzer, dem eine frühere Version einen solchen Namen gegeben hat, erhält beim nächsten Start eines VDI einen neuen, mit einer Warnung im Log, die den alten nennt.
+- Ein System-Konto- oder Gruppenname (`root`, `daemon`, `sshd`, `admin` und dergleichen) oder ein Name nur aus Ziffern wird nie verwendet: `root@example.com` erhält `root_` und 8 Hex-Zeichen, `1000@example.com` erhält `1000_` und 8 Hex-Zeichen. Ein Benutzer, dem eine frühere Version einen solchen Namen gegeben hat, erhält beim nächsten Start eines VDI einen neuen, mit einer Warnung im Log, die den alten nennt.
 - Ein gespeicherter Name wird nie an jemand anderen vergeben, auch nicht nachdem sein Benutzer gelöscht wurde, sodass ein später angelegter Benutzer nicht das Home-Verzeichnis eines bestehenden Benutzers übernehmen kann. Die E-Mail-Adresse eines gelöschten Benutzers kann nur als neue Identität neu angelegt werden (siehe [Benutzer löschen](roles-and-access-control.md#deleting-users)), die einen neuen Namen und ein leeres Home-Verzeichnis erhält.
 
 Frühere Versionen haben den Namen allein aus der E-Mail-Adresse abgeleitet, sodass sich zwei solche Benutzer einen Container und ein Home-Verzeichnis teilten.
@@ -229,6 +229,10 @@ Jeder VDI-Eintrag in den Verbindungen kann Folgendes überschreiben:
 - **Leerlauf-Timeout** (Minuten): überschreibt `idle_timeout_mins`
 - **Umgebungsvariablen**: eigene `KEY=VALUE`-Paare, die an den Container übergeben werden
 - **Banner**: Meldung, die vor dem Start der Sitzung angezeigt wird
+
+Das Image (`container_image`) und die Umgebungsvariablen (`container_env`) kann nur ein Voll-Admin (jede Berechtigung) setzen oder ändern: Der Entrypoint des Containers läuft mit ihnen als root, und das Home-Verzeichnis des Benutzers ist eingehängt, sodass jedes der beiden root-Rechte im Desktop aller bedeutet, die den Eintrag verwenden. Ein Verbindungseditor (`connections.edit`) ohne jede Berechtigung kann die übrigen Einstellungen ändern und den Eintrag unverändert erneut speichern, aber eine Änderung von Image oder Umgebung wird mit `403` abgelehnt. Siehe [Rollen und Zugriffskontrolle](roles-and-access-control.md#custom-roles).
+
+**Upgrade von 1.17.3 oder älter:** Verbindungseditoren, die keine Voll-Admins sind, können keine VDI-Einträge mit Image oder Umgebung mehr anlegen oder diese ändern; das erledigt ein Voll-Admin, und Editoren verwalten weiterhin den Rest.
 
 ## Ad-hoc-VDI-Sitzungen
 

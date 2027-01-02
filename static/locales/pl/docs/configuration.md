@@ -1,5 +1,5 @@
 ---
-source_sha256: b03ad4011127e8220565e1f6c172c693259df68103c62b827364b1630da9818a
+source_sha256: 6a8b4fd19f0a48368fb23afb7ccc3c356af233b012d6b11f84011080a1d2d415
 ---
 
 # Dokumentacja konfiguracji
@@ -22,7 +22,8 @@ W pliku `config.example.toml` znajduje się w pełni skomentowany wzorzec.
 | `static_path` | `./static` | Katalog statycznych plików webowych |
 | `db_path` | `./rustguac.db` | Ścieżka bazy danych SQLite |
 | `site_title` | `rustguac` | Tytuł karty przeglądarki i nagłówka strony |
-| `http_header_timeout_secs` | `30` | Liczba sekund, w ciągu których połączenie musi przesłać kompletny nagłówek żądania (pierwszego, a na połączeniu utrzymywanym także każdego kolejnego), zanim rustguac je zamknie. Nie dotyczy sesji WebSocket. Zob. [Limity połączeń](security.md#connection-limits) |
+| `http_header_timeout_secs` | `30` | Liczba sekund, w ciągu których połączenie musi przesłać kompletny nagłówek żądania (pierwszego, a na połączeniu utrzymywanym także każdego kolejnego), zanim rustguac je zamknie; także jak długo połączenie HTTP/2 może pozostawać bez żadnego trwającego żądania. Nie dotyczy sesji WebSocket. Zob. [Limity połączeń](security.md#connection-limits) |
+| `http_body_timeout_secs` | `60` | Liczba sekund, w ciągu których treść żądania musi dotrzeć w całości, licząc od nagłówka żądania, zanim rustguac odrzuci żądanie i zamknie połączenie. Nie dotyczy pobierania ani sesji WebSocket. Zob. [Limity połączeń](security.md#connection-limits) |
 
 ## Limity czasu sesji
 
@@ -62,7 +63,7 @@ Zakresy CIDR określające, z którymi hostami sesje mogą się łączyć. Wszys
 | `vnc_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Dozwolone cele VNC i SPICE (a także API Proxmox VE i hosty proxy SPICE przy użyciu ad hoc przez osoby niebędące administratorami; zob. [SPICE i Proxmox VE](spice-and-proxmox.md#network-allowlists)) |
 | `web_allowed_networks` | `["127.0.0.0/8", "::1/128"]` | Dozwolone cele sesji webowych. Tryb kontenerowy: proxy rustguac sprawdza każdy adres, z którym łączy się strona. Tryb hosta: sprawdzany jest host z adresu URL przy starcie sesji. |
 
-Pozycja obejmująca wszystko (`0.0.0.0/0`, `::/0`) nie obejmuje adresów loopback, link-local (w tym usługi metadanych chmury pod `169.254.169.254`) ani adresów nieokreślonych; jeśli sesja ich potrzebuje, trzeba je wymienić jawnie. Adresy IPv6 mapowane na IPv4 są sprawdzane jako IPv4, więc `::/0` nie dopuszcza IPv4. `127.0.0.2` nigdy nie jest dozwolony. Zob. [Listy dozwolonych sieci](security.md#network-allowlists-ssrf-protection), w tym uwagę o aktualizacji z wersji 1.17.3 lub wcześniejszej.
+Pozycja obejmująca wszystko (`0.0.0.0/0`, `::/0`) ani żadna pozycja szersza niż `/8` (IPv4) lub `/10` (IPv6) nie obejmuje adresów loopback, link-local (w tym usługi metadanych chmury pod `169.254.169.254`), adresów nieokreślonych ani innych adresów metadanych chmury; jeśli sesja ich potrzebuje, trzeba je wymienić jawnie, w pozycji co najmniej tak wąskiej. Adresy IPv6 mapowane na IPv4 są sprawdzane jako IPv4, więc `::/0` nie dopuszcza IPv4. `127.0.0.2` nigdy nie jest dozwolony. Zob. [Listy dozwolonych sieci](security.md#network-allowlists-ssrf-protection), w tym uwagę o aktualizacji z wersji 1.17.3 lub wcześniejszej.
 
 ## Zaufane proxy
 

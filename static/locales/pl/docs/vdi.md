@@ -1,5 +1,5 @@
 ---
-source_sha256: 84ebee962ea1c2249bd8b6bf5a6b873c7e49aa0f95d6c9e6c3419d7064d5fda1
+source_sha256: a5bcbd10faa05d56ff1151eb667c8bfe23f100904dad582afb816cddeafa10f1
 ---
 
 # Kontenery z pulpitem VDI
@@ -88,7 +88,7 @@ Nazwa kontenera jest nadal deterministyczna na podstawie rozwiązanej nazwy uży
 Stałe `container_username` jest odrzucane przy łączeniu, jeśli:
 
 - jest lub było własną nazwą konta VDI któregoś użytkownika (zob. [Nazwy kont](#account-names)), ponieważ każdy korzystający z wpisu dostałby katalog domowy i pulpit tego użytkownika;
-- jest nazwą konta lub grupy systemowej, taką jak `root`, `daemon`, `xrdp`, `sudo` lub `systemd-*`, której hasło ustawiłby entrypoint obrazu;
+- jest nazwą konta lub grupy systemowej, taką jak `root`, `daemon`, `xrdp`, `sudo`, `admin` lub `systemd-*`, której hasło ustawiłby entrypoint obrazu, albo składa się z samych cyfr (narzędzia biorą ją za identyfikator liczbowy, a `0` to root);
 - jest [zmienną danych logowania](credential-variables.md). Ani `container_username`, ani `container_password` nie może nią być: w przeciwnym razie operator mógłby wskazać dowolne konto, innego użytkownika albo `root`.
 
 **Aktualizacja z wersji 1.17.3 lub wcześniejszej:** wpis, którego `container_username` lub `container_password` jest zmienną `$variable` albo wskazuje konto użytkownika lub konto systemowe, nie łączy się już. Należy nadać mu stałą nazwę konta, której nie ma żaden użytkownik.
@@ -176,7 +176,7 @@ Każda tożsamość (e-mail logowania, bez rozróżniania wielkości liter i zna
 
 - Zwykle nazwą jest część adresu e-mail przed `@`, małymi literami, z każdym znakiem innym niż litera i cyfra zastąpionym przez `_` (`j.doe@example.com` daje `j_doe`).
 - Gdy adres e-mail innego znanego użytkownika daje tę samą nazwę (`j.doe@example.com` i `j_doe@example.com` albo `alice@corp.com` i `alice@gmail.com`), gdy nazwa jest już zapisana dla kogoś innego albo gdy katalog domowy o tej nazwie już istnieje pod `home_base`, nie będąc przypisanym do nikogo, użytkownik dostaje zamiast tego zwykłą nazwę z dopisanym `_` i 8 znakami szesnastkowymi wyliczonymi z jego adresu e-mail (`alice_3f2a9c1e`).
-- Nazwa konta systemowego (`root`, `daemon`, `sshd` i podobne) nigdy nie jest używana: `root@example.com` dostaje `root_` i 8 znaków szesnastkowych. Użytkownik, któremu wcześniejsza wersja nadała taką nazwę, dostaje nową przy następnym uruchomieniu VDI, z ostrzeżeniem w logu podającym starą.
+- Nazwa konta lub grupy systemowej (`root`, `daemon`, `sshd`, `admin` i podobne) ani nazwa złożona z samych cyfr nigdy nie jest używana: `root@example.com` dostaje `root_` i 8 znaków szesnastkowych, `1000@example.com` dostaje `1000_` i 8 znaków szesnastkowych. Użytkownik, któremu wcześniejsza wersja nadała taką nazwę, dostaje nową przy następnym uruchomieniu VDI, z ostrzeżeniem w logu podającym starą.
 - Zapisana nazwa nigdy nie jest przydzielana nikomu innemu, nawet po usunięciu jej użytkownika, więc użytkownik utworzony później nie może przejąć katalogu domowego istniejącego użytkownika. Adres e-mail usuniętego użytkownika można utworzyć ponownie tylko jako nową tożsamość (zob. [Usuwanie użytkowników](roles-and-access-control.md#deleting-users)), która dostaje nową nazwę i pusty katalog domowy.
 
 Wcześniejsze wersje wyprowadzały nazwę wyłącznie z adresu e-mail, więc dwóch takich użytkowników współdzieliło jeden kontener i jeden katalog domowy.
@@ -229,6 +229,10 @@ Każdy wpis VDI w Połączeniach może nadpisać:
 - **Limit bezczynności** (minuty): nadpisuje `idle_timeout_mins`
 - **Zmienne środowiskowe**: własne pary `KEY=VALUE` przekazywane do kontenera
 - **Baner**: komunikat wyświetlany przed rozpoczęciem sesji
+
+Obraz (`container_image`) i zmienne środowiskowe (`container_env`) może ustawić lub zmienić tylko pełny administrator (ze wszystkimi uprawnieniami): entrypoint kontenera działa z nimi jako root, a katalog domowy użytkownika jest zamontowany, więc każde z nich daje uprawnienia roota na pulpicie każdego, kto korzysta z wpisu. Edytor połączeń (`connections.edit`) bez wszystkich uprawnień może zmieniać pozostałe ustawienia i zapisać wpis ponownie bez zmian, ale zmiana obrazu lub środowiska jest odrzucana z kodem `403`. Zob. [Role i kontrola dostępu](roles-and-access-control.md#custom-roles).
+
+**Aktualizacja z wersji 1.17.3 lub wcześniejszej:** edytorzy połączeń, którzy nie są pełnymi administratorami, nie mogą już tworzyć wpisów VDI z obrazem lub środowiskiem ani ich zmieniać; robi to pełny administrator, a edytorzy nadal zarządzają resztą.
 
 ## Sesje VDI ad hoc
 
