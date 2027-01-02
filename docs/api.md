@@ -490,6 +490,8 @@ Add a user ahead of their first OIDC login, which is how anyone gets in when `[o
 
 `role` is the name of any existing role, built-in (`admin`, `poweruser`, `operator`, `viewer`) or [custom](roles-and-access-control.md#custom-roles); `name` is optional and replaced by the provider's name on login. The email must contain `@`, be at most 254 characters and have no spaces or control characters; the name at most 200 characters. Responses: `201` with the user; `400` for an invalid email, name or role (`unknown role` if no role has that name); `403` if the role grants permissions you don't hold; `409` if a user with that email already exists, ignoring case and lookalike characters. See [How a login is matched to a user](roles-and-access-control.md#how-a-login-is-matched-to-a-user).
 
+An email whose user was deleted is `409` with `"deleted": true` (see [Deleting users](roles-and-access-control.md#deleting-users)). A full admin (every permission) can create it again by adding `"reuse_deleted_identity": true`; anyone else gets `403` for that flag. The new user is a new identity, and the `201` response carries a `warning` reminding you to review folders and entries whose `allowed_users` name the email.
+
 ### `PUT /api/users/:email/role`
 
 Set a user's role.
@@ -504,7 +506,7 @@ Set a user's role.
 
 ### `DELETE /api/users/:email`
 
-Delete a user. Their [credential variables](credential-variables.md#deleting-a-user) stay in Vault, which other instances may share; an admin removes them by hand.
+Delete a user. Their [credential variables](credential-variables.md#deleting-a-user) stay in Vault, which other instances may share; an admin removes them by hand. The email is recorded as deleted, so it cannot be created again (by an admin, the CLI or an OIDC login) without `reuse_deleted_identity` (see [Deleting users](roles-and-access-control.md#deleting-users)).
 
 ### `POST /api/users/:email/disable`
 

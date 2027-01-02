@@ -720,16 +720,23 @@ pub async fn list_vdi_containers(
 /// The VDI container owner label of the caller, and their account name if
 /// it was recorded on upgrade (older, unlabelled containers carry only it).
 async fn vdi_caller(database: &Db, id: &AuthIdentity) -> (String, Option<String>) {
-    let owner = crate::vdi::user_owner(id.display_name());
     let (db, who) = (database.clone(), id.display_name().to_string());
-    let legacy = tokio::task::spawn_blocking(move || db::find_vdi_account(&db, &who))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .flatten()
-        .filter(|a| a.legacy)
-        .map(|a| a.name);
-    (owner, legacy)
+    let found = tokio::task::spawn_blocking(move || {
+        let owner = db::identity_owner(&db, &who)?;
+        Ok::<_, rusqlite::Error>((owner, db::find_vdi_account(&db, &who)?))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok);
+    match found {
+        Some((owner, account)) => (
+            crate::vdi::owner_label(&owner),
+            account.filter(|a| a.legacy).map(|a| a.name),
+        ),
+        // Not knowing who this is, match no container (labels are
+        // `user:` or `account:`).
+        None => ("unknown:".to_string(), None),
+    }
 }
 
 /// GET /api/vdi/containers/:name/thumbnail — Serve a VDI container's thumbnail.
@@ -2190,6 +2197,10 @@ pub struct CreateUserRequest {
     #[serde(default)]
     pub name: String,
     pub role: String,
+    /// Create the user although a user with this email (identity) was
+    /// deleted. Full admins only; the user starts fresh (audit 2027-01, P14).
+    #[serde(default)]
+    pub reuse_deleted_identity: bool,
 }
 
 /// POST /api/users — Pre-provision a user for OIDC login (needed when
@@ -2385,7 +2396,37 @@ fn audit_admin(
     });
 }
 
+/// Remove the VDI containers of the deleted user whose identity `email`
+/// was just reused: they carry the old owner label, so nobody can use
+/// them any more, and removing them now leaves nothing of the old desktop
+/// running. The old home directory stays under its account name, which is
+/// never given out again. Best effort; the idle reaper removes any left.
+async fn remove_deleted_identity_containers(manager: &AppState, email: &str) {
+    let Some(vdi) = manager.vdi_driver() else {
+        return;
+    };
+    let old_owner = crate::vdi::owner_label(&crate::identity::key(email));
+    match vdi.list_managed_containers_detail().await {
+        Ok(containers) => {
+            for c in containers
+                .into_iter()
+                .filter(|c| c.owner.as_deref() == Some(old_owner.as_str()))
+            {
+                tracing::info!(
+                    container = %c.container_name,
+                    "Removing a deleted user's VDI container, as their email was reused"
+                );
+                if let Err(e) = vdi.stop_container(&c.container_id).await {
+                    tracing::warn!(container = %c.container_name, "Could not remove it: {}", e);
+                }
+            }
+        }
+        Err(e) => tracing::warn!("Could not list VDI containers: {}", e),
+    }
+}
+
 pub async fn create_user(
+    State(manager): State<AppState>,
     identity: Option<Extension<AuthIdentity>>,
     Extension(database): Extension<Db>,
     Json(req): Json<CreateUserRequest>,
@@ -2413,22 +2454,58 @@ pub async fn create_user(
     if let Err(r) = check_role_grant(&database, caller, Some(&req.role), None).await {
         return r;
     }
+    // Reusing a deleted identity is a full admin's call: whoever gets it
+    // would otherwise be handed whatever of the deleted user's still
+    // refers to the email (audit 2027-01, P14).
+    if req.reuse_deleted_identity && caller.permissions() != crate::perms::PermSet::all() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "only a full admin can reuse a deleted user's email"})),
+        )
+            .into_response();
+    }
 
     let db_clone = database.clone();
     let role = req.role.clone();
+    let reuse = req.reuse_deleted_identity;
     let admin = identity
         .as_ref()
         .map(|Extension(id)| id.display_name().to_string())
         .unwrap_or_default();
     let (log_email, log_role) = (email.clone(), role.clone());
-    match tokio::task::spawn_blocking(move || db::create_user(&db_clone, &email, &name, &role))
-        .await
+    match tokio::task::spawn_blocking(move || {
+        db::create_user_reusing(&db_clone, &email, &name, &role, reuse)
+    })
+    .await
     {
-        Ok(Ok(user)) => {
-            tracing::info!(admin = %admin, email = %log_email, role = %log_role, "user added");
-            audit_admin(&database, caller, "user.create", &log_email, Some(format!("role={log_role}")));
-            (StatusCode::CREATED, Json(json!(user))).into_response()
+        Ok(Ok((user, reused))) => {
+            tracing::info!(admin = %admin, email = %log_email, role = %log_role, reused, "user added");
+            let details = if reused {
+                format!("role={log_role}; reused a deleted user's identity")
+            } else {
+                format!("role={log_role}")
+            };
+            audit_admin(&database, caller, "user.create", &log_email, Some(details));
+            let mut body = json!(user);
+            if reused {
+                remove_deleted_identity_containers(&manager, &log_email).await;
+                body["warning"] = json!(
+                    "This email belonged to a deleted user. The new user starts with a new VDI \
+                     account and no credential variables, but folders and entries whose \
+                     allowed_users list this email still admit it: review them."
+                );
+            }
+            (StatusCode::CREATED, Json(body)).into_response()
         }
+        Ok(Err(db::CreateUserError::Deleted)) => (
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": "a user with that email was deleted; a full admin can create it again \
+                          with reuse_deleted_identity, as a new identity",
+                "deleted": true,
+            })),
+        )
+            .into_response(),
         Ok(Err(db::CreateUserError::Exists)) => (
             StatusCode::CONFLICT,
             Json(json!({"error": "a user with that email already exists (emails match ignoring case and lookalike characters)"})),
@@ -5407,12 +5484,20 @@ pub async fn ab_connect_entry(
 /// keys differ between emails, and only escaped keys start with `~`.
 pub fn user_credential_key(db: &Db, email: &str) -> rusqlite::Result<String> {
     let key = crate::vault::user_key(email);
-    if key != crate::vault::legacy_user_key(email) {
-        return Ok(key);
-    }
-    let users = db::user_ids_and_emails(db)?;
-    let recorded = db::legacy_cred_keys(db)?;
-    Ok(credential_key_from(email, &users, &recorded))
+    let key = if key != crate::vault::legacy_user_key(email) {
+        key
+    } else {
+        let users = db::user_ids_and_emails(db)?;
+        let recorded = db::legacy_cred_keys(db)?;
+        credential_key_from(email, &users, &recorded)
+    };
+    // A user who reused a deleted identity gets their own key, so the
+    // deleted user's credential variables are not theirs (audit 2027-01,
+    // P14). `~` only ever starts other keys, so this one is no one else's.
+    Ok(match db::identity_suffix(db, email)? {
+        Some(suffix) => format!("{key}~{suffix}"),
+        None => key,
+    })
 }
 
 /// `user_credential_key` over the users and `legacy_cred_keys` rows.
@@ -15925,6 +16010,8 @@ mod token_maker_tests {
                 axum::routing::get(admin_list_user_tokens).post(admin_create_user_token),
             )
             .route("/api/users/{email}/role", axum::routing::put(set_user_role))
+            .route("/api/users", axum::routing::post(create_user))
+            .route("/api/users/{email}", axum::routing::delete(delete_user))
             .with_state(manager.clone())
             .layer(axum::middleware::from_fn(crate::auth::require_auth))
             .layer(Extension(db.clone()))
@@ -16252,6 +16339,112 @@ mod token_maker_tests {
         assert_eq!(status, StatusCode::OK);
     }
 
+    // audit 2027-01, P14: an admin.users holder re-created a deleted
+    // admin's email and inherited their VDI desktop, credential variables
+    // and email-based folders.
+    #[tokio::test]
+    async fn a_deleted_email_is_reused_only_by_a_full_admin_and_starts_fresh() {
+        let rig = rig().await;
+        let full = db::add_admin(&rig.db, "root", None, None).unwrap();
+        let old_vdi = db::vdi_account(&rig.db, "boss@example.com", |_| false).unwrap();
+        let old_cred = user_credential_key(&rig.db, "boss@example.com").unwrap();
+        let (status, _) = rig
+            .call(
+                "DELETE",
+                "/api/users/boss@example.com",
+                As::Bearer(&full),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+
+        let body = |reuse: bool| {
+            json!({"email": "boss@example.com", "role": "usermgr", "reuse_deleted_identity": reuse})
+                .to_string()
+        };
+        // Refused without the flag, for anyone; the flag is a full admin's.
+        let (status, v) = rig
+            .call(
+                "POST",
+                "/api/users",
+                As::Login("helpdesk@example.com"),
+                Some(&body(false)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{v}");
+        assert_eq!(v["deleted"], json!(true));
+        let (status, _) = rig
+            .call("POST", "/api/users", As::Bearer(&full), Some(&body(false)))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        let (status, _) = rig
+            .call(
+                "POST",
+                "/api/users",
+                As::Login("helpdesk@example.com"),
+                Some(&body(true)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        // A lookalike of the deleted email is the same identity.
+        let (status, _) = rig
+            .call(
+                "POST",
+                "/api/users",
+                As::Login("helpdesk@example.com"),
+                Some(&json!({"email": "BOSS@example.com", "role": "usermgr"}).to_string()),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+
+        let (status, v) = rig
+            .call("POST", "/api/users", As::Bearer(&full), Some(&body(true)))
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{v}");
+        assert!(v["warning"].as_str().unwrap().contains("allowed_users"));
+        // Nothing of the old identity's is the new user's.
+        let new_vdi = db::vdi_account(&rig.db, "boss@example.com", |_| false).unwrap();
+        assert_ne!(new_vdi.name, old_vdi.name);
+        assert_ne!(
+            user_credential_key(&rig.db, "boss@example.com").unwrap(),
+            old_cred
+        );
+        assert_ne!(
+            db::identity_owner(&rig.db, "boss@example.com").unwrap(),
+            crate::identity::key("boss@example.com")
+        );
+        // OIDC login is the re-created user, not a new one.
+        assert!(matches!(
+            db::upsert_user(
+                &rig.db,
+                "boss@example.com",
+                "",
+                Some("s"),
+                "viewer",
+                &[],
+                true
+            )
+            .unwrap(),
+            db::OidcLogin::User(_)
+        ));
+        // The reuse is in the admin audit log (written in the background).
+        let mut logged = false;
+        for _ in 0..100 {
+            logged = crate::roles::list_admin_audit(&rig.db, 50)
+                .unwrap()
+                .iter()
+                .any(|e| {
+                    e.action == "user.create"
+                        && e.details.as_deref().is_some_and(|d| d.contains("reused"))
+                });
+            if logged {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(logged);
+    }
+
     /// A maker who is deleted and later re-created with the same email is a
     /// different account: tokens the old one made stay refused.
     #[tokio::test]
@@ -16268,7 +16461,7 @@ mod token_maker_tests {
             .execute_batch("UPDATE user_api_tokens SET created_at = '2026-12-01 00:00:00'")
             .unwrap();
         assert!(db::delete_user(&rig.db, "helpdesk@example.com").unwrap());
-        db::create_user(&rig.db, "helpdesk@example.com", "", "usermgr").unwrap();
+        db::create_user_reusing(&rig.db, "helpdesk@example.com", "", "usermgr", true).unwrap();
         rig.refused_everywhere(&token).await;
     }
 

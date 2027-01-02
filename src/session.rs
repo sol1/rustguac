@@ -1290,7 +1290,7 @@ fn vdi_identity(
     let account = crate::db::vdi_account(db, created_by, home_taken)?;
     Ok(VdiIdentity {
         username: account.name,
-        owner: crate::vdi::user_owner(created_by),
+        owner: crate::vdi::owner_label(&crate::db::identity_owner(db, created_by)?),
         adopt_unlabeled: account.legacy,
         legacy_home_left: account.legacy_home_left,
     })

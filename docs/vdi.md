@@ -173,7 +173,7 @@ Each identity (login email, ignoring case and lookalike characters as described 
 - The usual name is the part of the email before `@`, lowercased, with anything but letters and digits replaced with `_` (`j.doe@example.com` gets `j_doe`).
 - When another known user's email gives the same name (`j.doe@example.com` and `j_doe@example.com`, or `alice@corp.com` and `alice@gmail.com`), when the name is already recorded for someone else, or when a home directory of that name already exists under `home_base` without being recorded for anyone, the user gets the usual name followed by `_` and 8 hex characters from their email instead (`alice_3f2a9c1e`).
 - A system account name (`root`, `daemon`, `sshd` and the like) is never used: `root@example.com` gets `root_` and 8 hex characters. A user an earlier version gave such a name gets a new one the next time they start a VDI, with a warning in the log naming the old one.
-- A recorded name is never given to anyone else, even after its user is deleted, so a user created later can't take over an existing user's home directory. A user deleted and created again with the same email gets the same name back.
+- A recorded name is never given to anyone else, even after its user is deleted, so a user created later can't take over an existing user's home directory. A deleted user's email can only be created again as a new identity (see [Deleting users](roles-and-access-control.md#deleting-users)), which gets a new name and an empty home directory.
 
 Earlier versions derived the name from the email alone, so two such users shared one container and one home directory.
 

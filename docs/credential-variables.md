@@ -147,6 +147,8 @@ Cases to know about:
 
 Credential variables live in Vault, which other rustguac instances may share, so deleting a user (from the Admin page, the API or `rustguac delete-user`) does not delete them. An admin removes `users/<key>` (and the user's old key, if no other user still uses it) by hand once the user is gone from every instance. `rustguac delete-user` prints the key.
 
+A user created again with a deleted user's email (which needs a full admin, see [Deleting users](roles-and-access-control.md#deleting-users)) gets a new key, `users/<key>~r<id>`, so the deleted user's credential variables are never theirs.
+
 ### Required Vault policy
 
 In addition to the existing connections policy, add:

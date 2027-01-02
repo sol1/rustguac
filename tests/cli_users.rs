@@ -154,3 +154,56 @@ fn cli_reset_oidc_subject() {
     dir.run(&["reset-oidc-subject", "--email", "nobody@example.com"])
         .failure();
 }
+
+// audit 2027-01, P13 and P14: a lookalike email is the same user, and a
+// deleted user's email comes back only when asked for, as a new identity.
+#[test]
+fn cli_deleted_and_lookalike_emails() {
+    let dir = ScratchDir::new("deleted-identity");
+    dir.run(&["add-user", "--email", "kate@corp.com", "--role", "admin"])
+        .success();
+    // Kelvin sign for the k.
+    dir.run(&[
+        "add-user",
+        "--email",
+        "\u{212A}ate@corp.com",
+        "--role",
+        "viewer",
+    ])
+    .failure();
+    assert_eq!(dir.users().len(), 1);
+
+    dir.run(&["delete-user", "--email", "kate@corp.com"])
+        .success();
+    assert_eq!(dir.last_audit().0, "delete_user");
+    dir.run(&["add-user", "--email", "kate@corp.com", "--role", "viewer"])
+        .failure();
+    dir.run(&["add-user", "--email", "KATE@corp.com", "--role", "viewer"])
+        .failure();
+    assert!(dir.users().is_empty());
+
+    dir.run(&[
+        "add-user",
+        "--email",
+        "kate@corp.com",
+        "--role",
+        "viewer",
+        "--reuse-deleted-identity",
+    ])
+    .success();
+    let (action, target, details) = dir.last_audit();
+    assert_eq!(
+        (action.as_str(), target.as_str()),
+        ("add_user", "kate@corp.com")
+    );
+    assert!(details.unwrap().contains("reused"));
+    let suffix: Option<String> = dir
+        .conn()
+        .query_row(
+            "SELECT identity_suffix FROM users WHERE email = 'kate@corp.com'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(suffix.is_some_and(|s| s.starts_with('r')));
+}

@@ -133,8 +133,16 @@ pub fn is_reserved_account(name: &str) -> bool {
 
 /// The owner of a container whose account is derived from the session
 /// creator: their login email (or API key name), ignoring case.
+#[cfg(test)]
 pub fn user_owner(created_by: &str) -> String {
-    format!("user:{}", crate::db::vdi_owner_key(created_by))
+    owner_label(&crate::db::vdi_owner_key(created_by))
+}
+
+/// The owner label for an owner key from `db::identity_owner`, which
+/// tells a user who reused a deleted identity apart from that deleted user
+/// (audit 2027-01, P14).
+pub fn owner_label(owner_key: &str) -> String {
+    format!("user:{}", owner_key)
 }
 
 /// The owner of a container whose account an entry or admin fixed with

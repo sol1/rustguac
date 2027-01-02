@@ -202,6 +202,18 @@ rustguac reset-oidc-subject --email jsmith@example.com
 
 Their role, group mappings, tokens and credentials are kept. This is CLI-only on purpose: it needs shell access to the rustguac host, and each use is written to the CLI audit log. The same command fixes a single user whose provider account was deleted and recreated.
 
+#### Deleting users
+
+Deleting a user (Admin page, `DELETE /api/users/:email` or `rustguac delete-user`) records their email as deleted. Their VDI home directory and credential variables stay where they are for an admin to deal with, and some folders may still name the email in `allowed_users`, so the email is not simply handed to whoever is created with it next:
+
+- Creating a user with that email (or a lookalike of it, see above) is refused, from the Admin page, the API and `rustguac add-user`.
+- An OIDC login with that email does not create an account, even with `auto_create_users = true`; the person sees "You do not have an account here", and the log says the email was deleted. This covers an organisation giving a former employee's address to someone else.
+- A full admin can create the user again on purpose: `rustguac add-user ... --reuse-deleted-identity`, or `"reuse_deleted_identity": true` in `POST /api/users`. The new user is a new identity: a new VDI account name (so a new, empty home directory; the old one stays under its old name and is never given out again), no credential variables (they are stored under a new key; the old ones stay in Vault for manual cleanup), and the deleted user's VDI containers are removed. Folder and entry `allowed_users` lists are site configuration and are not changed: a folder that named the email admits the new user too, so review them. The reuse is written to the audit log.
+
+On upgrade to 1.17.4, users deleted earlier are recorded as deleted when they left a VDI account or a session in the kept history.
+
+If you may want someone back, disable them rather than deleting them: a disabled user keeps their email, nobody else can take it, and enabling them again restores everything.
+
 ## Endpoint access control
 
 ### Session management

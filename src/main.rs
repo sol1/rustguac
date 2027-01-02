@@ -162,6 +162,11 @@ enum Command {
         /// Display name (replaced by the provider's name on login)
         #[arg(long, default_value = "")]
         name: String,
+        /// Create the user even though a user with this email was deleted.
+        /// They start fresh: a new VDI account, no credential variables.
+        /// Folders whose allowed_users list the email still admit it.
+        #[arg(long)]
+        reuse_deleted_identity: bool,
     },
 
     /// Forget the identity provider account a user is bound to, so their next
@@ -388,9 +393,12 @@ async fn main() {
             cmd_generate_cert(&hostname, &out_dir, &extra_sans);
         }
         Some(Command::ListUsers) => cmd_list_users(&database),
-        Some(Command::AddUser { email, role, name }) => {
-            cmd_add_user(&database, &email, &role, &name)
-        }
+        Some(Command::AddUser {
+            email,
+            role,
+            name,
+            reuse_deleted_identity,
+        }) => cmd_add_user(&database, &email, &role, &name, reuse_deleted_identity),
         Some(Command::ResetOidcSubject { email }) => cmd_reset_oidc_subject(&database, &email),
         Some(Command::SetRole { email, role }) => cmd_set_role(&database, &email, &role),
         Some(Command::DisableUser { email }) => cmd_disable_user(&database, &email),
@@ -889,7 +897,7 @@ fn cmd_list_users(database: &Db) {
     }
 }
 
-fn cmd_add_user(database: &Db, email: &str, role: &str, name: &str) {
+fn cmd_add_user(database: &Db, email: &str, role: &str, name: &str, reuse_deleted: bool) {
     let email = email.trim();
     let name = name.trim();
     require_role(database, role);
@@ -897,10 +905,32 @@ fn cmd_add_user(database: &Db, email: &str, role: &str, name: &str) {
         eprintln!("Invalid user: {msg}.");
         std::process::exit(1);
     }
-    match db::create_user(database, email, name, role) {
-        Ok(_) => {
+    match db::create_user_reusing(database, email, name, role, reuse_deleted) {
+        Ok((_, false)) => {
             println!("User '{}' added with role '{}'.", email, role);
             audit_cli(database, "add_user", email, Some(&format!("role={}", role)));
+        }
+        Ok((_, true)) => {
+            println!(
+                "User '{}' added with role '{}', reusing a deleted user's email. They start \
+                 with a new VDI account and no credential variables; folders and entries whose \
+                 allowed_users list this email still admit it, so review them.",
+                email, role
+            );
+            audit_cli(
+                database,
+                "add_user",
+                email,
+                Some(&format!("role={}; reused a deleted user's identity", role)),
+            );
+        }
+        Err(db::CreateUserError::Deleted) => {
+            eprintln!(
+                "A user with email '{}' was deleted. To create it again as a new identity, add \
+                 --reuse-deleted-identity.",
+                email
+            );
+            std::process::exit(1);
         }
         Err(db::CreateUserError::Exists) => {
             eprintln!(
@@ -987,6 +1017,11 @@ fn cmd_delete_user(database: &Db, email: &str) {
             println!(
                 "Any credential variables they saved are still in Vault under users/{key}; \
                  delete them there by hand if no other instance's user has this email."
+            );
+            println!(
+                "The email is recorded as deleted: creating it again needs \
+                 --reuse-deleted-identity (or reuse_deleted_identity from a full admin), and \
+                 starts a new identity."
             );
             audit_cli(database, "delete_user", email, None);
         }

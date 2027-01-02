@@ -561,6 +561,16 @@ pub async fn callback(
             );
             return Redirect::to("/?sso_error=account_mismatch").into_response();
         }
+        Ok(Ok(db::OidcLogin::Deleted)) => {
+            // audit 2027-01, P14: a recycled email would have inherited the
+            // deleted user's desktop, credential variables and folders.
+            tracing::warn!(
+                email = %email,
+                "OIDC login rejected: a user with this email was deleted; a full admin must \
+                 re-create it (see docs/roles-and-access-control.md, Deleting users)"
+            );
+            return Redirect::to("/?sso_error=no_account").into_response();
+        }
         Ok(Ok(db::OidcLogin::Ambiguous)) => {
             tracing::warn!(
                 email = %email,

@@ -400,8 +400,28 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
         CREATE TABLE IF NOT EXISTS migrations (
             name       TEXT PRIMARY KEY,
             applied_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+
+        -- Identities of deleted users (identity::key). Creating a user with
+        -- one again needs an explicit reuse by a full admin (audit 2027-01,
+        -- P14).
+        CREATE TABLE IF NOT EXISTS deleted_identities (
+            identity_key TEXT PRIMARY KEY,
+            email        TEXT NOT NULL,
+            deleted_at   TEXT NOT NULL DEFAULT (datetime('now'))
         );",
     )?;
+
+    // Migration: a user created by reusing a deleted identity gets a suffix
+    // on everything derived from their identity (VDI account and container
+    // owner, credential variable key), so nothing of the deleted user's is
+    // theirs. NULL for everyone else.
+    let has_identity_suffix: bool = conn
+        .prepare("SELECT identity_suffix FROM users LIMIT 0")
+        .is_ok();
+    if !has_identity_suffix {
+        conn.execute_batch("ALTER TABLE users ADD COLUMN identity_suffix TEXT")?;
+    }
 
     // Migration: add oidc_groups column if it doesn't exist
     let has_oidc_groups: bool = conn
@@ -483,6 +503,7 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
         tx.commit()?;
     }
     rekey_identities(&conn)?;
+    tombstone_earlier_deletions(&conn)?;
 
     Ok(Arc::new(Mutex::new(conn)))
 }
@@ -560,6 +581,96 @@ fn rekey_identities(conn: &Connection) -> rusqlite::Result<()> {
         );
     }
     Ok(())
+}
+
+/// The `migrations` name of `tombstone_earlier_deletions`.
+const TOMBSTONE_EARLIER_DELETIONS: &str = "tombstone-earlier-deletions";
+
+/// Once, on upgrade: record as deleted every email identity that has a VDI
+/// account or a session in the kept history but no user (and is not an
+/// admin API key name). Those are users deleted before deletions were
+/// recorded; their VDI desktop, home directory and credential variables
+/// are still there, and a user created with the same email would have
+/// been given them (audit 2027-01, P14).
+fn tombstone_earlier_deletions(conn: &Connection) -> rusqlite::Result<()> {
+    let done = conn
+        .query_row(
+            "SELECT 1 FROM migrations WHERE name = ?1",
+            params![TOMBSTONE_EARLIER_DELETIONS],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some();
+    if done {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT OR IGNORE INTO deleted_identities (identity_key, email)
+         SELECT identity_key(who), min(who) FROM (
+             SELECT owner AS who FROM vdi_accounts
+             UNION SELECT created_by FROM session_history
+         )
+         WHERE instr(who, '@') > 0
+           AND identity_key(who) NOT IN (SELECT identity_key(email) FROM users)
+           AND identity_key(who) NOT IN (SELECT identity_key(name) FROM admins)
+         GROUP BY identity_key(who)",
+        [],
+    )?;
+    tx.execute(
+        "INSERT INTO migrations (name) VALUES (?1)",
+        params![TOMBSTONE_EARLIER_DELETIONS],
+    )?;
+    tx.commit()
+}
+
+fn is_tombstoned(conn: &Connection, email: &str) -> rusqlite::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM deleted_identities WHERE identity_key = identity_key(?1)",
+            params![email],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
+/// What everything derived from `created_by`'s identity is keyed on: their
+/// identity key, plus `#<suffix>` for a user created by reusing a deleted
+/// identity (`users.identity_suffix`), so the deleted user's VDI account,
+/// container and credential variables are never theirs.
+pub fn identity_owner(db: &Db, created_by: &str) -> rusqlite::Result<String> {
+    let conn = db.lock().unwrap();
+    owner_of(&conn, created_by)
+}
+
+fn owner_of(conn: &Connection, created_by: &str) -> rusqlite::Result<String> {
+    let key = crate::identity::key(created_by);
+    Ok(match identity_suffix_of(conn, created_by)? {
+        Some(suffix) => format!("{key}#{suffix}"),
+        None => key,
+    })
+}
+
+/// The `identity_suffix` of the user `email` names (exact email first, then
+/// by identity key), if any.
+fn identity_suffix_of(conn: &Connection, email: &str) -> rusqlite::Result<Option<String>> {
+    let id = match find_user_for_email(conn, email)? {
+        EmailMatch::One(id, _) => id,
+        _ => return Ok(None),
+    };
+    conn.query_row(
+        "SELECT identity_suffix FROM users WHERE id = ?1",
+        params![id],
+        |row| row.get::<_, Option<String>>(0),
+    )
+    .map(|s| s.filter(|s| !s.is_empty()))
+}
+
+/// The `identity_suffix` of the user `email` names, if any.
+pub fn identity_suffix(db: &Db, email: &str) -> rusqlite::Result<Option<String>> {
+    let conn = db.lock().unwrap();
+    identity_suffix_of(&conn, email)
 }
 
 /// Create `legacy_cred_keys` holding every current user's id and old
@@ -1037,6 +1148,10 @@ pub enum OidcLogin {
     /// More than one user has this email in a different case, so it is not
     /// clear who is logging in. Nothing was changed.
     Ambiguous,
+    /// No user has this email, and its identity belongs to a deleted user,
+    /// so it is not created on login: an admin has to re-create it
+    /// (audit 2027-01, P14).
+    Deleted,
 }
 
 /// Which user an email names (`find_user_for_email`).
@@ -1139,6 +1254,9 @@ pub fn upsert_user(
             )?;
             id
         }
+        EmailMatch::None if create_if_missing && is_tombstoned(&conn, email)? => {
+            return Ok(OidcLogin::Deleted);
+        }
         EmailMatch::None if create_if_missing => {
             conn.execute(
                 "INSERT INTO users (email, name, oidc_subject, role, oidc_groups, last_login_at)
@@ -1157,6 +1275,9 @@ pub fn upsert_user(
 pub enum CreateUserError {
     /// A user with this email already exists, in any case.
     Exists,
+    /// The email's identity belongs to a deleted user; creating it again
+    /// needs `reuse_deleted` (audit 2027-01, P14).
+    Deleted,
     Db(rusqlite::Error),
 }
 
@@ -1170,6 +1291,7 @@ impl std::fmt::Display for CreateUserError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             CreateUserError::Exists => write!(f, "a user with that email already exists"),
+            CreateUserError::Deleted => write!(f, "a user with that email was deleted"),
             CreateUserError::Db(e) => write!(f, "{e}"),
         }
     }
@@ -1179,7 +1301,25 @@ impl std::fmt::Display for CreateUserError {
 /// creation is disabled. The OIDC subject, name and groups are filled in on
 /// first login. Refused if a user with the same email exists in any case,
 /// since logins match email ignoring case.
+#[cfg(test)]
 pub fn create_user(db: &Db, email: &str, name: &str, role: &str) -> Result<User, CreateUserError> {
+    create_user_reusing(db, email, name, role, false).map(|(user, _)| user)
+}
+
+/// `create_user`, for an email whose identity may belong to a deleted user
+/// (`deleted_identities`). Without `reuse_deleted` that is refused
+/// (`Deleted`). With it the user is created as a new identity: they get an
+/// `identity_suffix` (`r<id>`), so the deleted user's VDI account,
+/// container and credential variables are not theirs, and the identity is
+/// no longer recorded as deleted. Returns the user and whether a deleted
+/// identity was reused.
+pub fn create_user_reusing(
+    db: &Db,
+    email: &str,
+    name: &str,
+    role: &str,
+    reuse_deleted: bool,
+) -> Result<(User, bool), CreateUserError> {
     let conn = db.lock().unwrap();
     let taken: i64 = conn.query_row(
         "SELECT COUNT(*) FROM users WHERE identity_key(email) = identity_key(?1)",
@@ -1189,11 +1329,28 @@ pub fn create_user(db: &Db, email: &str, name: &str, role: &str) -> Result<User,
     if taken > 0 {
         return Err(CreateUserError::Exists);
     }
-    conn.execute(
+    let deleted = is_tombstoned(&conn, email)?;
+    if deleted && !reuse_deleted {
+        return Err(CreateUserError::Deleted);
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT INTO users (email, name, role) VALUES (?1, ?2, ?3)",
         params![email, name, role],
     )?;
-    Ok(user_by_id(&conn, conn.last_insert_rowid())?)
+    let id = tx.last_insert_rowid();
+    if deleted {
+        tx.execute(
+            "UPDATE users SET identity_suffix = ?2 WHERE id = ?1",
+            params![id, format!("r{id}")],
+        )?;
+        tx.execute(
+            "DELETE FROM deleted_identities WHERE identity_key = identity_key(?1)",
+            params![email],
+        )?;
+    }
+    tx.commit()?;
+    Ok((user_by_id(&conn, id)?, deleted))
 }
 
 /// Forget the OIDC subject a user is bound to, so their next login binds to
@@ -1416,6 +1573,16 @@ pub fn delete_user(db: &Db, email: &str) -> rusqlite::Result<bool> {
         params![email],
     )?;
     let changed = conn.execute("DELETE FROM users WHERE email = ?1", params![email])?;
+    if changed > 0 {
+        // audit 2027-01, P14: the identity is recorded as deleted, so it is
+        // not created again (by an admin, the CLI or an OIDC login) without
+        // a full admin choosing to reuse it, which starts it fresh.
+        conn.execute(
+            "INSERT OR REPLACE INTO deleted_identities (identity_key, email)
+             VALUES (identity_key(?1), ?1)",
+            params![email],
+        )?;
+    }
     Ok(changed > 0)
 }
 
@@ -2347,8 +2514,8 @@ pub fn vdi_account(
     created_by: &str,
     home_taken: impl Fn(&str) -> bool,
 ) -> rusqlite::Result<VdiAccount> {
-    let owner = vdi_owner_key(created_by);
     let conn = db.lock().unwrap();
+    let owner = owner_of(&conn, created_by)?;
     if let Some(found) = recorded_vdi_account(&conn, &owner)? {
         if !crate::vdi::is_reserved_account(&found.name) {
             return Ok(found);
@@ -2438,7 +2605,8 @@ fn account_recorded(conn: &Connection, name: &str) -> rusqlite::Result<bool> {
 /// The VDI account recorded for `created_by`, without recording one.
 pub fn find_vdi_account(db: &Db, created_by: &str) -> rusqlite::Result<Option<VdiAccount>> {
     let conn = db.lock().unwrap();
-    recorded_vdi_account(&conn, &vdi_owner_key(created_by))
+    let owner = owner_of(&conn, created_by)?;
+    recorded_vdi_account(&conn, &owner)
 }
 
 /// Whether a user may own a VDI account of this name: one is recorded
@@ -3596,6 +3764,130 @@ mod tests {
             list_favourites(&db, "\u{212A}ate@corp.com").unwrap().len(),
             1
         );
+    }
+
+    // audit 2027-01, P14: a re-created email (by an admin, or a recycled
+    // address logging in over OIDC with auto_create_users) inherited the
+    // deleted user's VDI desktop and credential variables.
+    #[test]
+    fn recreated_email_is_a_new_identity() {
+        let db = test_db();
+        create_user(&db, "boss@corp.com", "", "admin").unwrap();
+        assert_eq!(
+            vdi_account(&db, "boss@corp.com", |_| false).unwrap().name,
+            "boss"
+        );
+        assert!(delete_user(&db, "boss@corp.com").unwrap());
+
+        assert!(matches!(
+            create_user(&db, "boss@corp.com", "", "operator"),
+            Err(CreateUserError::Deleted)
+        ));
+        assert!(matches!(
+            upsert_user(
+                &db,
+                "Boss@corp.com",
+                "",
+                Some("sub-new"),
+                "viewer",
+                &[],
+                true
+            )
+            .unwrap(),
+            OidcLogin::Deleted
+        ));
+        // Without auto-create it is just no account.
+        assert!(matches!(
+            upsert_user(
+                &db,
+                "boss@corp.com",
+                "",
+                Some("sub-new"),
+                "viewer",
+                &[],
+                false
+            )
+            .unwrap(),
+            OidcLogin::NoAccount
+        ));
+        assert!(list_users(&db).unwrap().is_empty());
+
+        let (first, reused) =
+            create_user_reusing(&db, "boss@corp.com", "", "operator", true).unwrap();
+        assert!(reused);
+        let owner1 = identity_owner(&db, "boss@corp.com").unwrap();
+        assert_ne!(owner1, "boss@corp.com");
+        let vdi1 = vdi_account(&db, "boss@corp.com", |_| false).unwrap();
+        assert_ne!(vdi1.name, "boss");
+        // The identity is live again: a lookalike is refused as existing.
+        assert!(matches!(
+            create_user(&db, "BOSS@corp.com", "", "operator"),
+            Err(CreateUserError::Exists)
+        ));
+
+        // Deleted and reused again: a third identity.
+        assert!(delete_user(&db, "boss@corp.com").unwrap());
+        let (second, _) = create_user_reusing(&db, "boss@corp.com", "", "operator", true).unwrap();
+        assert_ne!(first.id, second.id);
+        assert_ne!(identity_owner(&db, "boss@corp.com").unwrap(), owner1);
+        assert_ne!(
+            vdi_account(&db, "boss@corp.com", |_| false).unwrap().name,
+            vdi1.name
+        );
+
+        // Reuse on an email nobody deleted is an ordinary create.
+        let (_, reused) = create_user_reusing(&db, "new@corp.com", "", "viewer", true).unwrap();
+        assert!(!reused);
+        assert_eq!(identity_owner(&db, "new@corp.com").unwrap(), "new@corp.com");
+    }
+
+    #[test]
+    fn deletions_before_tombstones_are_recorded_on_upgrade() {
+        let path = std::env::temp_dir().join(format!(
+            "rustguac-tomb-{}-{:?}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let db = init_db(&path).unwrap();
+            create_user(&db, "alive@corp.com", "", "viewer").unwrap();
+            add_admin(&db, "ops@corp.com", None, None).unwrap();
+            let conn = db.lock().unwrap();
+            // As an older version left them: a deleted user's VDI account
+            // and session, and no record of the deletion.
+            conn.execute_batch(
+                "INSERT INTO vdi_accounts (account, owner) VALUES ('gone', 'gone@corp.com');
+                 INSERT INTO vdi_accounts (account, owner) VALUES ('alive', 'alive@corp.com');
+                 INSERT INTO session_history (session_id, session_type, hostname, created_by, started_at)
+                     VALUES ('s1', 'ssh', 'h', 'Left@Corp.com', datetime('now'));
+                 INSERT INTO session_history (session_id, session_type, hostname, created_by, started_at)
+                     VALUES ('s2', 'ssh', 'h', 'ops@corp.com', datetime('now'));
+                 DELETE FROM migrations WHERE name = 'tombstone-earlier-deletions';
+                 DELETE FROM deleted_identities;",
+            )
+            .unwrap();
+        }
+        let db = init_db(&path).unwrap();
+        for gone in ["gone@corp.com", "left@corp.com"] {
+            assert!(
+                matches!(
+                    create_user(&db, gone, "", "viewer"),
+                    Err(CreateUserError::Deleted)
+                ),
+                "{gone}"
+            );
+        }
+        // Not a user's, not deleted: an admin API key name, a live user.
+        assert!(create_user(&db, "ops@corp.com", "", "viewer").is_ok());
+        assert!(matches!(
+            create_user(&db, "alive@corp.com", "", "viewer"),
+            Err(CreateUserError::Exists)
+        ));
+        drop(db);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]
