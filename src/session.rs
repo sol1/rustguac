@@ -4377,6 +4377,10 @@ mod tests {
             (Some("_apt"), None),
             (Some("systemd-network"), None),
             (Some("../etc"), None),
+            // audit 2027-01, F-P15
+            (Some("admin"), None),
+            (Some("0"), None),
+            (Some("1000"), None),
         ] {
             assert!(
                 check_vdi_account_fields(user, pass).is_err(),

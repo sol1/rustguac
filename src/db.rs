@@ -4161,6 +4161,12 @@ mod tests {
             "daemon@corp.com",
             "sshd@corp.com",
             "_apt@corp.com",
+            // audit 2027-01, F-P15: the admin group is root on Ubuntu, and
+            // an all-digit name reads as a numeric id (0 is root).
+            "admin@corp.com",
+            "Admin@corp.com",
+            "0@corp.com",
+            "1000@corp.com",
         ] {
             let a = vdi_account(&db, who, none).unwrap();
             assert!(
@@ -4181,6 +4187,11 @@ mod tests {
         let a = vdi_account(&db, "xrdp@corp.com", none).unwrap();
         assert_eq!(a.name, hashed_vdi_account("xrdp@corp.com", 8));
         assert_eq!(vdi_account(&db, "xrdp@corp.com", none).unwrap(), a);
+        // Digits among other characters are an ordinary name.
+        for name in ["a1000", "1000a", "user_1", "4dmin"] {
+            assert!(!crate::vdi::is_reserved_account(name), "{name}");
+        }
+        assert!(crate::vdi::is_reserved_account("ADMIN"));
     }
 
     #[test]

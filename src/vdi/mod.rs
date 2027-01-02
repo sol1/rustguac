@@ -50,6 +50,8 @@ pub const OWNER_LABEL: &str = "rustguac.owner";
 /// login (audit 2027-01, P15).
 const RESERVED_ACCOUNTS: &[&str] = &[
     "root",
+    // Ubuntu's sudoers gives the admin group root (`%admin ALL=(ALL) ALL`).
+    "admin",
     "daemon",
     "bin",
     "sys",
@@ -126,9 +128,13 @@ const RESERVED_ACCOUNTS: &[&str] = &[
 /// Whether a VDI account name is a system account or group name, which no
 /// VDI session may log in as: the names in `RESERVED_ACCOUNTS`, and every
 /// name starting with `systemd-`. Compared without regard to ASCII case.
+/// Also every all-digit name: tools such as chown, id and su take one for
+/// a numeric id, so `0` is root's (audit 2027-01, F-P15).
 pub fn is_reserved_account(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
-    name.starts_with("systemd-") || RESERVED_ACCOUNTS.contains(&name.as_str())
+    name.starts_with("systemd-")
+        || RESERVED_ACCOUNTS.contains(&name.as_str())
+        || (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// The owner of a container whose account is derived from the session
