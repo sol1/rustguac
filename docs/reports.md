@@ -15,6 +15,8 @@ The top of the reports page shows four summary metrics:
 
 A searchable, sortable table of all past and current sessions. Each row includes the user who created the session, the connections entry and folder (if applicable), session type (SSH, RDP, VNC, Web), hostname, start time, duration, status, and a link to the recording if one exists.
 
+A session stays open in the history until its last participant leaves, including share-link and shadow joiners who stay after the owner has gone, and its duration runs from the owner's first connection to then. `joiners` in `/api/reports/sessions` (and the **Joiners** CSV column) counts how many times someone joined the session through a share link or a shadow token, view-only joins included. Recordings made for those joiners are described in [Security: shared sessions](security.md#shared-sessions).
+
 The table supports:
 
 - **Text filter** -- type in the filter box to narrow results across all visible columns
@@ -25,7 +27,7 @@ The table supports:
 
 Click the **Export CSV** button next to the filter input to download the full session history as a CSV file. The export respects the same filters available via the API (user, entry, type, date range) and returns all matching rows (up to 100,000).
 
-The CSV columns are: Session ID, Type, Hostname, Username, User, Entry, Folder, Started, Ended, Duration (secs), Status, Recording.
+The CSV columns are: Session ID, Type, Hostname, Username, User, Entry, Folder, Started, Ended, Duration (secs), Status, Recording, Joiners.
 
 ## Leaderboards
 

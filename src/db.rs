@@ -416,6 +416,17 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
     // on everything derived from their identity (VDI account and container
     // owner, credential variable key), so nothing of the deleted user's is
     // theirs. NULL for everyone else.
+    // Migration: how many share-link or shadow joiners a session had
+    // (audit 2027-01, P19).
+    let has_joiners: bool = conn
+        .prepare("SELECT joiners FROM session_history LIMIT 0")
+        .is_ok();
+    if !has_joiners {
+        conn.execute_batch(
+            "ALTER TABLE session_history ADD COLUMN joiners INTEGER NOT NULL DEFAULT 0",
+        )?;
+    }
+
     let has_identity_suffix: bool = conn
         .prepare("SELECT identity_suffix FROM users LIMIT 0")
         .is_ok();
@@ -2260,6 +2271,17 @@ pub fn end_session_history(
     Ok(())
 }
 
+/// Count one more joiner (share link or shadow) in a live session's row.
+pub fn note_session_joiner(db: &Db, session_id: &str) -> rusqlite::Result<()> {
+    let conn = db.lock().unwrap();
+    conn.execute(
+        "UPDATE session_history SET joiners = joiners + 1
+         WHERE session_id = ?1 AND ended_at IS NULL",
+        params![session_id],
+    )?;
+    Ok(())
+}
+
 /// Query session history with optional filters. Returns JSON-ready rows.
 #[allow(clippy::too_many_arguments)]
 pub fn query_session_history(
@@ -2324,7 +2346,7 @@ pub fn query_session_history(
     let query_sql = format!(
         "SELECT session_id, session_type, hostname, port, username, created_by,
                 address_book_entry, address_book_folder, entry_display_name,
-                started_at, ended_at, duration_secs, recording_file, status
+                started_at, ended_at, duration_secs, recording_file, status, joiners
          FROM session_history WHERE {} ORDER BY started_at DESC LIMIT ?{} OFFSET ?{}",
         where_clause,
         idx,
@@ -2351,6 +2373,7 @@ pub fn query_session_history(
                 "duration_secs": row.get::<_, Option<i64>>(11)?,
                 "recording_file": row.get::<_, Option<String>>(12)?,
                 "status": row.get::<_, String>(13)?,
+                "joiners": row.get::<_, i64>(14)?,
             }))
         })?
         .filter_map(|r| r.ok())

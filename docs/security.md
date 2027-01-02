@@ -267,6 +267,17 @@ Additionally, user API token operations are logged to a persistent `token_audit_
 - **Session ownership** — non-admin users can only terminate their own sessions. Only the user who created a session can make its first (owner) connection; admins cannot claim another user's pending session, and watch live sessions through shadow tokens instead
 - **Share tokens** — each shareable session has two share URLs, one view-only and one with keyboard and mouse control, valid until the session ends. View-only is enforced by guacd, which ignores input from a view-only participant
 
+### Shared sessions
+
+A session keeps running while anyone is still connected to it. When the owner leaves, a participant who joined through a share link or a shadow token can carry on, so everything a joiner does is recorded too:
+
+- The owner's connection is recorded in `<session id>.guac`, as before.
+- A joiner with keyboard and mouse control (the collaborative share link, or a shadow token) gets a recording of their own, `<session id>.<n>.guac`, written for as long as they are connected and numbered in the order they joined. It starts with the whole screen as it was when they joined, so it plays back on its own. Its `.meta` names the joiner (`share link from <address>` or `shadow by <admin> from <address>`), and the recordings list returns that as `joiner`. The owner is still the recording's `user`.
+- A view-only joiner is not recorded separately: guacd ignores their input, so they cannot change the session.
+- The session history row stays open until the last participant leaves, and counts the joiners (see [Reports](reports.md#session-history)).
+
+Joiner recordings follow the same `[recording]` settings and rotation as the owner's, and are never rotated away while they are being written. To stop a session outliving its owner, end it from **Active Sessions** (or `DELETE /api/sessions/:id`), which disconnects every participant.
+
 ## Clipboard control
 
 Clipboard copy (server → client) and paste (client → server) can be independently disabled per connections entry. This uses guacd's native `disable-copy` and `disable-paste` parameters, which work for all session types (SSH, RDP, VNC, and web browser sessions).

@@ -104,6 +104,8 @@ sha2 = "0.11"
 
 [dev-dependencies]
 assert_cmd = "2.2.2"
+# WebSocket client for proxy tests. Already in the tree through axum's ws.
+tokio-tungstenite = "0.29"
 # Integration tests read the SQLite the CLI wrote. Already a runtime
 # dependency, so this adds nothing new to the tree.
 rusqlite = { version = "0.44", features = ["bundled"] }

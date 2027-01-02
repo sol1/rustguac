@@ -36,6 +36,11 @@ pub struct RecordingMeta {
     /// Name of the entry protocol the session used (#296).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub protocol: Option<String>,
+    /// For a joiner's recording (`<id>.<n>.guac`): who joined, such as
+    /// "share link" or "shadow by admin@example.com". `user` is still the
+    /// session's owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joiner: Option<String>,
 }
 
 /// Get the disk usage percentage for the filesystem containing `path`.

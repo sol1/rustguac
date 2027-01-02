@@ -172,6 +172,9 @@ async fn handle_ws(
     } else {
         None
     };
+    // For a joiner: who they are (for the recording's .meta) and whether
+    // their join is read-only.
+    let mut joiner: Option<(String, bool)> = None;
     let (guacd_stream, cancel) = if let Some((stream, cancel)) = owned {
         let identity_str = identity_name.as_deref().unwrap_or("unknown");
         tracing::info!(session_id = %session_id, client_ip = %client_addr, identity = %identity_str, "Session owner connected");
@@ -234,9 +237,15 @@ async fn handle_ws(
         }
 
         let read_only = validation.is_read_only();
+        let who = match &validation {
+            ShareTokenValidation::Shadow { issued_by, .. } => format!("shadow by {issued_by}"),
+            _ => "share link".to_string(),
+        };
         match manager.join_session(session_id, read_only).await {
             Ok((stream, cancel)) => {
-                tracing::info!(session_id = %session_id, client_ip = %client_addr, read_only, "Viewer connected via share token");
+                tracing::info!(session_id = %session_id, client_ip = %client_addr, read_only, joiner = %who, "Viewer connected via share token");
+                manager.note_joiner(session_id);
+                joiner = Some((format!("{who} from {client_addr}"), read_only));
                 (stream, cancel)
             }
             Err(e) => {
@@ -248,12 +257,25 @@ async fn handle_ws(
 
     tracing::info!(session_id = %session_id, client_ip = %client_addr, "Starting proxy");
 
-    // Set up recording file (only for owner connections, and only if recording is enabled)
+    // Set up the recording file, if recording is enabled: the owner's first
+    // connection writes `<id>.guac`; a joiner with control (share link or
+    // shadow, not read-only) writes its own `<id>.<n>.guac`, since it can
+    // keep the session running after the owner leaves (audit 2027-01, P19).
+    // A read-only joiner's input is ignored by guacd, so it adds nothing.
     let is_recording_enabled = manager.is_recording_enabled(session_id).await;
-    let recording_path = manager
+    let owner_recording = manager
         .recording_path()
         .join(format!("{}.guac", session_id));
-    let recording_file = if is_recording_enabled && !recording_path.exists() {
+    let joiner_recording = match &joiner {
+        Some((_, false)) if is_recording_enabled => {
+            manager.begin_joiner_recording(session_id).await
+        }
+        _ => None,
+    };
+    let recording_path = joiner_recording.clone().unwrap_or(owner_recording);
+    let recording_file = if is_recording_enabled
+        && (joiner_recording.is_some() || (joiner.is_none() && !recording_path.exists()))
+    {
         match tokio::fs::File::create(&recording_path).await {
             Ok(f) => {
                 // Set restrictive permissions on recording file
@@ -289,6 +311,7 @@ async fn handle_ws(
                         protocol: session_info
                             .as_ref()
                             .and_then(|s| s.address_book_protocol.clone()),
+                        joiner: joiner.as_ref().map(|(who, _)| who.clone()),
                     };
                     if let Err(e) = crate::recording::write_meta(&recording_path, &meta) {
                         tracing::warn!(session_id = %session_id, error = %e, "Failed to write recording .meta");
@@ -303,7 +326,7 @@ async fn handle_ws(
             }
         }
     } else {
-        None // Viewer connections don't record, or recording is disabled
+        None // A reconnect or read-only viewer, or recording is disabled
     };
 
     // Run the bidirectional proxy
@@ -315,6 +338,9 @@ async fn handle_ws(
     let server_disconnected = proxy_outcome.server_disconnected;
     let proxy_result = proxy_outcome.result;
 
+    if let Some(ref path) = joiner_recording {
+        manager.end_joiner_recording(session_id, path).await;
+    }
     manager.disconnect_viewer(session_id).await;
 
     // Log termination direction and timing
@@ -404,16 +430,21 @@ async fn handle_ws(
         }
     }
 
-    // Record session end in history
-    manager.end_session_history(
-        session_id,
-        status_str,
-        elapsed.as_secs(),
-        is_recording_enabled,
-    );
+    // Record the session's end in its history once the last participant
+    // has left (or it failed), with its whole duration. A participant
+    // leaving while others stay used to end the row then, leaving it
+    // "active" with the first leaver's time (audit 2027-01, P19).
+    if status_str != "active" {
+        let duration = manager
+            .connected_secs(session_id)
+            .await
+            .unwrap_or(elapsed.as_secs());
+        manager.end_session_history(session_id, status_str, duration, is_recording_enabled);
+    }
 
-    // Per-entry recording rotation (after session ends, recording file is complete)
-    if is_recording_enabled {
+    // Per-entry recording rotation, once nobody is connected any more, so no
+    // recording of this session is still being written.
+    if is_recording_enabled && status_str != "active" {
         if let Some((Some(entry_key), Some(max_recs))) =
             manager.get_recording_meta(session_id).await
         {
@@ -938,5 +969,209 @@ mod tests {
             "https://console.example.com.attacker.io",
             "console.example.com"
         ));
+    }
+}
+
+/// A share-link joiner keeps a session running after its owner leaves; what
+/// it does from then on must be recorded and the session history must stay
+/// open until the last participant leaves (audit 2027-01, P19). Runs the
+/// real WebSocket route against a fake guacd.
+#[cfg(test)]
+mod joiner_tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::{TcpListener, TcpStream};
+
+    /// Read one instruction (up to `;`) from a guacd client.
+    async fn read_instruction(s: &mut TcpStream) -> String {
+        let mut out = Vec::new();
+        let mut b = [0u8; 1];
+        loop {
+            s.read_exact(&mut b).await.unwrap();
+            out.push(b[0]);
+            if b[0] == b';' {
+                return String::from_utf8(out).unwrap();
+            }
+        }
+    }
+
+    /// A guacd that accepts a connection or a join, answers the handshake,
+    /// then writes whatever the test sends to every connected user.
+    async fn fake_guacd() -> (String, tokio::sync::broadcast::Sender<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let (tx, _) = tokio::sync::broadcast::channel::<String>(64);
+        let tx2 = tx.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut s, _) = listener.accept().await.unwrap();
+                let mut rx = tx2.subscribe();
+                tokio::spawn(async move {
+                    let select = read_instruction(&mut s).await;
+                    assert!(select.starts_with("6.select,"), "{select}");
+                    s.write_all(b"4.args,13.VERSION_1_5_0,8.hostname,9.read-only;")
+                        .await
+                        .unwrap();
+                    while !read_instruction(&mut s).await.starts_with("7.connect,") {}
+                    s.write_all(b"5.ready,5.$conn;").await.unwrap();
+                    let (mut r, mut w) = s.into_split();
+                    // Drain what the user sends.
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 4096];
+                        while matches!(r.read(&mut buf).await, Ok(n) if n > 0) {}
+                    });
+                    while let Ok(msg) = rx.recv().await {
+                        if w.write_all(msg.as_bytes()).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        (addr, tx)
+    }
+
+    async fn wait_for(mut cond: impl AsyncFnMut() -> bool) {
+        for _ in 0..300 {
+            if cond().await {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("timed out");
+    }
+
+    fn history(db: &Db, id: Uuid) -> (Option<String>, String, i64) {
+        db.lock()
+            .unwrap()
+            .query_row(
+                "SELECT ended_at, status, joiners FROM session_history WHERE session_id = ?1",
+                [id.to_string()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_joiner_after_the_owner_leaves_is_recorded() {
+        let (guacd_addr, guacd) = fake_guacd().await;
+        let db = crate::db::init_db(std::path::Path::new(":memory:")).unwrap();
+        let mut config = crate::config::Config {
+            guacd_addr,
+            ..Default::default()
+        };
+        let rec = std::env::temp_dir().join(format!("rustguac-p19-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&rec).unwrap();
+        config.recording_path = rec.clone();
+        let manager = Arc::new(SessionManager::new_with_db(config, None, db.clone()));
+        let info = manager
+            .create_session(
+                serde_json::from_value(json!({
+                    "session_type": "ssh",
+                    "hostname": "127.0.0.1",
+                    "username": "pete",
+                    "generate_keypair": true,
+                    "enable_recording": true,
+                    "allow_sharing": true,
+                }))
+                .unwrap(),
+                "pete@corp.test".into(),
+            )
+            .await
+            .unwrap();
+        let id = info.session_id;
+        let token = info
+            .share_url
+            .as_deref()
+            .and_then(|u| u.split("token=").nth(1))
+            .unwrap()
+            .to_string();
+
+        let owner = AuthIdentity::User {
+            email: "pete@corp.test".into(),
+            role: "poweruser".into(),
+            groups: Vec::new(),
+            roles: vec!["poweruser".into()],
+            perms: crate::perms::role_perms("poweruser"),
+        };
+        let app = axum::Router::new()
+            .route("/ws/{session_id}", axum::routing::get(ws_handler))
+            .with_state(manager.clone())
+            .layer(Extension(owner))
+            .layer(Extension(db.clone()));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let web = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .await
+            .unwrap();
+        });
+
+        let (mut owner_ws, _) = tokio_tungstenite::connect_async(format!("ws://{web}/ws/{id}"))
+            .await
+            .unwrap();
+        let m = manager.clone();
+        wait_for(async || {
+            m.get_session(id)
+                .await
+                .is_some_and(|s| s.active_connections == 1)
+        })
+        .await;
+        let (mut joiner_ws, _) =
+            tokio_tungstenite::connect_async(format!("ws://{web}/ws/{id}?token={token}"))
+                .await
+                .unwrap();
+        wait_for(async || {
+            m.get_session(id)
+                .await
+                .is_some_and(|s| s.active_connections == 2)
+        })
+        .await;
+        guacd.send("5.print,10.BOTH_THERE;".into()).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+
+        owner_ws.close(None).await.unwrap();
+        wait_for(async || {
+            m.get_session(id)
+                .await
+                .is_some_and(|s| s.active_connections == 1)
+        })
+        .await;
+        // The joiner keeps the session going: history still open.
+        let (ended, _, joiners) = history(&db, id);
+        assert_eq!(
+            ended, None,
+            "history ended while a joiner was still connected"
+        );
+        assert_eq!(joiners, 1);
+
+        guacd.send("5.print,11.JOINER_WORK;".into()).unwrap();
+        let joined_file = rec.join(format!("{id}.1.guac"));
+        wait_for(async || {
+            std::fs::read_to_string(&joined_file).is_ok_and(|s| s.contains("JOINER_WORK"))
+        })
+        .await;
+        let owner_file = std::fs::read_to_string(rec.join(format!("{id}.guac"))).unwrap();
+        assert!(owner_file.contains("BOTH_THERE"));
+        let meta = crate::recording::read_meta(&joined_file).unwrap();
+        assert!(meta.joiner.unwrap().starts_with("share link"));
+        assert_eq!(meta.user.as_deref(), Some("pete@corp.test"));
+        assert!(manager
+            .active_recording_paths()
+            .await
+            .contains(&joined_file));
+
+        joiner_ws.close(None).await.unwrap();
+        wait_for(async || history(&db, id).0.is_some()).await;
+        let (_, status, _) = history(&db, id);
+        assert_eq!(status, "completed");
+        assert!(!manager
+            .active_recording_paths()
+            .await
+            .contains(&joined_file));
+        let _ = std::fs::remove_dir_all(&rec);
     }
 }

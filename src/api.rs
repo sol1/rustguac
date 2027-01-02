@@ -1446,6 +1446,9 @@ pub async fn list_recordings(
                 if let Some(ref p) = sidecar.protocol {
                     rec["protocol"] = json!(p);
                 }
+                if let Some(ref j) = sidecar.joiner {
+                    rec["joiner"] = json!(j);
+                }
             }
             if let Some(ref conv) = mp4 {
                 rec["mp4"] = mp4_state_json(&conv.state(&name))["state"].clone();
@@ -1738,7 +1741,7 @@ pub async fn report_sessions_csv(
         0,
     ) {
         Ok((rows, _total)) => {
-            let mut csv = String::from("Session ID,Type,Hostname,Username,User,Entry,Folder,Started (UTC),Ended (UTC),Duration (secs),Status,Recording\n");
+            let mut csv = String::from("Session ID,Type,Hostname,Username,User,Entry,Folder,Started (UTC),Ended (UTC),Duration (secs),Status,Recording,Joiners\n");
             for row in &rows {
                 let fields = [
                     row["session_id"].as_str().unwrap_or(""),
@@ -1775,6 +1778,9 @@ pub async fn report_sessions_csv(
                 // recording
                 csv.push(',');
                 csv_escape_into(&mut csv, row["recording_file"].as_str().unwrap_or(""));
+                // share-link and shadow joiners (audit 2027-01, P19)
+                csv.push(',');
+                csv.push_str(&row["joiners"].as_i64().unwrap_or(0).to_string());
                 csv.push('\n');
             }
             Response::builder()

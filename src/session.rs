@@ -600,6 +600,14 @@ pub struct Session {
     pub printing_enabled: bool,
     /// Browser delivery method, set only when printer redirection is enabled.
     pub printing_method: Option<crate::config::RdpPrintingMethod>,
+    /// When the owner first connected (the session became Active). The
+    /// session history's duration counts from here to the last participant
+    /// leaving.
+    pub first_connected: Option<std::time::Instant>,
+    /// How many joiner recordings this session has started (numbers them).
+    pub joiner_recordings: u32,
+    /// Joiner recordings being written now; rotation must not delete them.
+    pub live_recordings: Vec<std::path::PathBuf>,
 }
 
 /// A short-lived viewer token issued by an admin to shadow an active session.
@@ -3030,6 +3038,9 @@ impl SessionManager {
             file_manager_enabled,
             printing_enabled,
             printing_method,
+            first_connected: None,
+            joiner_recordings: 0,
+            live_recordings: Vec::new(),
         };
 
         let info = session.info();
@@ -3201,6 +3212,7 @@ impl SessionManager {
         let cancel = session.cancel.clone();
         session.status = SessionStatus::Active;
         session.active_connections += 1;
+        session.first_connected = Some(std::time::Instant::now());
         tracing::info!(session_id = %id, "Session now active (owner connected)");
         Some((stream, cancel))
     }
@@ -3537,10 +3549,60 @@ impl SessionManager {
     pub async fn active_recording_paths(&self) -> std::collections::HashSet<std::path::PathBuf> {
         let dir = self.recording_path();
         let sessions = self.sessions.read().await;
-        sessions
+        let mut paths: std::collections::HashSet<_> = sessions
             .keys()
             .map(|id| dir.join(format!("{}.guac", id)))
-            .collect()
+            .collect();
+        for session in sessions.values() {
+            paths.extend(session.lock().await.live_recordings.iter().cloned());
+        }
+        paths
+    }
+
+    /// Start a recording for a share-link or shadow joiner with control of
+    /// session `id`: `<id>.<n>.guac` beside the owner's `<id>.guac`, kept
+    /// from rotation until `end_joiner_recording`. A joiner keeps a session
+    /// running after its owner leaves, and the owner's recording ends with
+    /// the owner's connection, so without this what a joiner did was never
+    /// recorded (audit 2027-01, P19). guacd sends a joining user the whole
+    /// display first, so the file plays back on its own.
+    pub async fn begin_joiner_recording(&self, id: Uuid) -> Option<std::path::PathBuf> {
+        let sessions = self.sessions.read().await;
+        let mut session = sessions.get(&id)?.lock().await;
+        if !session.recording_enabled {
+            return None;
+        }
+        session.joiner_recordings += 1;
+        let path = self
+            .recording_path()
+            .join(format!("{}.{}.guac", id, session.joiner_recordings));
+        session.live_recordings.push(path.clone());
+        Some(path)
+    }
+
+    /// The joiner recording at `path` is closed.
+    pub async fn end_joiner_recording(&self, id: Uuid, path: &std::path::Path) {
+        let sessions = self.sessions.read().await;
+        if let Some(session) = sessions.get(&id) {
+            session.lock().await.live_recordings.retain(|p| p != path);
+        }
+    }
+
+    /// Count a joiner (share link or shadow, read-only included) in the
+    /// session's history row.
+    pub fn note_joiner(&self, id: Uuid) {
+        if let Some(ref db) = self.db {
+            if let Err(e) = crate::db::note_session_joiner(db, &id.to_string()) {
+                tracing::warn!(session_id = %id, error = %e, "Failed to count a joiner in session history");
+            }
+        }
+    }
+
+    /// Seconds since the owner first connected, for the session history.
+    pub async fn connected_secs(&self, id: Uuid) -> Option<u64> {
+        let sessions = self.sessions.read().await;
+        let session = sessions.get(&id)?.lock().await;
+        session.first_connected.map(|t| t.elapsed().as_secs())
     }
 
     /// Path to the thumbnails directory (under recording_path).
@@ -4757,6 +4819,9 @@ mod tests {
             file_manager_enabled: true,
             printing_enabled: false,
             printing_method: None,
+            first_connected: None,
+            joiner_recordings: 0,
+            live_recordings: Vec::new(),
         }
     }
 
