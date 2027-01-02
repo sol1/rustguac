@@ -597,12 +597,25 @@ fn rekey_identities(conn: &Connection) -> rusqlite::Result<()> {
 /// The `migrations` name of `tombstone_earlier_deletions`.
 const TOMBSTONE_EARLIER_DELETIONS: &str = "tombstone-earlier-deletions";
 
-/// Once, on upgrade: record as deleted every email identity that has a VDI
-/// account or a session in the kept history but no user (and is not an
-/// admin API key name). Those are users deleted before deletions were
-/// recorded; their VDI desktop, home directory and credential variables
-/// are still there, and a user created with the same email would have
-/// been given them (audit 2027-01, P14).
+/// Once, on upgrade: record as deleted every email whose deletion the audit
+/// logs kept (the admin audit log's `user.delete`, from the Admin page and
+/// `DELETE /api/users/:email`; the CLI audit log's `delete_user`, from
+/// `rustguac delete-user`) and that no user has now. Their VDI desktop,
+/// home directory and credential variables are still there, and a user
+/// created with the same email would have been given them (audit 2027-01,
+/// P14).
+///
+/// Only real deletions count. An email with a VDI account or kept sessions
+/// but no user row is not necessarily a deleted user: `POST /api/sessions`
+/// with `owner` opens sessions (VDI ones included) for people who never
+/// signed in, and they must keep their desktop (audit 2027-01, S2).
+///
+/// A deletion the logs don't have leaves no tombstone: one made through the
+/// API before 1.14.0 or the CLI before 1.10.0 (neither was logged then), or
+/// one older than the logs' 90-day retention. Such an email is treated as
+/// never deleted, as it was before this migration: a user created with it
+/// again gets what is still keyed on it. docs/roles-and-access-control.md
+/// (Deleting users) tells admins to check for those.
 fn tombstone_earlier_deletions(conn: &Connection) -> rusqlite::Result<()> {
     let done = conn
         .query_row(
@@ -617,14 +630,15 @@ fn tombstone_earlier_deletions(conn: &Connection) -> rusqlite::Result<()> {
     }
     let tx = conn.unchecked_transaction()?;
     tx.execute(
-        "INSERT OR IGNORE INTO deleted_identities (identity_key, email)
-         SELECT identity_key(who), min(who) FROM (
-             SELECT owner AS who FROM vdi_accounts
-             UNION SELECT created_by FROM session_history
+        "INSERT OR IGNORE INTO deleted_identities (identity_key, email, deleted_at)
+         SELECT identity_key(who), min(who), max(at) FROM (
+             SELECT target AS who, created_at AS at FROM admin_audit_log
+              WHERE action = 'user.delete'
+             UNION ALL
+             SELECT target, created_at FROM cli_audit_log WHERE action = 'delete_user'
          )
-         WHERE instr(who, '@') > 0
+         WHERE who IS NOT NULL AND who <> ''
            AND identity_key(who) NOT IN (SELECT identity_key(email) FROM users)
-           AND identity_key(who) NOT IN (SELECT identity_key(name) FROM admins)
          GROUP BY identity_key(who)",
         [],
     )?;
@@ -3864,6 +3878,9 @@ mod tests {
         assert_eq!(identity_owner(&db, "new@corp.com").unwrap(), "new@corp.com");
     }
 
+    // audit 2027-01, P14 and S2: tombstones on upgrade come from the
+    // deletions the audit logs recorded, never from an email that merely
+    // has a VDI account or sessions but no user.
     #[test]
     fn deletions_before_tombstones_are_recorded_on_upgrade() {
         let path = std::env::temp_dir().join(format!(
@@ -3877,19 +3894,34 @@ mod tests {
         {
             let db = init_db(&path).unwrap();
             create_user(&db, "alive@corp.com", "", "viewer").unwrap();
-            add_admin(&db, "ops@corp.com", None, None).unwrap();
+            create_user(&db, "back@corp.com", "", "viewer").unwrap();
             let conn = db.lock().unwrap();
-            // As an older version left them: a deleted user's VDI account
-            // and session, and no record of the deletion.
+            // As v1.17.3 left them: deletions in the audit logs and no
+            // tombstones. `back` was deleted and then created again.
             conn.execute_batch(
-                "INSERT INTO vdi_accounts (account, owner) VALUES ('gone', 'gone@corp.com');
-                 INSERT INTO vdi_accounts (account, owner) VALUES ('alive', 'alive@corp.com');
-                 INSERT INTO session_history (session_id, session_type, hostname, created_by, started_at)
-                     VALUES ('s1', 'ssh', 'h', 'Left@Corp.com', datetime('now'));
-                 INSERT INTO session_history (session_id, session_type, hostname, created_by, started_at)
-                     VALUES ('s2', 'ssh', 'h', 'ops@corp.com', datetime('now'));
+                "INSERT INTO admin_audit_log (actor, action, target)
+                     VALUES ('admin@corp.com', 'user.delete', 'Gone@Corp.com');
+                 INSERT INTO cli_audit_log (os_user, action, target)
+                     VALUES ('root', 'delete_user', 'left@corp.com');
+                 INSERT INTO admin_audit_log (actor, action, target)
+                     VALUES ('admin@corp.com', 'user.delete', 'back@corp.com');
+                 INSERT INTO admin_audit_log (actor, action, target)
+                     VALUES ('admin@corp.com', 'user.create', 'made@corp.com');
+                 INSERT INTO cli_audit_log (os_user, action, target)
+                     VALUES ('root', 'delete_admin', 'key@corp.com');
                  DELETE FROM migrations WHERE name = 'tombstone-earlier-deletions';
                  DELETE FROM deleted_identities;",
+            )
+            .unwrap();
+            // Someone a backend opened sessions for with `owner`, who never
+            // signed in: a VDI account and sessions, no user row, never
+            // deleted.
+            conn.execute_batch(
+                "INSERT INTO vdi_accounts (account, owner) VALUES ('kiosk', 'kiosk@corp.com');
+                 INSERT INTO session_history (session_id, session_type, hostname, created_by, started_at)
+                     VALUES ('s1', 'vdi', 'h', 'kiosk@corp.com', datetime('now'));
+                 INSERT INTO session_history (session_id, session_type, hostname, created_by, started_at)
+                     VALUES ('s2', 'ssh', 'h', 'headless@corp.com', datetime('now'));",
             )
             .unwrap();
         }
@@ -3903,8 +3935,26 @@ mod tests {
                 "{gone}"
             );
         }
-        // Not a user's, not deleted: an admin API key name, a live user.
-        assert!(create_user(&db, "ops@corp.com", "", "viewer").is_ok());
+        // Never deleted: sessions and a VDI account alone are not a
+        // deletion, nor are other actions.
+        for kept in [
+            "kiosk@corp.com",
+            "headless@corp.com",
+            "made@corp.com",
+            "key@corp.com",
+        ] {
+            assert!(!is_tombstoned(&db.lock().unwrap(), kept).unwrap(), "{kept}");
+        }
+        // The headless owner keeps their desktop.
+        assert_eq!(
+            find_vdi_account(&db, "kiosk@corp.com")
+                .unwrap()
+                .unwrap()
+                .name,
+            "kiosk"
+        );
+        // A user there now is not deleted.
+        assert!(!is_tombstoned(&db.lock().unwrap(), "back@corp.com").unwrap());
         assert!(matches!(
             create_user(&db, "alive@corp.com", "", "viewer"),
             Err(CreateUserError::Exists)
