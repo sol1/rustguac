@@ -468,9 +468,30 @@ pub struct VdiConfig {
     /// Containers are kept running for reconnection. Set to 0 for immediate removal.
     #[serde(default = "default_idle_timeout_mins")]
     pub idle_timeout_mins: u64,
-    /// Allowed Docker images (exact match). Empty = allow all.
+    /// Allowed Docker images (exact match). Empty = allow all for entries
+    /// and admins. A non-admin ad-hoc session may pick only an image from
+    /// this list, or gets `default_image`.
     #[serde(default)]
     pub allowed_images: Vec<String>,
+    /// The image for an ad-hoc VDI session that names none from
+    /// `allowed_images`, and for an entry without `container_image`.
+    /// Unset = non-admin ad-hoc VDI needs `allowed_images` (audit 2027-01,
+    /// P16).
+    #[serde(default)]
+    pub default_image: Option<String>,
+    /// Maximum number of processes and threads in a VDI container.
+    /// Default: 4096. 0 = no limit.
+    #[serde(default = "default_vdi_pids_limit")]
+    pub pids_limit: i64,
+    /// Start VDI containers with `no-new-privileges`, so a set-user-ID
+    /// program (such as `sudo`) cannot gain privileges inside. Default: true.
+    /// Set false for an image whose desktop users need `sudo`.
+    #[serde(default = "default_true")]
+    pub no_new_privileges: bool,
+    /// Extra Linux capabilities for VDI containers, on top of the small set
+    /// an xrdp desktop needs (see docs/vdi.md, Container hardening).
+    #[serde(default)]
+    pub cap_add: Vec<String>,
     /// Base directory for persistent user home directories.
     /// Each user gets `{home_base}/{username}` mounted as `/home/{username}` in the container.
     /// Unset = no persistent storage (ephemeral home dirs).
@@ -484,6 +505,10 @@ fn default_docker_socket() -> String {
 
 fn default_ready_timeout_secs() -> u64 {
     30
+}
+
+fn default_vdi_pids_limit() -> i64 {
+    4096
 }
 
 fn default_container_hook_timeout_secs() -> u64 {

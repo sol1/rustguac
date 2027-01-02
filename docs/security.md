@@ -116,6 +116,7 @@ Web sessions in container mode are checked by rustguac's proxy for every connect
 A session a poweruser creates from their own request (**Connect to a host** (beside the search box on every page), `POST /api/addressbook/adhoc/connect`, `POST /api/sessions`, or `GET /api/connect` without an entry) is not a connection entry, so it gets none of an entry's trust. Besides the allowlist checks above, which cover every target the entry editor can name, SPICE, Proxmox VE and jump hosts included:
 
 - Settings an admin makes on an entry are ignored when a poweruser sends them: recording attribution and rotation (`address_book_entry`, `max_recordings`), typescript recording, sharing, Wake-on-LAN, a Kerberos credential cache path on the rustguac host, a Kerberos KDC URL (`kdc_url`), a SPICE proxy (`spice_proxy`), and a fixed VDI account (`container_username` / `container_password`). guacd connects to a KDC or SPICE proxy itself and no allowlist covers them, so only an entry or an admin may name one, and even then not `127.0.0.2`. A VDI session always runs in the caller's own container, with the caller's own home directory.
+- A VDI session takes no environment variables from the caller, and its image is one from `[vdi] allowed_images` or else `[vdi] default_image`, never any image the caller names (see [Ad-hoc VDI sessions](vdi.md#ad-hoc-vdi-sessions)).
 - Site-wide recording cannot be switched off for the session, and a drive disabled in `[drive]` cannot be switched on.
 - VDI CPU, memory and idle timeout are capped at the `[vdi]` defaults.
 

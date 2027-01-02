@@ -44,7 +44,11 @@ enabled = true
 # container_hook_timeout_secs = 10
 # idle_timeout_mins = 60                    # container lifetime after disconnect
 # home_base = "/vdi-homes"                  # persistent home directories
-# allowed_images = ["myregistry/desktop:latest"]  # whitelist, empty = allow all
+# allowed_images = ["myregistry/desktop:latest"]  # whitelist, empty = allow all (entries, admins)
+# default_image = "myregistry/desktop:latest"      # ad-hoc sessions, entries without an image
+# pids_limit = 4096                         # processes and threads per container, 0 = no limit
+# no_new_privileges = true                  # set false if desktop users need sudo
+# cap_add = []                              # extra capabilities, see Container hardening
 ```
 
 The `rustguac` system user must be in the `docker` group:
@@ -215,10 +219,26 @@ Each VDI connections entry can override:
 - **Environment variables** — custom `KEY=VALUE` pairs passed to the container
 - **Banner** — message shown before session starts
 
+## Ad-hoc VDI sessions
+
+A poweruser (anyone with `connections.adhoc` but not `connections.unrestricted`) can start a VDI desktop without an entry. Such a session never takes an image or environment variables from the caller: the image is the one asked for only when `allowed_images` lists it, and otherwise `default_image`. With neither set, ad-hoc VDI is refused for non-admins. An empty `allowed_images` still means "any image" for entries and admins, but never for an ad-hoc caller. Environment variables come only from entries.
+
+**Upgrading from 1.17.3 or earlier:** an ad-hoc VDI request from a non-admin used to run any local image with any environment, as root inside the container. Set `default_image` (or list the images in `allowed_images`) if your powerusers start desktops without an entry.
+
+## Container hardening
+
+Every VDI container starts with:
+
+- every Linux capability dropped, then only `CHOWN`, `DAC_OVERRIDE`, `FOWNER`, `SETUID`, `SETGID`, `KILL`, `AUDIT_WRITE` and `NET_BIND_SERVICE` given back: what the entrypoint needs to create the account and set its password, and what `xrdp-sesman` needs to log the user in. `NET_RAW` (which would let one desktop redirect a neighbour's traffic on the Docker bridge), `MKNOD`, `SYS_CHROOT`, `SETFCAP`, `SETPCAP` and `FSETID` are not given;
+- `no-new-privileges`, so a set-user-ID program such as `sudo` gains nothing inside the desktop;
+- a limit of `pids_limit` processes and threads (default 4096), so a fork bomb cannot exhaust the host.
+
+An xrdp image does not need more: `contrib/vdi-test-image` logs in with these settings. If your image does (for example desktop users who run `sudo`), set `no_new_privileges = false` and add the capabilities it needs with `cap_add`, such as `cap_add = ["SYS_CHROOT"]`. CPU and memory limits are `default_cpu_limit` / `default_memory_limit` and the per-entry overrides.
+
 ## Security notes
 
 - Container images must be pre-pulled on the Docker host (no automatic pull)
 - Use `allowed_images` to restrict which images can be used
-- Containers run with default Docker isolation (no `--privileged`)
+- Containers run without `--privileged`, with a reduced capability set, `no-new-privileges` and a process limit (see [Container hardening](#container-hardening))
 - Credentials are auto-generated per session (users never see the RDP password)
 - The `rustguac` user needs Docker socket access but no other elevated permissions

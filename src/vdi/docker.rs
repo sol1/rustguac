@@ -23,6 +23,70 @@ pub struct DockerDriver {
     podman: tokio::sync::OnceCell<bool>,
     /// Whether the warning about an unprotected `home_base` has been logged.
     warned_home_base: std::sync::atomic::AtomicBool,
+    /// Capability, privilege and process limits for every container.
+    hardening: Hardening,
+}
+
+/// The capabilities an xrdp desktop needs, the only ones a VDI container
+/// keeps from Docker's default set: the entrypoint creates the account
+/// and sets its password (CHOWN, DAC_OVERRIDE, FOWNER), xrdp-sesman
+/// switches to it (SETUID, SETGID), ends its sessions (KILL) and logs in
+/// through PAM (AUDIT_WRITE). NET_RAW (ARP spoofing of other desktops on
+/// the bridge), MKNOD, SYS_CHROOT, SETFCAP, SETPCAP and FSETID are dropped
+/// (audit 2027-01, P16).
+pub const VDI_CAPABILITIES: &[&str] = &[
+    "CHOWN",
+    "DAC_OVERRIDE",
+    "FOWNER",
+    "SETUID",
+    "SETGID",
+    "KILL",
+    "AUDIT_WRITE",
+    "NET_BIND_SERVICE",
+];
+
+/// Limits applied to every VDI container, from `[vdi]`.
+#[derive(Debug, Clone)]
+pub struct Hardening {
+    /// Process and thread limit; `None` = no limit.
+    pub pids_limit: Option<i64>,
+    /// Start with `no-new-privileges`.
+    pub no_new_privileges: bool,
+    /// Capabilities added to `VDI_CAPABILITIES`.
+    pub cap_add: Vec<String>,
+}
+
+impl Default for Hardening {
+    fn default() -> Self {
+        Self {
+            pids_limit: Some(4096),
+            no_new_privileges: true,
+            cap_add: Vec::new(),
+        }
+    }
+}
+
+impl Hardening {
+    /// Apply these limits to a container's host configuration: every
+    /// capability dropped and only `VDI_CAPABILITIES` (plus `cap_add`)
+    /// given back, `no-new-privileges`, and the process limit.
+    fn apply(&self, mut hc: HostConfig) -> HostConfig {
+        let mut caps: Vec<String> = VDI_CAPABILITIES.iter().map(|c| c.to_string()).collect();
+        for c in &self.cap_add {
+            let c = c.trim().to_ascii_uppercase();
+            let c = c.strip_prefix("CAP_").unwrap_or(&c).to_string();
+            if !c.is_empty() && !caps.contains(&c) {
+                caps.push(c);
+            }
+        }
+        hc.cap_drop = Some(vec!["ALL".into()]);
+        hc.cap_add = Some(caps);
+        if self.no_new_privileges {
+            hc.security_opt = Some(vec!["no-new-privileges:true".into()]);
+        }
+        hc.pids_limit = self.pids_limit.filter(|&p| p > 0);
+        hc
+    }
 }
 
 /// The bind mount for a persistent VDI home (#366). Podman takes
@@ -83,7 +147,14 @@ impl DockerDriver {
             container_hook_timeout: Duration::from_secs(10),
             podman: tokio::sync::OnceCell::new(),
             warned_home_base: std::sync::atomic::AtomicBool::new(false),
+            hardening: Hardening::default(),
         })
+    }
+
+    /// Set the capability, privilege and process limits for containers.
+    pub fn with_hardening(mut self, hardening: Hardening) -> Self {
+        self.hardening = hardening;
+        self
     }
 
     /// Whether the socket is Podman's. Asked once; if the question fails,
@@ -791,13 +862,13 @@ impl DockerDriver {
                         }]),
                     );
 
-                    let host_config = HostConfig {
+                    let host_config = self.hardening.apply(HostConfig {
                         port_bindings: Some(port_bindings),
                         nano_cpus,
                         memory,
                         binds: binds.clone(),
                         ..Default::default()
-                    };
+                    });
 
                     let config = ContainerCreateBody {
                         image: Some(spec.image.clone()),
@@ -1075,6 +1146,40 @@ impl DockerDriver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // audit 2027-01, P16: containers ran with Docker's default capabilities
+    // (NET_RAW, MKNOD, ...), no no-new-privileges and no process limit.
+    #[test]
+    fn vdi_host_config_is_hardened() {
+        let hc = Hardening::default().apply(HostConfig::default());
+        assert_eq!(hc.cap_drop, Some(vec!["ALL".to_string()]));
+        let caps = hc.cap_add.unwrap();
+        for bad in ["NET_RAW", "MKNOD", "SYS_ADMIN", "SYS_CHROOT", "SETFCAP"] {
+            assert!(!caps.iter().any(|c| c == bad), "{bad}");
+        }
+        for need in ["SETUID", "SETGID", "CHOWN"] {
+            assert!(caps.iter().any(|c| c == need), "{need}");
+        }
+        assert_eq!(
+            hc.security_opt,
+            Some(vec!["no-new-privileges:true".to_string()])
+        );
+        assert_eq!(hc.pids_limit, Some(4096));
+
+        // The site can give an image more, or lift the limits.
+        let hc = Hardening {
+            pids_limit: None,
+            no_new_privileges: false,
+            cap_add: vec!["cap_sys_chroot".into(), "SETUID".into()],
+        }
+        .apply(HostConfig::default());
+        let caps = hc.cap_add.unwrap();
+        assert!(caps.iter().any(|c| c == "SYS_CHROOT"));
+        assert_eq!(caps.iter().filter(|c| *c == "SETUID").count(), 1);
+        assert_eq!(hc.cap_drop, Some(vec!["ALL".to_string()]));
+        assert_eq!(hc.security_opt, None);
+        assert_eq!(hc.pids_limit, None);
+    }
 
     // #366: Docker refuses a bind with nosuid,nodev ("invalid mode"), so a
     // persistent home only gets them on Podman.

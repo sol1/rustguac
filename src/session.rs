@@ -295,6 +295,9 @@ impl CreateSessionRequest {
     ///   the target (an HTTP proxy it sends CONNECT to, a Kerberos KDC), which
     ///   no allowlist fences, so only an entry may set them (audit 2027-01,
     ///   P9).
+    /// - `container_env` goes into a VDI container whose entrypoint runs as
+    ///   root; `BASH_ENV` alone runs any command there (audit 2027-01, P16).
+    ///   The image is chosen by `apply_adhoc_policy`, from the site's list.
     pub fn clear_entry_only_fields(&mut self) {
         self.address_book_entry = None;
         self.address_book_folder = None;
@@ -304,6 +307,7 @@ impl CreateSessionRequest {
         self.record_typescript = None;
         self.container_username = None;
         self.container_password = None;
+        self.container_env = None;
         self.kerberos_cache = None;
         self.allow_sharing = None;
         self.wol_send_packet = None;
@@ -386,7 +390,9 @@ impl CreateSessionRequest {
 /// - the shared drive may be turned off, never on when `[drive]` leaves it
 ///   off;
 /// - VDI CPU, memory and idle timeout are capped at the `[vdi]` defaults
-///   (a default of 0 means no limit, and then nothing is capped).
+///   (a default of 0 means no limit, and then nothing is capped);
+/// - the VDI image is one from `[vdi] allowed_images`, or else
+///   `[vdi] default_image` (`adhoc_vdi_image`).
 pub fn apply_adhoc_policy(req: &mut CreateSessionRequest, is_admin: bool, config: &Config) {
     req.fence_all_targets = !is_admin;
     if is_admin {
@@ -415,13 +421,27 @@ pub fn apply_adhoc_policy(req: &mut CreateSessionRequest, is_admin: bool, config
             req.container_idle_timeout_mins = req
                 .container_idle_timeout_mins
                 .filter(|&t| t <= vdi.idle_timeout_mins);
+            req.container_image = adhoc_vdi_image(req.container_image.take(), vdi);
         }
         None => {
             req.container_cpu_limit = None;
             req.container_memory_limit = None;
             req.container_idle_timeout_mins = None;
+            req.container_image = None;
         }
     }
+}
+
+/// The image a non-admin ad-hoc VDI session runs: the one asked for when
+/// `[vdi] allowed_images` lists it, otherwise `[vdi] default_image`. An
+/// empty `allowed_images` means "any image" for entries and admins, never
+/// for an ad-hoc caller: any image on the Docker host would do, including
+/// application images holding configuration or secrets, and the
+/// entrypoint runs as root (audit 2027-01, P16).
+fn adhoc_vdi_image(requested: Option<String>, vdi: &crate::config::VdiConfig) -> Option<String> {
+    requested
+        .filter(|img| vdi.allowed_images.contains(img))
+        .or_else(|| vdi.default_image.clone())
 }
 
 /// Session status in the lifecycle.
@@ -1417,6 +1437,11 @@ impl SessionManager {
             Ok(driver) => {
                 let mut driver = driver
                     .with_ready_timeout(vdi_cfg.ready_timeout_secs)
+                    .with_hardening(crate::vdi::docker::Hardening {
+                        pids_limit: Some(vdi_cfg.pids_limit).filter(|&p| p > 0),
+                        no_new_privileges: vdi_cfg.no_new_privileges,
+                        cap_add: vdi_cfg.cap_add.clone(),
+                    })
                     .with_container_hook(
                         vdi_cfg.container_hook_script.clone(),
                         vdi_cfg.container_hook_timeout_secs,
@@ -2384,11 +2409,20 @@ impl SessionManager {
                     .as_ref()
                     .ok_or_else(|| SessionError::VdiError("VDI driver not initialized".into()))?;
 
-                let image = req.container_image.clone().ok_or_else(|| {
-                    SessionError::ValidationError(
-                        "container_image is required for VDI sessions".into(),
-                    )
-                })?;
+                let image = req
+                    .container_image
+                    .clone()
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| vdi_cfg.default_image.clone())
+                    .ok_or_else(|| {
+                        SessionError::ValidationError(if req.fence_all_targets {
+                            "no VDI image for an ad-hoc session: the site sets neither \
+                             [vdi] default_image nor an allowed_images entry matching the request"
+                                .into()
+                        } else {
+                            "container_image is required for VDI sessions".into()
+                        })
+                    })?;
 
                 // Check allowed images whitelist
                 if !vdi_cfg.allowed_images.is_empty() && !vdi_cfg.allowed_images.contains(&image) {
@@ -4029,6 +4063,7 @@ mod tests {
             "container_image": "desktop:latest",
             "container_username": "alice",
             "container_password": "hunter2",
+            "container_env": {"BASH_ENV": "$(id >&2)"},
             "container_cpu_limit": 64.0,
             "container_memory_limit": 1048576,
             "container_idle_timeout_mins": 525600,
@@ -4067,8 +4102,49 @@ mod tests {
         assert_eq!(req.wol_broadcast_addr, None);
         assert_eq!(req.wol_udp_port, None);
         assert_eq!(req.wol_wait_time, None);
-        // What the caller may choose is left alone.
-        assert_eq!(req.container_image.as_deref(), Some("desktop:latest"));
+        // audit 2027-01, P16: neither the environment nor an image outside
+        // the site's list reaches the container.
+        assert_eq!(req.container_env, None);
+        assert_eq!(req.container_image, None);
+    }
+
+    #[test]
+    fn adhoc_vdi_takes_image_and_env_from_config_only() {
+        // audit 2027-01, P16: BASH_ENV in any image ran as root.
+        let mut req = policy_request(serde_json::json!({
+            "session_type": "vdi",
+            "container_image": "python:3.12-alpine",
+            "container_env": {"BASH_ENV": "$(id >&2)", "PATH": "/tmp:/usr/bin"},
+        }));
+        // An empty allowed_images means any image for entries, never for
+        // an ad-hoc caller, who gets the site default.
+        let with_default = policy_config("[vdi]\nenabled = true\ndefault_image = \"desk:1\"\n");
+        apply_adhoc_policy(&mut req, false, &with_default);
+        assert_eq!(req.container_env, None);
+        assert_eq!(req.container_image.as_deref(), Some("desk:1"));
+
+        let listed =
+            policy_config("[vdi]\nenabled = true\nallowed_images = [\"desk:1\", \"desk:2\"]\n");
+        let mut req = policy_request(serde_json::json!({"container_image": "desk:2"}));
+        apply_adhoc_policy(&mut req, false, &listed);
+        assert_eq!(req.container_image.as_deref(), Some("desk:2"));
+        let mut req = policy_request(serde_json::json!({"container_image": "evil:1"}));
+        apply_adhoc_policy(&mut req, false, &listed);
+        assert_eq!(req.container_image, None);
+
+        // Neither set: nothing to run.
+        let bare = policy_config("[vdi]\nenabled = true\n");
+        let mut req = policy_request(serde_json::json!({"container_image": "evil:1"}));
+        apply_adhoc_policy(&mut req, false, &bare);
+        assert_eq!(req.container_image, None);
+
+        // Admins still choose.
+        let mut req = policy_request(serde_json::json!({
+            "container_image": "evil:1", "container_env": {"A": "1"},
+        }));
+        apply_adhoc_policy(&mut req, true, &bare);
+        assert_eq!(req.container_image.as_deref(), Some("evil:1"));
+        assert!(req.container_env.is_some());
     }
 
     /// The VDI account name a session would get, on an empty database.

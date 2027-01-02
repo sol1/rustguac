@@ -538,7 +538,11 @@ Enables VDI (Virtual Desktop Infrastructure) sessions using Docker containers. E
 | `container_hook_script` | string | *(none)* | Optional VDI container hook script. Called as `<script> up <port> <container_id> <container_name>` before readiness checks and `<script> down <port> <container_id> <container_name>` before removal. |
 | `container_hook_timeout_secs` | integer | `10` | Seconds to wait for the VDI container hook script. |
 | `idle_timeout_mins` | integer | `60` | Minutes a container persists after last session disconnect. 0 = remove immediately. |
-| `allowed_images` | list | `[]` | Allowed Docker images (exact match). Empty = allow all. |
+| `allowed_images` | list | `[]` | Allowed Docker images (exact match). Empty = allow all for entries and admins; a non-admin ad-hoc session may pick only a listed image, or gets `default_image`. |
+| `default_image` | string | *(none)* | Image for an ad-hoc VDI session that names no image from `allowed_images`, and for an entry without `container_image`. With neither set, non-admins cannot start ad-hoc VDI. See [Ad-hoc VDI sessions](vdi.md#ad-hoc-vdi-sessions). |
+| `pids_limit` | integer | `4096` | Maximum processes and threads per VDI container. 0 = no limit. |
+| `no_new_privileges` | bool | `true` | Start VDI containers with `no-new-privileges` (set-user-ID programs such as `sudo` gain nothing). Set `false` for images whose users need `sudo`. |
+| `cap_add` | list | `[]` | Extra Linux capabilities for VDI containers, on top of the reduced set described in [Container hardening](vdi.md#container-hardening). |
 | `home_base` | string | *(none)* | Base directory for persistent user home dirs. Each user gets `{home_base}/{username}` mounted into the container, named by their [VDI account name](vdi.md#account-names). |
 
 ```toml
@@ -551,6 +555,7 @@ idle_timeout_mins = 60
 # container_hook_timeout_secs = 10
 home_base = "/vdi-homes"
 # allowed_images = ["myregistry/desktop:latest"]
+# default_image = "myregistry/desktop:latest"
 ```
 
 ## Environment variables
