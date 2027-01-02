@@ -7,12 +7,21 @@
 // hook and doc (translations included) for NOPASSWD lines.
 //
 //   node tests/sudoers-rules.mjs
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 
-const files = execFileSync('git', ['ls-files'], { encoding: 'utf8' })
-    .split('\n')
-    .filter((f) => f && !f.startsWith('tests/') && !f.includes('node_modules'));
+// Walk the tree rather than ask git: CI runs this in a container without it.
+const SKIP = new Set(['.git', 'target', 'node_modules', 'tests']);
+function walk(dir, out) {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (SKIP.has(e.name)) continue;
+        const p = dir === '.' ? e.name : join(dir, e.name);
+        if (e.isDirectory()) walk(p, out);
+        else if (e.isFile()) out.push(p);
+    }
+    return out;
+}
+const files = walk('.', []);
 const problems = [];
 let rules = 0;
 for (const f of files) {
