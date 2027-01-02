@@ -4999,6 +4999,18 @@ mod tests {
         (addr, rx)
     }
 
+    /// The multi-address tests use `localhost`, which is 127.0.0.1 and ::1 on
+    /// most systems. Where it is IPv4 only, those checks have nothing to
+    /// show and are skipped.
+    async fn localhost_is_dual_stack() -> bool {
+        let addrs = resolve_host("localhost", 0).await.unwrap_or_default();
+        let dual = addrs.iter().any(|a| a.is_ipv4()) && addrs.iter().any(|a| a.is_ipv6());
+        if !dual {
+            eprintln!("localhost is not dual-stack here; skipping the multi-address check");
+        }
+        dual
+    }
+
     /// A test manager whose guacd is `guacd_addr` and whose RDP and VNC
     /// (SPICE) allowlists are `networks`.
     fn manager_with_guacd(guacd_addr: &str, networks: &[&str]) -> SessionManager {
@@ -5060,8 +5072,10 @@ mod tests {
     /// names, Kerberos) only when every address it resolves to is allowed.
     #[tokio::test]
     async fn unfenced_rdp_target_keeps_the_name_only_when_all_addresses_pass() {
-        let host = guacd_hostname_for(rdp_request("localhost", false), &["127.0.0.0/8"]).await;
-        assert_eq!(host, "127.0.0.1");
+        if localhost_is_dual_stack().await {
+            let host = guacd_hostname_for(rdp_request("localhost", false), &["127.0.0.0/8"]).await;
+            assert_eq!(host, "127.0.0.1");
+        }
         let host =
             guacd_hostname_for(rdp_request("localhost", false), &["127.0.0.0/8", "::1/128"]).await;
         assert_eq!(host, "localhost");
@@ -5172,6 +5186,9 @@ mod tests {
     /// name again). `localhost` is 127.0.0.1 (allowed) and ::1 (not) here.
     #[tokio::test]
     async fn fenced_proxmox_api_needs_every_address_allowed() {
+        if !localhost_is_dual_stack().await {
+            return;
+        }
         let mgr = manager_with_guacd("127.0.0.1:9", &["127.0.0.0/8"]);
         let msg = proxmox_error(&mgr, fenced_proxmox("http://localhost:9")).await;
         assert!(msg.contains("allowed network list"), "got: {msg}");
