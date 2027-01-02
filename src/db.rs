@@ -562,10 +562,11 @@ fn rekey_identities(conn: &Connection) -> rusqlite::Result<()> {
             .optional()?
             .is_some();
         if taken {
-            tracing::warn!(
-                owner = %owner,
-                "Two VDI accounts belong to one identity; the older-style one is left as it \
-                 is (see docs/vdi.md, Account names)"
+            // stderr, not tracing: the database is opened before logging
+            // is set up, so a tracing event here went nowhere.
+            eprintln!(
+                "[startup] warning: two VDI accounts belong to one identity ({owner}); the \
+                 older-style one is left as it is (see docs/vdi.md, Account names)"
             );
         } else {
             conn.execute(
@@ -574,24 +575,39 @@ fn rekey_identities(conn: &Connection) -> rusqlite::Result<()> {
             )?;
         }
     }
-    let mut stmt = conn.prepare(
-        "SELECT a.email, b.email FROM users a JOIN users b
-         ON a.id < b.id AND identity_key(a.email) = identity_key(b.email)",
-    )?;
-    let pairs = stmt.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    for pair in pairs {
-        let (a, b) = pair?;
-        tracing::warn!(
-            first = %a,
-            second = %b,
-            "Two users have emails that are the same identity (they differ only in case or \
-             in lookalike characters). rustguac treats them as one person for VDI, folder \
-             access and sessions; delete or disable the one that should not exist"
+    for (a, b) in shared_identities(conn)? {
+        eprintln!(
+            "[startup] warning: users {a} and {b} have emails that are the same identity \
+             (they differ only in case or in lookalike characters). rustguac treats them as \
+             one person for VDI, folder access and sessions; delete or disable the one that \
+             should not exist"
         );
     }
     Ok(())
+}
+
+/// Pairs of users whose emails share an identity key, as (first, later) in
+/// id order: each later user paired with the first of their key. One pass
+/// over the users keyed in Rust, as this runs at every start and CLI
+/// command; a self-join on `identity_key` was quadratic and took minutes
+/// with a few thousand users (audit 2027-01, S3).
+fn shared_identities(conn: &Connection) -> rusqlite::Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare("SELECT email FROM users ORDER BY id")?;
+    let emails = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut first: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut pairs = Vec::new();
+    for email in emails {
+        let email = email?;
+        match first.entry(crate::identity::key(&email)) {
+            std::collections::hash_map::Entry::Occupied(o) => {
+                pairs.push((o.get().clone(), email));
+            }
+            std::collections::hash_map::Entry::Vacant(v) => {
+                v.insert(email);
+            }
+        }
+    }
+    Ok(pairs)
 }
 
 /// The `migrations` name of `tombstone_earlier_deletions`.
@@ -3961,6 +3977,45 @@ mod tests {
         ));
         drop(db);
         let _ = std::fs::remove_file(&path);
+    }
+
+    // audit 2027-01, S3: the startup check for users sharing an identity
+    // runs at every start and CLI command, so it must stay linear. The
+    // old self-join on identity_key took over a minute here.
+    #[test]
+    fn shared_identity_check_is_linear() {
+        let db = test_db();
+        let conn = db.lock().unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        for i in 0..4000 {
+            conn.execute(
+                "INSERT INTO users (email, role) VALUES (?1, 'viewer')",
+                params![format!("user{i}@corp.com")],
+            )
+            .unwrap();
+        }
+        for e in ["Kate@corp.com", "kate@corp.com", "\u{212A}ate@corp.com"] {
+            conn.execute(
+                "INSERT INTO users (email, role) VALUES (?1, 'viewer')",
+                params![e],
+            )
+            .unwrap();
+        }
+        conn.execute_batch("COMMIT").unwrap();
+        let started = std::time::Instant::now();
+        rekey_identities(&conn).unwrap();
+        let took = started.elapsed();
+        assert!(took < std::time::Duration::from_secs(10), "took {took:?}");
+        assert_eq!(
+            shared_identities(&conn).unwrap(),
+            vec![
+                ("Kate@corp.com".to_string(), "kate@corp.com".to_string()),
+                (
+                    "Kate@corp.com".to_string(),
+                    "\u{212A}ate@corp.com".to_string()
+                ),
+            ]
+        );
     }
 
     #[test]
