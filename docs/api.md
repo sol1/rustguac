@@ -258,7 +258,7 @@ The `jump_hosts` array defines an ordered chain of SSH bastion hops. Each hop co
 | `disable_copy` | boolean | All | Disable clipboard copy (server → client) |
 | `disable_paste` | boolean | All | Disable clipboard paste (client → server) |
 | `autofill` | string | Web | JSON array of autofill credentials (see below) |
-| `allowed_domains` | array | Web | Domain allowlist — browser can only reach these domains. Host names (optionally `*.name`) or IPv4 addresses only; anything else is refused (see [Domain allowlisting](web-sessions.md#configuring-allowed-domains)) |
+| `allowed_domains` | array | Web | Domain allowlist: the browser can only reach these domains. Host names (optionally `*.name`) or IPv4 addresses only; anything else is refused (see [Domain allowlisting](web-sessions.md#configuring-allowed-domains)) |
 | `login_script` | string | Web | Login script filename (relative to `login_scripts_dir`) |
 | `jump_hosts` | array | All | Multi-hop SSH tunnel chain (see below) |
 | `width` | integer | All | Display width in pixels |
