@@ -8,7 +8,7 @@ Every check on the server asks for a **permission**, and a role is a named set o
 |------|------|-------------|
 | **viewer** | `docs.view` | Read the docs. Can sign in, but can't open Connections. |
 | **operator** | `connections.connect`, `credentials.self` | Open Connections and connect to entries in folders they can access, and save their own credential variables. |
-| **poweruser** | `connections.adhoc`, `recordings.view`, `reports.view`, `tokens.self` | Ad-hoc connections (**Connect to a host**), recordings, reports, and their own API tokens. |
+| **poweruser** | `connections.adhoc`, `recordings.view`, `reports.view`, `tokens.self` | Ad-hoc connections (**Connect to a host**), recordings of their own sessions, reports, and their own API tokens. |
 | **admin** | every permission | Everything, including any permission added in a later release. |
 
 The permissions and what they allow:
@@ -18,13 +18,13 @@ The permissions and what they allow:
 | `connections.connect` | See folders and entries in Connections, connect to them, and list and end your own sessions and VDI containers |
 | `credentials.self` | Save your own credential variables |
 | `connections.adhoc` | Ad-hoc sessions to any host, ad-hoc `/api/connect` links, and the SSH host-key probe they use |
-| `recordings.view` | List and play recordings and typescripts |
+| `recordings.view` | List and play recordings of your own sessions (everyone's with `sessions.view_all` too), and list typescripts |
 | `reports.view` | Reports |
 | `tokens.self` | Create and revoke your own API tokens |
 | `connections.edit` | Create, edit, move, copy and delete entries and folders, and folder default credentials. Sees and connects to every folder |
 | `folders.manage_access` | Change who can open a folder (anyone with this can give themselves any folder) |
 | `connections.unrestricted` | Ad-hoc and link sessions skip the [ad-hoc policy](api.md#post-apisessions) |
-| `sessions.view_all` | See, thumbnail and end anyone's session |
+| `sessions.view_all` | See, thumbnail and end anyone's session. With `recordings.view`, also list and play anyone's recordings |
 | `sessions.shadow` | Shadow someone else's session, and see its share links |
 | `recordings.delete` | Delete recordings |
 | `admin.users` | Manage users and the API tokens issued to them. Making a token for someone lets you act as them (see below), so give it only to people you'd trust to sign in as any user who holds no more than they do |
@@ -232,9 +232,11 @@ Their role, group mappings, tokens and credentials are kept. This is CLI-only on
 
 | Endpoint | Required role | Notes |
 |----------|--------------|-------|
-| `GET /api/recordings` | operator | List recordings |
-| `GET /api/recordings/:name` | operator | Download/play recording |
-| `DELETE /api/recordings/:name` | admin | Delete recording |
+| `GET /api/recordings` | `recordings.view` | Lists the recordings of the caller's own sessions; everyone's with `sessions.view_all` |
+| `GET /api/recordings/:name`, `.../mp4` | `recordings.view` | Download or convert one the caller may list; any other is `404` |
+| `DELETE /api/recordings/:name` | `recordings.delete` | Delete recording |
+
+A recording belongs to the user who opened its session, as its sidecar `.meta` file records. Before 1.17.4, `recordings.view` listed and played every recording, including sessions in folders the viewer cannot open. A custom role meant to review everyone's recordings (an auditor, say) now needs `sessions.view_all` as well; recordings with no `.meta` file, or none naming a user, are shown only with `sessions.view_all`. [Reports](reports.md) still list every session, with a link to its recording that plays only for those who may see it.
 
 ### User management
 
@@ -363,7 +365,7 @@ With a host rule and a protocol rule each allowing or denying a user, and the en
 
 `sysadmins` see RDP and the web UI, `netops` see SSH and the web UI, and everyone else who can open the folder sees only the web UI.
 
-The rules are checked on the server wherever an entry leaves it: the folder listings, `GET /api/addressbook`, the search index, the credential variable list, the connect endpoint and `/api/connect`. A protocol a user may not use is answered as if it did not exist. The address-book change feed names only folders, and active sessions, thumbnails and recordings are visible only to the user who opened them (and admins), so none of them shows a protocol to anyone who could not open it. The rules of an entry or protocol are shown only to those with `connections.edit`, the same people who see a folder's allowed users.
+The rules are checked on the server wherever an entry leaves it: the folder listings, `GET /api/addressbook`, the search index, the credential variable list, the connect endpoint and `/api/connect`. A protocol a user may not use is answered as if it did not exist. The address-book change feed names only folders, and active sessions, thumbnails and recordings are visible only to the user who opened them (and to `sessions.view_all`, which admins have), so none of them shows a protocol to anyone who could not open it. The rules of an entry or protocol are shown only to those with `connections.edit`, the same people who see a folder's allowed users.
 
 ### Changing entry and protocol rules
 

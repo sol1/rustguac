@@ -452,11 +452,11 @@ To build your own client, open the WebSocket at `ws_url` with the `guacamole` su
 
 ### `GET /api/recordings`
 
-List all recording files. Requires **poweruser** role or higher. When MP4 conversion is available on the server, each recording has an `mp4` field with the state of its MP4 (see below); without it, the field is left out.
+List the recordings the caller may see. Requires `recordings.view` (poweruser and up). A recording is listed for the user who opened its session (the `user` in its `.meta` sidecar), and for callers with `sessions.view_all` (admins), who see every recording. When MP4 conversion is available on the server, each recording has an `mp4` field with the state of its MP4 (see below); without it, the field is left out.
 
 ### `GET /api/recordings/:name`
 
-Serve a recording file for playback. Requires **poweruser** role or higher. Filename is validated against path traversal.
+Serve a recording file for playback. Same access as the list: a recording the caller may not see is `404`, as is one that does not exist. Filename is validated against path traversal.
 
 ### `POST /api/recordings/:name/mp4`
 

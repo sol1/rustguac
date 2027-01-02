@@ -1339,14 +1339,31 @@ pub struct RdpPrintingAllowed(pub bool);
 #[derive(Clone)]
 pub struct CredentialDefaultScope(pub String);
 
-/// GET /api/recordings — List all recording files. Requires poweruser+ role.
+/// Whether `id` may see the recording whose sidecar is `meta`: it needs
+/// `recordings.view`, and the recording must be of a session `id` opened,
+/// unless `id` may see anyone's sessions (`sessions.view_all`), which
+/// already shows their screens. A recording without a sidecar, or without
+/// a user in it, is for `sessions.view_all` only. The one check behind the
+/// list, the download and the MP4 routes (audit 2027-01, P5): before it,
+/// `recordings.view` read every recording, including sessions in folders
+/// the reader cannot open.
+fn may_see_recording(id: &AuthIdentity, meta: Option<&crate::recording::RecordingMeta>) -> bool {
+    id.has_perm(Perm::RecordingsView)
+        && (id.has_perm(Perm::SessionsViewAll)
+            || meta
+                .and_then(|m| m.user.as_deref())
+                .is_some_and(|u| u == id.display_name()))
+}
+
+/// GET /api/recordings: list the recordings the caller may see (see
+/// `may_see_recording`). Requires `recordings.view`.
 pub async fn list_recordings(
     State(manager): State<AppState>,
     identity: Option<Extension<AuthIdentity>>,
     mp4: Option<Extension<Arc<crate::recording_mp4::Mp4Converter>>>,
 ) -> impl IntoResponse {
-    match &identity {
-        Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => {}
+    let viewer = match &identity {
+        Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => id.clone(),
         _ => {
             return (
                 StatusCode::FORBIDDEN,
@@ -1354,7 +1371,7 @@ pub async fn list_recordings(
             )
                 .into_response();
         }
-    }
+    };
     let recording_path = manager.recording_path().to_path_buf();
     // Each recording's MP4 state (#241), when conversion is available here;
     // the field is left out otherwise, which is how the page knows.
@@ -1375,6 +1392,10 @@ pub async fn list_recordings(
                 Some(n) => n.to_string(),
                 None => continue,
             };
+            let sidecar = crate::recording::read_meta(&path);
+            if !may_see_recording(&viewer, sidecar.as_ref()) {
+                continue;
+            }
             let meta = match std::fs::metadata(&path) {
                 Ok(m) => m,
                 Err(_) => continue,
@@ -1392,8 +1413,8 @@ pub async fn list_recordings(
                 "size_bytes": meta.len(),
                 "modified": modified,
             });
-            // Read sidecar .meta file for extra context
-            if let Some(sidecar) = crate::recording::read_meta(&path) {
+            // Sidecar .meta file for extra context
+            if let Some(sidecar) = sidecar {
                 if let Some(ref e) = sidecar.address_book_entry {
                     rec["address_book_entry"] = json!(e);
                 }
@@ -1879,22 +1900,8 @@ pub async fn serve_recording(
     Path(name): Path<String>,
     identity: Option<Extension<AuthIdentity>>,
 ) -> impl IntoResponse {
-    match &identity {
-        Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => {}
-        _ => {
-            return (
-                StatusCode::FORBIDDEN,
-                Json(json!({"error": "requires poweruser or admin role"})),
-            )
-                .into_response();
-        }
-    }
-    if !is_safe_recording_name(&name, manager.recording_path()) {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({"error": "invalid recording name"})),
-        )
-            .into_response();
+    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()).await {
+        return resp;
     }
 
     let path = manager.recording_path().join(&name);
@@ -1924,16 +1931,18 @@ pub async fn serve_recording(
         .into_response()
 }
 
-/// The check every recording read makes (download, MP4): poweruser or
-/// admin, and a plain `.guac` name inside the recording directory.
+/// The check every recording read makes (download, MP4): `recordings.view`,
+/// a plain `.guac` name inside the recording directory, and a recording the
+/// caller may see (`may_see_recording`). One they may not see is answered
+/// like one that does not exist.
 #[allow(clippy::result_large_err)]
-fn check_recording_read(
+async fn check_recording_read(
     identity: &Option<Extension<AuthIdentity>>,
     name: &str,
     recording_dir: &std::path::Path,
 ) -> Result<(), Response> {
-    match identity {
-        Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => {}
+    let id = match identity {
+        Some(Extension(id)) if id.has_perm(Perm::RecordingsView) => id,
         _ => {
             return Err((
                 StatusCode::FORBIDDEN,
@@ -1941,11 +1950,23 @@ fn check_recording_read(
             )
                 .into_response())
         }
-    }
+    };
     if !is_safe_recording_name(name, recording_dir) {
         return Err((
             StatusCode::BAD_REQUEST,
             Json(json!({"error": "invalid recording name"})),
+        )
+            .into_response());
+    }
+    let path = recording_dir.join(name);
+    let meta = tokio::task::spawn_blocking(move || crate::recording::read_meta(&path))
+        .await
+        .ok()
+        .flatten();
+    if !may_see_recording(id, meta.as_ref()) {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({"error": "recording not found"})),
         )
             .into_response());
     }
@@ -1974,7 +1995,7 @@ pub async fn start_recording_mp4(
     Path(name): Path<String>,
 ) -> impl IntoResponse {
     use crate::recording_mp4::StartOutcome;
-    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()) {
+    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()).await {
         return resp;
     }
     let who = identity
@@ -2019,7 +2040,7 @@ pub async fn recording_mp4_status(
     identity: Option<Extension<AuthIdentity>>,
     Path(name): Path<String>,
 ) -> impl IntoResponse {
-    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()) {
+    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()).await {
         return resp;
     }
     Json(mp4_state_json(&mp4.state(&name))).into_response()
@@ -2033,7 +2054,7 @@ pub async fn serve_recording_mp4(
     Path(name): Path<String>,
 ) -> impl IntoResponse {
     use crate::recording_mp4::Mp4State;
-    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()) {
+    if let Err(resp) = check_recording_read(&identity, &name, manager.recording_path()).await {
         return resp;
     }
     let not_yet = || {
@@ -14097,13 +14118,120 @@ mod tests {
         assert!(!is_safe_recording_name("..guac", Path::new("/tmp")));
     }
 
-    #[test]
-    fn recording_mp4_access_matches_recording_download() {
+    /// Audit 2027-01, P5: recordings.view shows a caller the recordings of
+    /// sessions they opened; everyone's only with sessions.view_all (admins).
+    /// Listing, downloading and the MP4 routes (which share
+    /// `check_recording_read`) agree, and a recording the caller may not see
+    /// is a 404 like a missing one.
+    #[tokio::test]
+    async fn recordings_are_the_openers_unless_the_caller_sees_all_sessions() {
+        let dir = std::env::temp_dir().join(format!("rustguac-rec-p5-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for (name, meta) in [
+            (
+                "pete",
+                Some(r#"{"created_at":"2027-01-01T00:00:00Z","user":"pete@corp.test"}"#),
+            ),
+            (
+                "alice",
+                Some(
+                    r#"{"created_at":"2027-01-01T00:00:00Z","user":"alice@corp.test","folder":"Restricted","address_book_entry":"shared/Restricted/prod"}"#,
+                ),
+            ),
+            ("nometa", None),
+        ] {
+            std::fs::write(dir.join(format!("{name}.guac")), "4.sync,1.0;").unwrap();
+            if let Some(m) = meta {
+                std::fs::write(dir.join(format!("{name}.meta")), m).unwrap();
+            }
+        }
+        let config = crate::config::Config {
+            recording_path: dir.clone(),
+            ..Default::default()
+        };
+        let manager: AppState = Arc::new(SessionManager::new(config, None));
+        let pete = user("pete@corp.test", "poweruser");
+        let admin = user("root@corp.test", "admin");
+
+        let listed = |who: AuthIdentity| {
+            let manager = manager.clone();
+            async move {
+                let resp = super::list_recordings(State(manager), Some(Extension(who)), None)
+                    .await
+                    .into_response();
+                let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+                    .await
+                    .unwrap();
+                let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+                let mut names: Vec<String> = v
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| r["name"].as_str().unwrap().to_string())
+                    .collect();
+                names.sort();
+                names
+            }
+        };
+        assert_eq!(listed(pete.clone()).await, vec!["pete.guac"]);
+        assert_eq!(
+            listed(admin.clone()).await,
+            vec!["alice.guac", "nometa.guac", "pete.guac"]
+        );
+
+        let download = |who: AuthIdentity, name: &'static str| {
+            let manager = manager.clone();
+            async move {
+                super::serve_recording(State(manager), Path(name.into()), Some(Extension(who)))
+                    .await
+                    .into_response()
+                    .status()
+            }
+        };
+        let mp4_check = |who: AuthIdentity, name: &'static str| {
+            let dir = dir.clone();
+            async move {
+                check_recording_read(&Some(Extension(who)), name, &dir)
+                    .await
+                    .err()
+                    .map(|r| r.status())
+            }
+        };
+        assert_eq!(download(pete.clone(), "pete.guac").await, StatusCode::OK);
+        for other in ["alice.guac", "nometa.guac"] {
+            assert_eq!(download(pete.clone(), other).await, StatusCode::NOT_FOUND);
+            assert_eq!(
+                mp4_check(pete.clone(), other).await,
+                Some(StatusCode::NOT_FOUND)
+            );
+            assert_eq!(download(admin.clone(), other).await, StatusCode::OK);
+            assert_eq!(mp4_check(admin.clone(), other).await, None);
+        }
+        // A custom role that may see everyone's sessions sees their
+        // recordings too.
+        let auditor = AuthIdentity::User {
+            email: "audit@corp.test".into(),
+            role: "auditor".into(),
+            groups: vec![],
+            roles: vec!["auditor".into()],
+            perms: crate::perms::PermSet::of(&[Perm::RecordingsView, Perm::SessionsViewAll]),
+        };
+        assert_eq!(listed(auditor).await.len(), 3);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn recording_mp4_access_matches_recording_download() {
         // The MP4 endpoints (#241) share the download's check: poweruser or
         // admin, and a plain .guac name inside the recording directory.
         let dir = std::env::temp_dir().join(format!("rustguac-rec-acl-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("s.guac"), "x").unwrap();
+        std::fs::write(
+            dir.join("s.meta"),
+            r#"{"created_at":"2027-01-01T00:00:00Z","user":"u@example.com"}"#,
+        )
+        .unwrap();
         let user = |role: &str| {
             Some(Extension(AuthIdentity::User {
                 email: "u@example.com".into(),
@@ -14113,29 +14241,33 @@ mod tests {
                 perms: crate::perms::role_perms(role),
             }))
         };
-        let status = |id: &Option<Extension<AuthIdentity>>, name: &str| {
-            check_recording_read(id, name, &dir)
-                .err()
-                .map(|r| r.status())
+        let status = |id: Option<Extension<AuthIdentity>>, name: &'static str| {
+            let dir = dir.clone();
+            async move {
+                check_recording_read(&id, name, &dir)
+                    .await
+                    .err()
+                    .map(|r| r.status())
+            }
         };
-        assert_eq!(status(&user("poweruser"), "s.guac"), None);
-        assert_eq!(status(&user("admin"), "s.guac"), None);
+        assert_eq!(status(user("poweruser"), "s.guac").await, None);
+        assert_eq!(status(user("admin"), "s.guac").await, None);
         assert_eq!(
-            status(&Some(Extension(AuthIdentity::ApiKey("k".into()))), "s.guac"),
+            status(Some(Extension(AuthIdentity::ApiKey("k".into()))), "s.guac").await,
             None
         );
         assert_eq!(
-            status(&user("operator"), "s.guac"),
+            status(user("operator"), "s.guac").await,
             Some(StatusCode::FORBIDDEN)
         );
         assert_eq!(
-            status(&user("viewer"), "s.guac"),
+            status(user("viewer"), "s.guac").await,
             Some(StatusCode::FORBIDDEN)
         );
-        assert_eq!(status(&None, "s.guac"), Some(StatusCode::FORBIDDEN));
+        assert_eq!(status(None, "s.guac").await, Some(StatusCode::FORBIDDEN));
         for bad in ["../s.guac", "a/s.guac", "s.mp4", "..guac", "s.guac\0"] {
             assert_eq!(
-                status(&user("admin"), bad),
+                status(user("admin"), bad).await,
                 Some(StatusCode::BAD_REQUEST),
                 "{bad}"
             );

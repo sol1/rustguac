@@ -411,8 +411,9 @@ background with `guacenc`, which comes with guacamole-server, and the file
 downloads when it is ready. Converting a long session takes a while, so the
 button shows **converting...** until then.
 
-- The same people can get the MP4 as can download the recording (poweruser
-  and admin).
+- The same people can get the MP4 as can download the recording: the user
+  who opened the session, and admins (see
+  [Recordings](roles-and-access-control.md#recordings)).
 - A recording whose session is still running is not converted, since the
   file is not finished.
 - Converted files are kept in `mp4_cache_path` for `mp4_cache_hours`, so a
