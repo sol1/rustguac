@@ -3,6 +3,7 @@ mod api;
 mod auth;
 mod browser;
 mod config;
+mod conn_limits;
 mod db;
 mod doc_anchors;
 mod domain_pattern;
@@ -1325,6 +1326,7 @@ async fn run_server(config: Config, database: Db) {
     raise_fd_limit();
     let listen_addr = config.listen_addr.clone();
     let header_timeout = std::time::Duration::from_secs(config.http_header_timeout_secs.max(1));
+    let body_timeout = std::time::Duration::from_secs(config.http_body_timeout_secs.max(1));
     let static_path = config.static_path.clone();
     let tls_config = config.tls.clone();
 
@@ -2118,6 +2120,10 @@ async fn run_server(config: Config, database: Db) {
     let tls_enabled = TlsEnabled(server_tls.is_some());
     app = app
         .layer(DefaultBodyLimit::max(64 * 1024)) // 64 KB max request body
+        // Every request body must arrive within http_body_timeout_secs.
+        .layer(tower::util::MapRequestLayer::new(move |req| {
+            conn_limits::bound_body(req, body_timeout)
+        }))
         .layer(middleware::from_fn(security_headers))
         .layer(Extension(tls_enabled))
         .layer(Extension(oidc_enabled))
@@ -2237,12 +2243,23 @@ async fn run_server(config: Config, database: Db) {
 /// as long as the client liked, so a few thousand of them ran the process out
 /// of descriptors (audit 2027-01, P21). A connection upgraded to a WebSocket
 /// is past its request head and is not affected.
+///
+/// HTTP/2 gets the same bound on idle time: a connection with no request in
+/// progress for `timeout` is closed (see `conn_limits`), and keep-alive
+/// pings drop peers that have gone away (audit 2027-01, review of P21).
 fn bound_header_reads<A>(
     mut server: axum_server::Server<SocketAddr, A>,
     timeout: std::time::Duration,
-) -> axum_server::Server<SocketAddr, A> {
+) -> axum_server::Server<SocketAddr, conn_limits::IdleAcceptor<A>> {
     server.http_builder().http1().header_read_timeout(timeout);
-    server.first_request_timeout(timeout)
+    server
+        .http_builder()
+        .http2()
+        .keep_alive_interval(Some(std::time::Duration::from_secs(30)))
+        .keep_alive_timeout(std::time::Duration::from_secs(20));
+    server
+        .first_request_timeout(timeout)
+        .map(|acceptor| conn_limits::IdleAcceptor::new(acceptor, timeout))
 }
 
 /// Raises the soft open-file limit to the hard one. Every browser connection

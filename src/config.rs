@@ -563,6 +563,14 @@ pub struct Config {
     #[serde(default = "default_http_header_timeout_secs")]
     pub http_header_timeout_secs: u64,
 
+    /// Seconds a request body may take to arrive in full, counted from its
+    /// request head. Bounds a body trickled to hold a connection open
+    /// (audit 2027-01, review of P21). Bodies are at most 256 KB, so the
+    /// default of 60 allows links down to about 4 KB/s. Response bodies
+    /// (downloads) and WebSockets are not affected. 0 is treated as 1.
+    #[serde(default = "default_http_body_timeout_secs")]
+    pub http_body_timeout_secs: u64,
+
     /// Maximum duration for active sessions in seconds. Default: 8 hours.
     /// Sessions exceeding this duration are automatically terminated.
     #[serde(default = "default_session_max_duration_secs")]
@@ -2532,6 +2540,10 @@ fn default_http_header_timeout_secs() -> u64 {
     30
 }
 
+fn default_http_body_timeout_secs() -> u64 {
+    60
+}
+
 fn default_session_max_duration_secs() -> u64 {
     8 * 3600 // 8 hours
 }
@@ -2614,6 +2626,7 @@ impl Default for Config {
             db_path: default_db_path(),
             session_pending_timeout_secs: default_session_timeout_secs(),
             http_header_timeout_secs: default_http_header_timeout_secs(),
+            http_body_timeout_secs: default_http_body_timeout_secs(),
             session_max_duration_secs: default_session_max_duration_secs(),
             auth_session_ttl_secs: default_auth_session_ttl_secs(),
             xvnc_path: default_xvnc_path(),

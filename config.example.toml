@@ -43,8 +43,14 @@ session_pending_timeout_secs = 60
 
 # Seconds a connection may take to send a complete request head (the first,
 # and each next one on a kept-alive connection) before it is closed.
-# WebSocket sessions are not affected. Default: 30
+# An HTTP/2 connection with no request in progress is closed after the
+# same time. WebSocket sessions are not affected. Default: 30
 # http_header_timeout_secs = 30
+
+# Seconds a request body may take to arrive in full, counted from its
+# request head. Downloads and WebSocket sessions are not affected.
+# Default: 60
+# http_body_timeout_secs = 60
 
 # Maximum duration for active sessions in seconds.
 # Sessions running longer than this are automatically terminated.

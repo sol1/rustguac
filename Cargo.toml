@@ -26,6 +26,10 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 # Streaming
 futures-util = "0.3"
+# Request body deadline and HTTP/2 idle tracking (src/conn_limits.rs).
+# Already in the tree through axum and hyper.
+bytes = "1"
+http-body = "1"
 
 # Config
 toml = "1"
@@ -109,3 +113,9 @@ tokio-tungstenite = "0.29"
 # Integration tests read the SQLite the CLI wrote. Already a runtime
 # dependency, so this adds nothing new to the tree.
 rusqlite = { version = "0.44", features = ["bundled"] }
+# Body helpers for tests. Already in the tree through axum.
+http-body-util = "0.1"
+# An HTTP/2 client for the connection-limit tests. Already in the tree
+# through hyper.
+h2 = "0.4"
+http = "1"
