@@ -685,6 +685,26 @@ pub fn identity_owner(db: &Db, created_by: &str) -> rusqlite::Result<String> {
     owner_of(&conn, created_by)
 }
 
+/// Whether the identity key of `identity` ends the way a reused identity's
+/// owner key does (`<key>#r<digits>`, see `owner_of`). Such a name as an
+/// identity of its own would share the reused user's VDI account,
+/// container and home directory, so it is refused wherever a new identity
+/// comes in: a new user's email, an OIDC login creating one, and the
+/// `owner` of a session (audit 2027-01, F-P14a).
+pub fn looks_like_reused_owner(identity: &str) -> bool {
+    let key = crate::identity::key(identity);
+    key.rsplit_once("#r").is_some_and(|(head, digits)| {
+        !head.is_empty() && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// Whether `email`'s identity is recorded as a deleted user's
+/// (`deleted_identities`).
+pub fn identity_deleted(db: &Db, email: &str) -> rusqlite::Result<bool> {
+    let conn = db.lock().unwrap();
+    is_tombstoned(&conn, email)
+}
+
 fn owner_of(conn: &Connection, created_by: &str) -> rusqlite::Result<String> {
     let key = crate::identity::key(created_by);
     Ok(match identity_suffix_of(conn, created_by)? {
@@ -1158,6 +1178,9 @@ pub fn check_user_email(email: &str) -> Result<(), &'static str> {
     if !email.contains('@') {
         return Err("email must contain @");
     }
+    if looks_like_reused_owner(email) {
+        return Err("email must not end in #r followed by digits");
+    }
     Ok(())
 }
 
@@ -1196,7 +1219,9 @@ pub enum OidcLogin {
     /// The only user this email matches has a lookalike of it (the same
     /// identity key, but not the same email in ASCII case, such as a Kelvin
     /// sign for `k`) and has not logged in yet, so no subject proves the
-    /// login is theirs. Nothing was changed (audit 2027-01, P13).
+    /// login is theirs. Nothing was changed (audit 2027-01, P13). Also a
+    /// new user whose email ends like a reused identity's owner key
+    /// (`looks_like_reused_owner`), which is someone else's too.
     Lookalike,
 }
 
@@ -1318,6 +1343,11 @@ pub fn upsert_user(
         }
         EmailMatch::None if create_if_missing && is_tombstoned(&conn, email)? => {
             return Ok(OidcLogin::Deleted);
+        }
+        // A new user whose email reads as a reused identity's owner key
+        // would share that user's VDI desktop (audit 2027-01, F-P14a).
+        EmailMatch::None if create_if_missing && looks_like_reused_owner(email) => {
+            return Ok(OidcLogin::Lookalike);
         }
         EmailMatch::None if create_if_missing => {
             conn.execute(

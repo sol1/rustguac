@@ -194,6 +194,12 @@ fn validate_session_owner(owner: &str) -> Result<String, &'static str> {
     if owner.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("owner must not contain whitespace or control characters");
     }
+    // `<key>#r<n>` is how a reused identity's VDI desktop is keyed: as an
+    // owner of its own it would open that user's desktop and home
+    // (audit 2027-01, F-P14a).
+    if db::looks_like_reused_owner(owner) {
+        return Err("owner must not end in #r followed by digits");
+    }
     Ok(owner.to_string())
 }
 
@@ -203,7 +209,9 @@ fn validate_session_owner(owner: &str) -> Result<String, &'static str> {
 /// must be enabled and hold no permission the caller lacks (an admin API
 /// key without a role holds every one). A name no user has yet is allowed,
 /// for backends that open sessions for people who have not signed in: they
-/// hold nothing. A single match is named as stored.
+/// hold nothing. But not a deleted user's: their VDI account and home
+/// directory are still keyed on it (audit 2027-01, F-P14a). A single match
+/// is named as stored.
 #[allow(clippy::result_large_err)]
 async fn session_owner_user(
     database: &Db,
@@ -211,7 +219,7 @@ async fn session_owner_user(
     owner: &str,
 ) -> Result<String, Response> {
     let (db, name) = (database.clone(), owner.to_string());
-    type Found = (Vec<(String, bool, crate::perms::PermSet)>, bool);
+    type Found = (Vec<(String, bool, crate::perms::PermSet)>, bool, bool);
     let found = tokio::task::spawn_blocking(move || -> rusqlite::Result<Found> {
         let users = db::users_matching_email(&db, &name)?
             .into_iter()
@@ -223,19 +231,25 @@ async fn session_owner_user(
         let names_a_key = db::list_admins(&db)?
             .iter()
             .any(|a| crate::identity::same(&a.name, &name));
-        Ok((users, names_a_key))
+        let deleted = users.is_empty() && db::identity_deleted(&db, &name)?;
+        Ok((users, names_a_key, deleted))
     })
     .await;
     let held = caller.permissions();
     match found {
         // An admin API key's name isn't a person: a session "owned" by it
         // would be misattributed and could start that key's VDI desktop.
-        Ok(Ok((_, true))) => Err((
+        Ok(Ok((_, true, _))) => Err((
             StatusCode::FORBIDDEN,
             Json(json!({"error": "owner names an admin API key"})),
         )
             .into_response()),
-        Ok(Ok((users, false))) => {
+        Ok(Ok((_, false, true))) => Err((
+            StatusCode::FORBIDDEN,
+            Json(json!({"error": "owner is a deleted user; a full admin must create the user again first"})),
+        )
+            .into_response()),
+        Ok(Ok((users, false, false))) => {
             if users.iter().any(|(_, disabled, _)| *disabled) {
                 return Err((
                     StatusCode::FORBIDDEN,
@@ -14621,6 +14635,73 @@ mod tests {
             status(session_owner_user(&db, &helpdesk, "CI-Bot").await),
             StatusCode::FORBIDDEN
         );
+    }
+
+    // audit 2027-01, F-P14a: `owner` may name someone who never signed in
+    // (headless integrations, no OIDC or Vault needed), but not a deleted
+    // user, whose VDI account and home are still keyed on the email, nor a
+    // name that reads as a reused identity's owner key (`<key>#r<n>`).
+    #[tokio::test]
+    async fn session_owner_is_never_a_deleted_or_reused_identity() {
+        let db = db::init_db(std::path::Path::new(":memory:")).unwrap();
+        let key = AuthIdentity::ApiKey("ops".into());
+        let status = |r: Result<String, Response>| r.unwrap_err().status();
+        // Never signed in, never deleted: allowed, as before.
+        assert_eq!(
+            session_owner_user(&db, &key, "kiosk@example.com")
+                .await
+                .unwrap(),
+            "kiosk@example.com"
+        );
+        // Deleted: refused, in any spelling of the identity.
+        db::create_user(&db, "gone@example.com", "", "viewer").unwrap();
+        assert!(db::delete_user(&db, "gone@example.com").unwrap());
+        for name in [
+            "gone@example.com",
+            "GONE@example.com",
+            "\u{FF47}one@example.com",
+        ] {
+            assert_eq!(
+                status(session_owner_user(&db, &key, name).await),
+                StatusCode::FORBIDDEN,
+                "{name}"
+            );
+        }
+        // Re-created by a full admin: the new user, allowed.
+        let (_, reused) =
+            db::create_user_reusing(&db, "gone@example.com", "", "viewer", true).unwrap();
+        assert!(reused);
+        assert!(session_owner_user(&db, &key, "gone@example.com")
+            .await
+            .is_ok());
+        // The re-created user's owner key is `gone@example.com#r<id>`: no
+        // owner may be that name, nor any like it.
+        let owner_key = db::identity_owner(&db, "gone@example.com").unwrap();
+        assert!(owner_key.starts_with("gone@example.com#r"), "{owner_key}");
+        for name in [
+            owner_key.as_str(),
+            "gone@example.com#r7",
+            "Gone@Example.com\u{FF03}\u{FF52}12",
+        ] {
+            assert!(validate_session_owner(name).is_err(), "{name}");
+        }
+        assert!(validate_session_owner("a#b@example.com").is_ok());
+        assert!(validate_session_owner("x@example.com#ref").is_ok());
+        // Nor may a new user's email, or an OIDC login creating one.
+        assert!(db::check_user_email("gone@example.com#r7").is_err());
+        assert!(matches!(
+            db::upsert_user(
+                &db,
+                "new@example.com#r9",
+                "",
+                Some("s"),
+                "viewer",
+                &[],
+                true
+            )
+            .unwrap(),
+            db::OidcLogin::Lookalike
+        ));
     }
 
     /// #232: moving and copying entries carries working credentials, so it
