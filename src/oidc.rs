@@ -571,6 +571,17 @@ pub async fn callback(
             );
             return Redirect::to("/?sso_error=no_account").into_response();
         }
+        Ok(Ok(db::OidcLogin::Lookalike)) => {
+            // audit 2027-01, P13: a lookalike email (Unicode folding) must
+            // not claim a pre-provisioned user nobody has logged in as.
+            tracing::warn!(
+                email = %email,
+                "OIDC login rejected: the only user with this identity has a lookalike email \
+                 (it differs by more than ASCII case) and has not logged in yet; an admin must \
+                 check who this is"
+            );
+            return Redirect::to("/?sso_error=account_mismatch").into_response();
+        }
         Ok(Ok(db::OidcLogin::Ambiguous)) => {
             tracing::warn!(
                 email = %email,

@@ -1193,6 +1193,11 @@ pub enum OidcLogin {
     /// so it is not created on login: an admin has to re-create it
     /// (audit 2027-01, P14).
     Deleted,
+    /// The only user this email matches has a lookalike of it (the same
+    /// identity key, but not the same email in ASCII case, such as a Kelvin
+    /// sign for `k`) and has not logged in yet, so no subject proves the
+    /// login is theirs. Nothing was changed (audit 2027-01, P13).
+    Lookalike,
 }
 
 /// Which user an email names (`find_user_for_email`).
@@ -1260,7 +1265,11 @@ fn user_by_id(conn: &Connection, id: i64) -> rusqlite::Result<User> {
 /// with the same email but a different subject is refused
 /// (`SubjectMismatch`), because the email alone is not proof of identity (a
 /// provider may let people set it). A user who has not logged in yet, such
-/// as one an admin added, takes the subject of their first login.
+/// as one an admin added, takes the subject of their first login, but only
+/// a login whose email is theirs exactly or in another ASCII case: a
+/// lookalike (the same identity key through Unicode folding) is refused
+/// (`Lookalike`), or it could claim a pre-provisioned row, admin role and
+/// all.
 ///
 /// A user not in the table is created with `default_role` when
 /// `create_if_missing` is set; otherwise `NoAccount` and nothing is written
@@ -1282,6 +1291,18 @@ pub fn upsert_user(
             if let (Some(recorded), Some(subject)) = (recorded.as_deref(), oidc_subject) {
                 if recorded != subject {
                     return Ok(OidcLogin::SubjectMismatch);
+                }
+            }
+            if recorded.is_none() {
+                // Nothing binds this row to a provider account yet, so the
+                // email is the only claim to it (audit 2027-01, P13).
+                let stored: String = conn.query_row(
+                    "SELECT email FROM users WHERE id = ?1",
+                    params![id],
+                    |row| row.get(0),
+                )?;
+                if !stored.eq_ignore_ascii_case(email) {
+                    return Ok(OidcLogin::Lookalike);
                 }
             }
             conn.execute(
@@ -3783,22 +3804,42 @@ mod tests {
         create_user(&db, "zoë@corp.com", "", "operator").unwrap();
         assert!(create_user(&db, "ZOË@corp.com", "", "operator").is_err());
         assert!(create_user(&db, "zoe\u{0308}@corp.com", "", "operator").is_err());
-        // OIDC: a lookalike claim is the existing user (subject binding still
-        // applies), never a new row.
-        match upsert_user(
-            &db,
-            "\u{212A}ate@corp.com",
-            "",
-            Some("sub-k"),
-            "viewer",
-            &[],
-            true,
-        )
-        .unwrap()
-        {
+        // OIDC: a lookalike never makes a new row, and never claims a user
+        // nobody has logged in as: that row (an admin here) would be bound
+        // to whoever sent the lookalike (audit 2027-01, P13).
+        let kelvin = |sub: &str| {
+            upsert_user(
+                &db,
+                "\u{212A}ate@corp.com",
+                "",
+                Some(sub),
+                "viewer",
+                &[],
+                true,
+            )
+            .unwrap()
+        };
+        assert!(matches!(kelvin("sub-mallory"), OidcLogin::Lookalike));
+        let stored = get_user_by_email(&db, "kate@corp.com").unwrap();
+        assert_eq!(stored.oidc_subject, None);
+        assert!(stored.last_login_at.is_none());
+        assert_eq!(list_users(&db).unwrap().len(), 2);
+        // ASCII case is the same email: that binds.
+        match upsert_user(&db, "KATE@corp.com", "", Some("sub-k"), "viewer", &[], true).unwrap() {
             OidcLogin::User(u) => assert_eq!(u.id, kate.id),
             other => panic!("{other:?}"),
         }
+        // Once bound, the subject decides, whatever the spelling.
+        match kelvin("sub-k") {
+            OidcLogin::User(u) => assert_eq!(u.id, kate.id),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(kelvin("sub-mallory"), OidcLogin::SubjectMismatch));
+        // Unicode case alone is a lookalike too (only ASCII case binds).
+        assert!(matches!(
+            upsert_user(&db, "ZOË@corp.com", "", Some("z"), "viewer", &[], true).unwrap(),
+            OidcLogin::Lookalike
+        ));
         assert_eq!(list_users(&db).unwrap().len(), 2);
         assert_eq!(
             users_matching_email(&db, "\u{212A}ATE@corp.com")

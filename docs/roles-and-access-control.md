@@ -180,6 +180,8 @@ rustguac add-user --email jsmith@example.com --role operator --name "J Smith"
 
 Emails are matched ignoring case, so it does not matter whether the provider sends `JSmith@Example.com` or `jsmith@example.com`, and two users cannot differ only in case. The comparison also ignores Unicode lookalikes: emails are compared after NFKC normalisation and full Unicode lower-casing, so `ZOË@example.com` and `zoë@example.com`, or an email spelled with the Kelvin sign (U+212A) in place of `k`, are one identity, and surrounding spaces are ignored. The same comparison decides VDI desktops, folder `allowed_users`, session ownership and favourites.
 
+A user's first login binds them to the provider account (OIDC subject) that made it. That first login must carry the user's email exactly or in another ASCII case: a lookalike (different only in Unicode case or lookalike characters) does not log in as a user nobody has logged in as yet, so it cannot claim a pre-provisioned account. The person sees "This sign-in does not match the account used here before" and the log names the email. If it really is that person, the user was added with a different spelling: delete them and, as a full admin, add them again with `--reuse-deleted-identity` (or `reuse_deleted_identity` in the API), spelled as the provider sends it. Once a user is bound, logins carrying their subject are theirs whatever the spelling.
+
 Users created before 1.17.4 that are now the same identity (only possible for emails differing in non-ASCII case or lookalike characters) are logged as a warning at startup; delete or disable the one that should not exist.
 
 #### How a login is matched to a user
