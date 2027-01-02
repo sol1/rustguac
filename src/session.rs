@@ -975,8 +975,9 @@ async fn check_target(
         }
         if crate::allowlist::needs_explicit_entry(ip) {
             return Err(SessionError::ValidationError(format!(
-                "host {} is not in the allowed network list (loopback and link-local \
-                 addresses must be listed explicitly; 0.0.0.0/0 and ::/0 do not cover them)",
+                "host {} is not in the allowed network list (loopback, link-local and \
+                 cloud metadata addresses must be listed explicitly, in an entry no wider \
+                 than a /8 for IPv4 or a /10 for IPv6; 0.0.0.0/0 and ::/0 do not cover them)",
                 host
             )));
         }
