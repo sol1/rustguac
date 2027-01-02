@@ -724,6 +724,36 @@ pub fn forget_secrets_on_retarget(
     serde_json::from_value(stored).unwrap_or_else(|_| old.clone())
 }
 
+/// Whether `e` stores a working secret anywhere: a [`SECRET_KEYS`] field of
+/// the host or of a protocol, or a jump hop's password or private key. A
+/// `$variable` reference is not one: it is filled in from the connecting
+/// user's own credentials, so it carries nothing to whoever can use the
+/// entry. Relocating an entry that stores secrets into a folder with a
+/// different audience needs folders.manage_access (audit 2027-01, P4).
+pub fn has_stored_secrets(e: &AddressBookEntry) -> bool {
+    fn secret(v: Option<&Value>) -> bool {
+        v.and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty() && !crate::vault::is_credential_variable(s))
+    }
+    fn level(m: &Map<String, Value>) -> bool {
+        SECRET_KEYS.iter().any(|k| secret(m.get(*k)))
+            || secret(m.get("jump_password"))
+            || secret(m.get("jump_private_key"))
+            || m.get("jump_hosts")
+                .and_then(Value::as_array)
+                .is_some_and(|hops| {
+                    hops.iter()
+                        .any(|h| secret(h.get("password")) || secret(h.get("private_key")))
+                })
+    }
+    let top = to_map(e);
+    level(&top)
+        || top
+            .get("protocols")
+            .and_then(Value::as_array)
+            .is_some_and(|ps| ps.iter().filter_map(Value::as_object).any(level))
+}
+
 /// One level's own fields (the host's, or a protocol's overrides) as an
 /// admin's editor may see them: every secret replaced by a `has_<field>`
 /// flag (an empty one, which clears an inherited secret, is kept as it is),

@@ -192,6 +192,16 @@ pub struct Audience {
     pub from: Vec<String>,
 }
 
+impl Audience {
+    /// Whether everyone this audience admits is also admitted by `other`
+    /// (judged on the lists alone: a user let in here by name must be named
+    /// there too, even if one of their groups is listed there).
+    pub fn within(&self, other: &Audience) -> bool {
+        self.groups.iter().all(|g| other.groups.contains(g))
+            && self.users.iter().all(|u| other.users.contains(u))
+    }
+}
+
 /// A default credential lent to entries in the folder, by session type.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Lent {
@@ -227,13 +237,24 @@ async fn ancestors<S: FolderStore>(
 /// parent's while the folder just visited inherits. A folder with no config
 /// admits nobody and stops the walk.
 fn audience(chain: &Chain) -> Audience {
+    audience_of(
+        chain
+            .iter()
+            .map(|(path, config, _)| (path.as_str(), config.as_ref())),
+    )
+}
+
+/// [`audience`] from each folder's path and config, nearest first.
+pub fn audience_of<'a>(
+    chain: impl IntoIterator<Item = (&'a str, Option<&'a FolderConfig>)>,
+) -> Audience {
     let mut groups = BTreeSet::new();
     let mut users = BTreeSet::new();
     let mut from = Vec::new();
-    for (path, config, _) in chain {
+    for (path, config) in chain {
         let Some(c) = config else { break };
         if !c.allowed_groups.is_empty() || !c.allowed_users.is_empty() {
-            from.push(path.clone());
+            from.push(path.to_string());
         }
         groups.extend(c.allowed_groups.iter().cloned());
         users.extend(c.allowed_users.iter().map(|u| u.trim().to_lowercase()));

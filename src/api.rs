@@ -6739,6 +6739,12 @@ trait EntryStore {
         data: &AddressBookEntry,
     ) -> Result<bool, VaultError>;
     async fn delete_entry(&self, scope: &str, folder: &str, entry: &str) -> Result<(), VaultError>;
+    /// A folder's `.config`, or `None` when it has none.
+    async fn folder_config(
+        &self,
+        scope: &str,
+        folder: &str,
+    ) -> Result<Option<FolderConfig>, VaultError>;
 }
 
 impl EntryStore for VaultBackends {
@@ -6803,6 +6809,18 @@ impl EntryStore for VaultBackends {
         data: &AddressBookEntry,
     ) -> Result<bool, VaultError> {
         VaultBackends::put_entry_if_absent(self, scope, folder, entry, data).await
+    }
+
+    async fn folder_config(
+        &self,
+        scope: &str,
+        folder: &str,
+    ) -> Result<Option<FolderConfig>, VaultError> {
+        match VaultBackends::get_folder_config(self, scope, folder).await {
+            Ok(c) => Ok(Some(c)),
+            Err(VaultError::NotFound) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     async fn delete_entry(&self, scope: &str, folder: &str, entry: &str) -> Result<(), VaultError> {
@@ -6935,6 +6953,7 @@ async fn relocate_by_external_id<S: EntryStore>(
     folder: &str,
     entry: &str,
     external_id: &str,
+    may_widen: bool,
 ) -> Result<Option<MovedFrom>, UpsertError> {
     let reject = |e: VaultError| {
         let (status, msg) = ab_vault_error(e);
@@ -7004,8 +7023,17 @@ async fn relocate_by_external_id<S: EntryStore>(
         0 => Ok(None),
         1 => {
             let from = found.remove(0);
-            match move_stored_entry(store, scope, &from.folder, &from.name, scope, folder, entry)
-                .await
+            match move_stored_entry(
+                store,
+                scope,
+                &from.folder,
+                &from.name,
+                scope,
+                folder,
+                entry,
+                may_widen,
+            )
+            .await
             {
                 Ok(_) => Ok(Some(from)),
                 Err(MoveError::Copy(status, msg)) => Err(UpsertError::Rejected(status, msg)),
@@ -7090,7 +7118,9 @@ async fn upsert_entry_as<S: EntryStore>(
                     .into(),
             ));
         };
-        relocate_by_external_id(store, scope, folder, entry, external_id).await?
+        // may_change_rules is folders.manage_access, which also decides
+        // whether the move may widen who can use the entry's secrets.
+        relocate_by_external_id(store, scope, folder, entry, external_id, may_change_rules).await?
     } else {
         None
     };
@@ -7311,12 +7341,17 @@ fn ab_error(status: StatusCode, msg: impl Into<String>) -> Response {
 /// reference held in the password field), so a copy built from the edit
 /// form silently dropped all of them (#232).
 ///
-/// Every endpoint that uses this is admin-only, like every other change to
-/// connection entries. If editing is ever delegated per folder (#231), they
-/// must require edit rights on the source AND the target: copying moves
-/// working credentials, so rights on the target alone would let an editor
-/// pull them out of a folder they cannot reach into one they can, and
-/// connect with them there.
+/// Every endpoint that uses this needs connections.edit, like every other
+/// change to connection entries. If editing is ever delegated per folder
+/// (#231), they must require edit rights on the source AND the target:
+/// copying moves working credentials, so rights on the target alone would
+/// let an editor pull them out of a folder they cannot reach into one they
+/// can, and connect with them there.
+///
+/// `may_widen` is folders.manage_access: without it, an entry that stores
+/// secrets only goes where its audience does not grow (see
+/// `check_relocation`).
+#[allow(clippy::too_many_arguments)]
 async fn copy_stored_entry<S: EntryStore>(
     store: &S,
     scope: &str,
@@ -7325,11 +7360,20 @@ async fn copy_stored_entry<S: EntryStore>(
     target_scope: &str,
     target_folder: &str,
     target_name: &str,
+    may_widen: bool,
 ) -> Result<AddressBookEntry, (StatusCode, String)> {
     let full = store
         .get_entry(scope, folder, entry)
         .await
         .map_err(ab_vault_error)?;
+    check_relocation(
+        store,
+        &full,
+        (scope, folder),
+        (target_scope, target_folder),
+        may_widen,
+    )
+    .await?;
     // Vault refuses the write if anything already exists at the target, so
     // an entry is never overwritten even by a concurrent writer.
     match store
@@ -7342,6 +7386,79 @@ async fn copy_stored_entry<S: EntryStore>(
             "an entry with that name already exists in the target folder".into(),
         )),
         Err(e) => Err(ab_vault_error(e)),
+    }
+}
+
+/// Who can open `folder`: its own rule, then each ancestor's while the
+/// folder just visited inherits, as `resolve_folder_access` decides it.
+async fn folder_audience<S: EntryStore>(
+    store: &S,
+    scope: &str,
+    folder: &str,
+) -> Result<crate::folder_move::Audience, VaultError> {
+    let mut chain: Vec<(String, Option<FolderConfig>)> = Vec::new();
+    let mut cur = folder.to_string();
+    loop {
+        let config = store.folder_config(scope, &cur).await?;
+        // The walk stops where `audience_of` would.
+        let stop = config.as_ref().is_none_or(|c| !c.inherit_from_parent);
+        chain.push((cur.clone(), config));
+        match cur.rsplit_once('/') {
+            Some((parent, _)) if !stop && !parent.is_empty() => cur = parent.to_string(),
+            _ => break,
+        }
+    }
+    Ok(crate::folder_move::audience_of(
+        chain.iter().map(|(p, c)| (p.as_str(), c.as_ref())),
+    ))
+}
+
+/// The one rule for every way an entry changes folder (copy, move, bulk
+/// move and copy, `PUT ...?move=true`): an entry that stores secrets may
+/// go, without folders.manage_access (`may_widen`), only where everyone who
+/// can open the target could already open the source, in the same scope.
+/// Otherwise moving the entry would hand its credentials to people the
+/// folder rules never gave them to, which is an access change, as moving a
+/// folder is (audit 2027-01, P4). Entries without stored secrets move
+/// freely, and so does anything for a caller with folders.manage_access.
+///
+/// The folders' rules are compared, not the entry's own rule: it narrows
+/// access in the source and the target alike, but can't make a wider
+/// target narrower than its folder.
+async fn check_relocation<S: EntryStore>(
+    store: &S,
+    full: &AddressBookEntry,
+    (scope, folder): (&str, &str),
+    (target_scope, target_folder): (&str, &str),
+    may_widen: bool,
+) -> Result<(), (StatusCode, String)> {
+    if may_widen || !crate::entry_protocols::has_stored_secrets(full) {
+        return Ok(());
+    }
+    let refused = || {
+        Err((
+            StatusCode::FORBIDDEN,
+            "this entry stores credentials, and the target folder is open to people \
+             the source folder is not; moving them there needs folders.manage_access"
+                .to_string(),
+        ))
+    };
+    if scope != target_scope {
+        return refused();
+    }
+    if folder == target_folder {
+        return Ok(());
+    }
+    let source = folder_audience(store, scope, folder)
+        .await
+        .map_err(ab_vault_error)?;
+    let target = folder_audience(store, target_scope, target_folder)
+        .await
+        .map_err(ab_vault_error)?;
+    if target.within(&source) {
+        Ok(())
+    } else {
+        refused()
     }
 }
 
@@ -7368,6 +7485,7 @@ async fn move_stored_entry<S: EntryStore>(
     target_scope: &str,
     target_folder: &str,
     target_name: &str,
+    may_widen: bool,
 ) -> Result<AddressBookEntry, MoveError> {
     let full = copy_stored_entry(
         store,
@@ -7377,6 +7495,7 @@ async fn move_stored_entry<S: EntryStore>(
         target_scope,
         target_folder,
         target_name,
+        may_widen,
     )
     .await
     .map_err(|(status, msg)| MoveError::Copy(status, msg))?;
@@ -7395,6 +7514,13 @@ fn ab_vault_error(e: VaultError) -> (StatusCode, String) {
         VaultError::BadName(msg) => (StatusCode::BAD_REQUEST, msg),
         other => (StatusCode::BAD_GATEWAY, other.to_string()),
     }
+}
+
+/// Whether the caller holds folders.manage_access.
+fn may_manage_access(identity: &Option<Extension<AuthIdentity>>) -> bool {
+    identity
+        .as_ref()
+        .is_some_and(|Extension(id)| id.has_perm(Perm::FoldersManageAccess))
 }
 
 fn require_ab_admin(
@@ -7447,6 +7573,7 @@ pub async fn ab_move_entry(
         &req.target_scope,
         &req.target_folder,
         &entry,
+        may_manage_access(&identity),
     )
     .await
     {
@@ -7575,21 +7702,31 @@ fn rename_candidates(name: &str, rename: bool) -> Vec<String> {
 
 /// Copy a stored entry, secrets included, into the target folder under the
 /// first free name allowed by `on_conflict`. Returns the name used, or
-/// `None` when the name was taken and the policy is to skip.
-async fn copy_entry_into(
-    vault: &VaultState,
+/// `None` when the name was taken and the policy is to skip. `may_widen`
+/// as for `copy_stored_entry`.
+async fn copy_entry_into<S: EntryStore>(
+    store: &S,
     item: &BulkItem,
     target: &BulkTarget,
     on_conflict: OnConflict,
+    may_widen: bool,
 ) -> Result<Option<String>, (StatusCode, String)> {
-    let full = vault
+    let full = store
         .get_entry(&item.scope, &item.folder, &item.name)
         .await
         .map_err(ab_vault_error)?;
+    check_relocation(
+        store,
+        &full,
+        (&item.scope, &item.folder),
+        (&target.scope, &target.folder),
+        may_widen,
+    )
+    .await?;
     for candidate in rename_candidates(&item.name, on_conflict == OnConflict::Rename) {
         // Vault refuses the write if anything exists there, so a clash is
         // detected atomically and nothing is ever overwritten.
-        match vault
+        match store
             .put_entry_if_absent(&target.scope, &target.folder, &candidate, &full)
             .await
         {
@@ -7617,6 +7754,7 @@ async fn bulk_one(
     ip: &str,
     req: &BulkRequest,
     item: &BulkItem,
+    may_widen: bool,
 ) -> serde_json::Value {
     let mut result = json!({
         "scope": item.scope,
@@ -7673,7 +7811,8 @@ async fn bulk_one(
         return result;
     }
 
-    let used = match copy_entry_into(vault, item, target, req.on_conflict).await {
+    let used = match copy_entry_into(vault.as_ref(), item, target, req.on_conflict, may_widen).await
+    {
         Ok(Some(name)) => name,
         Ok(None) => {
             set(&mut result, "status", json!("skipped"));
@@ -7809,23 +7948,27 @@ pub async fn ab_bulk(
         .collect();
 
     let ip = audit_client_ip(&headers, &addr, trusted.as_ref());
+    let may_widen = may_manage_access(&identity);
     // Each future owns what it uses: borrowing into a buffered stream does
     // not satisfy the handler's Send bound.
     let req = Arc::new(req);
-    let results: Vec<serde_json::Value> = futures_util::stream::iter(items)
-        .map(|item| {
-            let (vault, database, admin_email, ip, req) = (
-                vault.clone(),
-                database.clone(),
-                admin_email.clone(),
-                ip.clone(),
-                req.clone(),
-            );
-            async move { bulk_one(&vault, &database, &admin_email, &ip, &req, &item).await }
-        })
-        .buffered(BULK_CONCURRENCY)
-        .collect()
-        .await;
+    let results: Vec<serde_json::Value> =
+        futures_util::stream::iter(items)
+            .map(|item| {
+                let (vault, database, admin_email, ip, req) = (
+                    vault.clone(),
+                    database.clone(),
+                    admin_email.clone(),
+                    ip.clone(),
+                    req.clone(),
+                );
+                async move {
+                    bulk_one(&vault, &database, &admin_email, &ip, &req, &item, may_widen).await
+                }
+            })
+            .buffered(BULK_CONCURRENCY)
+            .collect()
+            .await;
 
     let mut summary = std::collections::BTreeMap::<String, usize>::new();
     for r in &results {
@@ -7925,6 +8068,7 @@ pub async fn ab_copy_entry(
         &req.target_scope,
         &req.target_folder,
         &new_name,
+        may_manage_access(&identity),
     )
     .await
     {
@@ -12836,6 +12980,8 @@ mod tests {
         entries: std::sync::Mutex<std::collections::BTreeMap<(String, String), AddressBookEntry>>,
         /// Make every delete fail, for the incomplete-move path.
         fail_delete: bool,
+        /// Folder `.config`s by path.
+        configs: std::sync::Mutex<std::collections::BTreeMap<String, FolderConfig>>,
     }
 
     impl FakeStore {
@@ -12941,6 +13087,13 @@ mod tests {
                 .remove(&(folder.to_string(), entry.to_string()))
                 .map(|_| ())
                 .ok_or(VaultError::NotFound)
+        }
+        async fn folder_config(
+            &self,
+            _scope: &str,
+            folder: &str,
+        ) -> Result<Option<FolderConfig>, VaultError> {
+            Ok(self.configs.lock().unwrap().get(folder).cloned())
         }
     }
 
@@ -14498,6 +14651,209 @@ mod tests {
             super::upsert_entry_as(&store, "shared", "f", "e", body, false, true, true)
                 .await
                 .is_ok()
+        );
+    }
+
+    /// Folders for the relocation tests: `Restricted` (alice), `Open`
+    /// (alice, bob), `Open2` (the same people as `Open`), and
+    /// `Restricted/Sub`, which inherits `Restricted`.
+    fn relocation_store(entries: &[(&str, &str, AddressBookEntry)]) -> FakeStore {
+        let store = FakeStore::with(entries);
+        let cfg = |users: &[&str], inherit: bool| FolderConfig {
+            allowed_groups: vec![],
+            allowed_users: users.iter().map(|u| u.to_string()).collect(),
+            description: String::new(),
+            display_name: String::new(),
+            inherit_from_parent: inherit,
+        };
+        let mut configs = store.configs.lock().unwrap();
+        configs.insert("Restricted".into(), cfg(&["alice@corp.test"], false));
+        configs.insert(
+            "Open".into(),
+            cfg(&["alice@corp.test", "bob@corp.test"], false),
+        );
+        configs.insert(
+            "Open2".into(),
+            cfg(&["Bob@corp.test", "alice@corp.test"], false),
+        );
+        configs.insert("Restricted/Sub".into(), cfg(&[], true));
+        drop(configs);
+        store
+    }
+
+    fn with_password() -> AddressBookEntry {
+        entry(json!({"type": "ssh", "hostname": "db", "username": "root", "password": "PROD-PW"}))
+    }
+
+    /// Audit 2027-01, P4: without folders.manage_access, an entry that
+    /// stores secrets is not copied or moved (single, bulk or `?move=true`)
+    /// into a folder open to more people, nor to another scope; nothing is
+    /// written. With folders.manage_access, or to a folder whose audience is
+    /// no wider, it goes with its secrets.
+    #[tokio::test]
+    async fn relocating_secrets_to_a_wider_audience_needs_manage_access() {
+        let forbidden = |r: Result<AddressBookEntry, (StatusCode, String)>| {
+            matches!(r, Err((StatusCode::FORBIDDEN, _)))
+        };
+        // Copy.
+        let store = relocation_store(&[("Restricted", "prod", with_password())]);
+        assert!(forbidden(
+            super::copy_stored_entry(
+                &store,
+                "shared",
+                "Restricted",
+                "prod",
+                "shared",
+                "Open",
+                "prod",
+                false
+            )
+            .await
+        ));
+        // Another scope is another audience (instance to shared reaches
+        // every site), whatever the folders say.
+        assert!(forbidden(
+            super::copy_stored_entry(
+                &store,
+                "shared",
+                "Restricted",
+                "prod",
+                "instance",
+                "Restricted",
+                "prod",
+                false
+            )
+            .await
+        ));
+        assert_eq!(store.keys(), vec!["Restricted/prod"]);
+        // Move.
+        assert!(matches!(
+            super::move_stored_entry(
+                &store,
+                "shared",
+                "Restricted",
+                "prod",
+                "shared",
+                "Open",
+                "prod",
+                false
+            )
+            .await,
+            Err(super::MoveError::Copy(StatusCode::FORBIDDEN, _))
+        ));
+        assert_eq!(store.keys(), vec!["Restricted/prod"]);
+        // Bulk copy / move.
+        let item = super::BulkItem {
+            scope: "shared".into(),
+            folder: "Restricted".into(),
+            name: "prod".into(),
+        };
+        let open = super::BulkTarget {
+            scope: "shared".into(),
+            folder: "Open".into(),
+        };
+        assert!(matches!(
+            super::copy_entry_into(&store, &item, &open, super::OnConflict::Skip, false).await,
+            Err((StatusCode::FORBIDDEN, _))
+        ));
+        assert_eq!(store.keys(), vec!["Restricted/prod"]);
+        // PUT ?move=true, matched on external_id.
+        let mut tagged = with_password();
+        tagged.external_id = Some("nb:1".into());
+        let store = relocation_store(&[("Restricted", "ext", tagged)]);
+        let body = super::tidy_entry_body(entry(
+            json!({"type": "ssh", "hostname": "db", "username": "root", "external_id": "nb:1"}),
+        ))
+        .unwrap();
+        let err = super::upsert_entry_as(
+            &store,
+            "shared",
+            "Open",
+            "ext",
+            body.clone(),
+            true,
+            false,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(err, UpsertError::Rejected(StatusCode::FORBIDDEN, _)),
+            "{err:?}"
+        );
+        assert_eq!(store.keys(), vec!["Restricted/ext"]);
+        // A caller with folders.manage_access (such as the NetBox webhook's
+        // admin key) moves it, secrets and all.
+        let out = super::upsert_entry_as(&store, "shared", "Open", "ext", body, true, true, true)
+            .await
+            .unwrap();
+        assert!(out.moved_from.is_some());
+        assert_eq!(
+            store.stored("Open", "ext").unwrap().password.as_deref(),
+            Some("PROD-PW")
+        );
+        let store = relocation_store(&[("Restricted", "prod", with_password())]);
+        assert!(super::copy_stored_entry(
+            &store,
+            "shared",
+            "Restricted",
+            "prod",
+            "shared",
+            "Open",
+            "prod",
+            true
+        )
+        .await
+        .is_ok());
+    }
+
+    /// Audit 2027-01, P4: what the rule lets an editor do. Same or narrower
+    /// audience (by name, ignoring case and order; through inheritance),
+    /// and entries that store no secret, go anywhere in the scope.
+    #[tokio::test]
+    async fn relocating_within_the_audience_or_without_secrets_is_allowed() {
+        let ok = |r: &Result<AddressBookEntry, (StatusCode, String)>| r.is_ok();
+        let store = relocation_store(&[
+            ("Open", "a", with_password()),
+            ("Open", "b", with_password()),
+            ("Restricted", "c", with_password()),
+            (
+                "Restricted",
+                "var",
+                entry(
+                    json!({"type": "ssh", "hostname": "db", "username": "$me", "password": "$my_pw"}),
+                ),
+            ),
+            (
+                "Restricted",
+                "hop",
+                entry(json!({"type": "ssh", "hostname": "db",
+                             "jump_hosts": [{"hostname": "j", "port": 22, "username": "u", "password": "HOP-PW"}]})),
+            ),
+        ]);
+        let copy = |from: &'static str, name: &'static str, to: &'static str| {
+            let store = &store;
+            async move {
+                super::copy_stored_entry(store, "shared", from, name, "shared", to, name, false)
+                    .await
+            }
+        };
+        // Same people, other folder.
+        assert!(ok(&copy("Open", "a", "Open2").await));
+        // Narrower.
+        assert!(ok(&copy("Open", "b", "Restricted").await));
+        // A subfolder that inherits its parent has the same audience.
+        assert!(ok(&copy("Restricted", "c", "Restricted/Sub").await));
+        // A $variable is the connecting user's own, not a stored secret.
+        assert!(ok(&copy("Restricted", "var", "Open").await));
+        // A jump hop's password is a stored secret.
+        assert!(matches!(
+            copy("Restricted", "hop", "Open").await,
+            Err((StatusCode::FORBIDDEN, _))
+        ));
+        assert_eq!(
+            store.stored("Open2", "a").unwrap().password.as_deref(),
+            Some("PROD-PW")
         );
     }
 

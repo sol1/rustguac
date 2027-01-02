@@ -6833,7 +6833,7 @@
                             credentials: 'same-origin',
                             body: JSON.stringify({ target_scope: targetScope, target_folder: targetFolder })
                         }).then(function(res) {
-                            if (!res.ok) return res.text().then(function(t) { throw new Error(rgT('connections.editor.move_failed', { error: t }, 'Move failed: {error}')); });
+                            if (!res.ok) return res.text().then(function(t) { throw new Error(rgT('connections.editor.move_failed', { error: apiErrorText(t) }, 'Move failed: {error}')); });
                         }).then(function() {
                             // Switch to the target folder
                             selectedFolder = findFolder(targetScope, targetFolder) || selectedFolder;
@@ -6862,7 +6862,7 @@
                     body: JSON.stringify({ target_scope: scope, target_folder: folder, new_name: name })
                 })
                 .then(function(res) {
-                    if (!res.ok) return res.text().then(function(t) { throw new Error(rgT('connections.editor.clone_failed', { error: t }, 'Clone failed: {error}')); });
+                    if (!res.ok) return res.text().then(function(t) { throw new Error(rgT('connections.editor.clone_failed', { error: apiErrorText(t) }, 'Clone failed: {error}')); });
                     return fetch(entryUrl, {
                         method: 'PUT',
                         headers: apiHeaders({ 'Content-Type': 'application/json' }),

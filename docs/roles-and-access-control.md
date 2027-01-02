@@ -219,13 +219,14 @@ Their role, group mappings, tokens and credentials are kept. This is CLI-only on
 | `GET /api/addressbook/folders/:scope/:folder/entries` | operator | Requires folder group access |
 | `POST .../entries/:entry/connect` | operator | Creates session from connections entry |
 | `POST /api/addressbook/adhoc/connect` | poweruser | Ad-hoc connection described as an entry (Connect to a host); the caller's own credential variables only, no folder defaults. Works without Vault |
-| `POST /api/addressbook/folders` | admin | Create folders |
+| `POST /api/addressbook/folders` | admin | Create folders. `409` if the folder exists; an existing folder is changed with `PUT` |
 | `PUT /api/addressbook/folders/:scope/:folder` | admin | Update folder config |
 | `DELETE /api/addressbook/folders/:scope/:folder` | admin | Delete folders |
 | `POST /api/addressbook/folders/:scope/:folder/move` | admin | Move or rename a folder with everything under it. Needs `folders.manage_access` too |
 | `POST .../entries` | admin | Create entries. Setting `allowed_groups` / `allowed_users` needs `folders.manage_access` |
 | `PUT .../entries/:entry` | admin | Update entries. Changing `allowed_groups` / `allowed_users` needs `folders.manage_access` |
 | `DELETE .../entries/:entry` | admin | Delete entries |
+| `POST .../entries/:entry/move`, `.../copy`, `POST /api/addressbook/bulk`, `PUT .../entries/:entry?move=true` | admin | Move or copy entries with their credentials. Taking stored credentials to a folder with a wider audience, or to another scope, needs `folders.manage_access` (see [Inheritance](#inheritance)) |
 
 ### Recordings
 
@@ -308,6 +309,8 @@ Because folder settings live in Vault, they apply on every rustguac instance sha
 A subfolder created with `inherit_from_parent: true` (the default for new subfolders) grants access to anyone who can access its parent. A subfolder with `inherit_from_parent: false` is gated solely by its own `allowed_groups` and `allowed_users`, independent of the parent.
 
 Moving a folder (**move folder** in Connections, or [`POST .../move`](api.md#post-apiaddressbookfoldersscopefoldermove-admin)) keeps its own rules, but a folder that inherits takes its new parent's audience, so it needs `folders.manage_access` and shows who can open the folder before and after the move.
+
+Moving or copying an entry that stores credentials (a password, key, gateway, container or Proxmox secret, or a jump host's password or key) follows the same idea: without `folders.manage_access` it may only go to a folder in the same scope whose audience is no wider than its current folder's, meaning every group and user the target folder admits (through inheritance too) is also admitted by the source. Anything else is refused with `403` and nothing is written. This covers Move, Clone, bulk move and copy, and `PUT ...?move=true`. Entries without stored credentials, and `$variable` references (which are each connecting user's own), move freely. Creating a folder never changes an existing one (`409`).
 
 The same rules bound [folder default credentials](credential-variables.md#folder-default-credentials): defaults set on a parent flow only into a subfolder that inherits and grants no groups or users of its own. Isolating a folder, or sharing it with anyone the parent doesn't include, keeps the parent's secrets out of it.
 

@@ -839,7 +839,7 @@ With [protocols](#multi-protocol-entries), the request's list is the entry's lis
 
 3. If no entry carries it, the entry is created.
 
-Entries in other folders that merely share the name are never touched. Responses: `400` without `external_id`; `409` if `:folder/:entry` belongs to a different `external_id`, if it has no `external_id` while another entry in the scope already carries this one (adopting it would put the id on two entries), or if the `external_id` is stored on more than one entry in the scope (nothing is changed in any of these); `502` with `"copied": true` if the move copied the entry but could not remove the original (it then exists in both folders, and the update is not applied). The scan in step 2 reads every entry in the scope, but it only happens when the entry is not already where the request says, that is on first sight of a device and when it moves.
+Entries in other folders that merely share the name are never touched. The move in step 2 follows the audience rule of [the entry move](#post-apiaddressbookfoldersscopefolderentriesentrymove-admin): a caller without `folders.manage_access` gets `403`, with nothing changed, when the entry stores credentials and the new folder is open to anyone the old one is not (the NetBox webhook's admin key has it). Responses: `400` without `external_id`; `409` if `:folder/:entry` belongs to a different `external_id`, if it has no `external_id` while another entry in the scope already carries this one (adopting it would put the id on two entries), or if the `external_id` is stored on more than one entry in the scope (nothing is changed in any of these); `502` with `"copied": true` if the move copied the entry but could not remove the original (it then exists in both folders, and the update is not applied). The scan in step 2 reads every entry in the scope, but it only happens when the entry is not already where the request says, that is on first sight of a device and when it moves.
 
 ### `GET /api/addressbook/folders/:scope/:folder/defaults` (admin)
 
@@ -891,11 +891,13 @@ Move an entry to another folder with everything stored in it, credentials includ
 
 Returns `409` if an entry of the same name already exists in the target (it is never overwritten), and `400` for an invalid scope, folder or name. If the copy succeeds but the original cannot be removed, the response is `502` with `"copied": true`: the entry then exists in both folders.
 
+An entry that stores credentials (any secret field, or a jump host's password or key; a `$variable` reference is not one) moves to another scope, or to a folder open to anyone its current folder is not, only for a caller with `folders.manage_access`. Without it the response is `403` and nothing is written. The same rule applies to copy, bulk move and copy, and `PUT ...?move=true`. See [Inheritance](roles-and-access-control.md#inheritance).
+
 Do not move an entry by creating it in the new folder and deleting the old one: the read endpoints never return credentials, so a copy made that way has none.
 
 ### `POST /api/addressbook/folders/:scope/:folder/entries/:entry/copy` (admin)
 
-Copy an entry, credentials included, to `target_scope`/`target_folder` under `new_name` (default: the same name). Returns `409` if the target exists. Apply further changes to the copy with the `PUT` above, which keeps stored credentials it is not given.
+Copy an entry, credentials included, to `target_scope`/`target_folder` under `new_name` (default: the same name). Returns `409` if the target exists, and `403` under the audience rule of the move above. Apply further changes to the copy with the `PUT` above, which keeps stored credentials it is not given.
 
 ```json
 { "target_scope": "shared", "target_folder": "servers/linux", "new_name": "web01-copy" }
