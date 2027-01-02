@@ -433,7 +433,7 @@ example.com
 cdn.example.com
 ```
 
-Subdomains are automatically included: adding `example.com` also allows `*.example.com`. `*.example.com` allows subdomains only. In host mode localhost (`127.0.0.1`) is always allowed; in container mode a localhost URL is the rustguac machine and must be allowed like any other host.
+Subdomains are automatically included: adding `example.com` also allows `*.example.com`. `*.example.com` allows subdomains only. In host mode localhost (`127.0.0.1`) is always allowed, apart from the DevTools port range; in container mode a localhost URL is the rustguac machine and must be allowed like any other host.
 
 ### Two-layer restriction
 
@@ -473,7 +473,7 @@ A login script is a server-side executable that connects to the already-running 
 ### How it works
 
 1. The connections entry specifies a `login_script` filename (e.g., `portal-login.js`)
-2. When the session starts, Chromium is launched with `--remote-debugging-port={cdp_port}`. The script is told where to reach it: in host mode that is Chromium itself, on `127.0.0.1`; in container mode it is a relay on rustguac's own loopback address, `127.0.0.2`
+2. When the session starts, Chromium is launched with `--remote-debugging-port={cdp_port}`. The script is told where to reach it: in host mode that is Chromium itself, on `127.0.0.1`; in container mode it is a relay on rustguac's own loopback address, `127.0.0.2`. In host mode the port stays open for the life of the browser (Chromium can't close it), but no session's browser can reach it: see [Chromium security hardening](#chromium-security-hardening)
 3. After Chromium is ready, rustguac spawns the script as a child process
 4. The script connects to Chromium via CDP, performs automation, then exits
 5. The user watches the automation live (it's all happening on the VNC display) and takes over the authenticated session
@@ -757,7 +757,7 @@ Only the browser gets the filled-in URL. The session list, the connect response 
 Web sessions support [multi-hop SSH tunnel chains](overview.md#ssh-tunnel--jump-hosts) to reach targets on isolated networks. When jump hosts are configured, an SSH tunnel chain is established through the bastion hosts, and the final hop forwards to the URL's host and port. Then:
 
 - **Container mode:** the browser keeps the original URL, and rustguac's proxy sends requests for that host and port into the tunnel. The certificate matches, so HTTPS works without warnings. Other hosts the page uses are not tunnelled; they go out directly, subject to the usual rules.
-- **Host mode:** the URL is rewritten to `{scheme}://127.0.0.1:{tunnel_port}{path}` before being passed to Chromium. HTTPS targets show certificate warnings, because the hostname changes to `127.0.0.1`. The original URL is still displayed in the session list.
+- **Host mode:** the URL is rewritten to `{scheme}://127.0.0.2:{tunnel_port}{path}` before being passed to Chromium. HTTPS targets show certificate warnings, because the hostname changes to `127.0.0.2`. The browser may reach that one port on `127.0.0.2` and no other. The original URL is still displayed in the session list.
 
 ## Chromium security hardening
 
@@ -768,6 +768,7 @@ In container mode the browser policy is written per session and the container it
 Key restrictions:
 
 - DevTools UI is blocked by URL filter (`chrome://*` is in URLBlocklist), downloads, printing, and file dialogs are disabled
+- `--host-rules` keep every host-mode browser off the DevTools port range on the loopback host (so no session can open another browser's DevTools, which a login script's browser keeps open for its whole life) and off rustguac's own loopback address `127.0.0.2`, apart from the session's own jump-host tunnel
 - Extensions cannot be installed
 - Dangerous URL schemes (`file://`, `chrome://`, `javascript:`) are blocked
 - Browser sign-in and sync are disabled
@@ -938,8 +939,8 @@ When creating entries via the Vault connections (UI or API), the same fields are
 - Verify `chromium_path` and `xvnc_path` in the config point to valid binaries.
 - Ensure the `rustguac` system user has a real home directory (`/home/rustguac`) — Chromium's crashpad handler crashes without one.
 
-**"Controlled by automated test software" banner (host mode):**
-- This appears when `allowed_domains` is set, because `--enable-automation` is used to suppress a different infobar about `--host-rules`. The banner is cosmetic and does not affect functionality.
+**"Controlled by automated test software" or "unsupported command-line flag" banner (host mode):**
+- Every host-mode browser is started with `--host-rules` (see [Chromium security hardening](#chromium-security-hardening)), about which Chromium shows an "unsupported command-line flag" bar; with `allowed_domains` set, `--enable-automation` replaces it with the "automated test software" bar. The managed policy's `CommandLineFlagSecurityWarningsEnabled: false` hides both. It is in the policy the package, `install.sh` and the Docker image install from 1.17.4; add it to `/etc/chromium/policies/managed/rustguac.json` on an install made another way. The bars are cosmetic.
 
 **Certificate errors when using SSH tunnels (host mode):**
-- Expected behaviour in host mode; container mode keeps the original URL. When tunnelling, the URL is rewritten to `127.0.0.1:{port}`, which won't match the target's TLS certificate. The user can click through the warning or use HTTP if the tunnel is trusted.
+- Expected behaviour in host mode; container mode keeps the original URL. When tunnelling, the URL is rewritten to `127.0.0.2:{port}`, which won't match the target's TLS certificate. The user can click through the warning or use HTTP if the tunnel is trusted.

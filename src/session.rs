@@ -1340,7 +1340,16 @@ impl SessionManager {
                     .iter()
                     .filter_map(|n| n.parse().ok())
                     .collect(),
-                denied_addrs: crate::web::own_addrs(&config.guacd_addr, &config.listen_addr),
+                denied_addrs: {
+                    // Host-mode browsers' DevTools ports, which Chromium
+                    // binds on 127.0.0.1 (audit 2027-01, P18).
+                    let mut denied = crate::web::own_addrs(&config.guacd_addr, &config.listen_addr);
+                    denied.extend(crate::web::host_cdp_addrs(
+                        config.cdp_port_range_start,
+                        config.cdp_port_range_end,
+                    ));
+                    denied
+                },
             });
 
         Self {
@@ -2687,6 +2696,10 @@ impl SessionManager {
                 .expect("web sessions fill in their URL before this");
             let host_mode = choice.mode == crate::config::WebMode::Host;
             let mut tunnel_map = HashMap::new();
+            let host_tunnel = match ssh_tunnels {
+                Some((_, final_addr)) if host_mode => Some(final_addr),
+                _ => None,
+            };
             let browser_url = match ssh_tunnels {
                 Some((_, ref final_addr)) if host_mode => {
                     let parsed = Url::parse(original_url).unwrap();
@@ -2743,6 +2756,7 @@ impl SessionManager {
                         allowed_domains: req.allowed_domains.as_deref(),
                         policy: req.web_policy.as_ref(),
                         tunnels: tunnel_map,
+                        host_tunnel,
                     },
                 )
                 .await

@@ -1167,6 +1167,7 @@ mod tests {
                         allowed_domains: None,
                         policy: None,
                         tunnels: HashMap::new(),
+                        host_tunnel: None,
                     },
                 )
                 .await

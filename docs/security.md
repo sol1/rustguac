@@ -98,6 +98,8 @@ What each list covers:
 
 rustguac's own loopback address, `127.0.0.2`, is never a target, whatever the lists say. The VNC servers of web session browsers, the DevTools relays for container-mode login scripts, and jump-host tunnels listen there rather than on `127.0.0.1`, so no session can be pointed at another user's browser or tunnel. Don't run anything else on `127.0.0.2` on a rustguac machine.
 
+Host mode is the exception that needs extra care: Chromium binds its DevTools port (for login scripts, `cdp_port_range_start`..`cdp_port_range_end`, default 9200-9299) on `127.0.0.1` only, and keeps it open for the life of the browser, and a host-mode browser shares the machine's loopback interface. So every host-mode browser is started with `--host-rules` that keep it off the DevTools range on `127.0.0.1`, `localhost` (and `*.localhost`) and `::1`, off `127.0.0.2` except its own jump-host tunnel, and off `0.0.0.0`, `::` and IPv4-mapped addresses, for the starting URL and for everything a page or the user opens later. Container-mode browsers' proxy refuses the same DevTools range. Before 1.17.4, a host-mode browser could open another session's DevTools page and take over that user's browser, and reach other sessions' tunnels on `127.0.0.2`.
+
 Jump hosts and Proxmox clusters in connection entries, and in sessions created by admins, are not checked against the lists (they still may not be `127.0.0.2`): admins configure those, and bastions and clusters commonly sit outside the target networks. The extra checks stop a poweruser from using an ad-hoc session or the host-key probe to reach arbitrary addresses.
 
 SSH, VNC, RDP and SPICE connections, and the SPICE proxy that Proxmox VE returns, are made to the address that was checked rather than to the hostname, so a name cannot resolve to an allowed address for the check and to another address for the connection. A name with several addresses, or one whose DNS answer changes between lookups, is enough to try that, so it matters even for names nobody has tampered with.
@@ -292,7 +294,8 @@ Policies applied:
 | `AllowFileSelectionDialogs` | `false` | Blocks file open/save dialogs (prevents filesystem browsing) |
 | `PasswordManagerEnabled` | `false` | No offer to save passwords (each session's profile is thrown away); passwords autofill provides are still filled in |
 | `ImportSavedPasswords` | `false` | Blocks password import UI (which exposes a file browser) |
-| `DeveloperToolsAvailability` | `0` | DevTools/CDP allowed (needed for login scripts). Users can't access DevTools UI — `chrome://*` is in URLBlocklist. |
+| `DeveloperToolsAvailability` | `0` | DevTools/CDP allowed (needed for login scripts). Users can't open the DevTools UI: `chrome://*` is in URLBlocklist, and `--host-rules` keep every host-mode browser off the DevTools ports (see [Network allowlists](#network-allowlists-ssrf-protection)). |
+| `CommandLineFlagSecurityWarningsEnabled` | `false` | Hides Chromium's "unsupported command-line flag" bar, which `--host-rules` would otherwise show in every host-mode session |
 | `DownloadRestrictions` | `3` | Blocks all downloads |
 | `PrintingEnabled` | `false` | Disables printing |
 | `EditBookmarksEnabled` | `false` | Prevents bookmark editing |
@@ -303,7 +306,7 @@ Policies applied:
 
 ### Per-entry domain allowlisting
 
-Connections entries can specify an `allowed_domains` list. When set, Chromium can only reach those domains (plus localhost). All other domains are blocked via Chromium's `--host-rules` flag, which prevents DNS resolution for non-allowed hosts.
+Connections entries can specify an `allowed_domains` list. When set, Chromium can only reach those domains (plus localhost, apart from the DevTools ports). All other domains are blocked via Chromium's `--host-rules` flag, which prevents DNS resolution for non-allowed hosts.
 
 Subdomains are automatically included — adding `example.com` allows `*.example.com` as well.
 

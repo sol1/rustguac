@@ -66,6 +66,26 @@ pub fn own_addrs(guacd_addr: &str, listen_addr: &str) -> Vec<std::net::SocketAdd
     out
 }
 
+/// Every address that reaches a host-mode Chromium's DevTools server:
+/// 127.0.0.1 (also as IPv4-mapped IPv6) and ::1 on each port of the
+/// DevTools range. A container-mode
+/// browser's proxy refuses them (audit 2027-01, P18): the DevTools server
+/// trusts pages it serves itself, so loading it from another session's
+/// browser took that browser over.
+pub fn host_cdp_addrs(start: u16, end: u16) -> Vec<std::net::SocketAddr> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+    let (start, end) = (start.min(end), start.max(end));
+    (start..=end)
+        .flat_map(|port| {
+            [
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), port),
+                SocketAddr::new(IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()), port),
+                SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), port),
+            ]
+        })
+        .collect()
+}
+
 /// Whether a VNC server answers on `port` of rustguac's own loopback address
 /// (the RFB greeting).
 async fn vnc_answers(port: u16) -> bool {
@@ -262,6 +282,9 @@ pub struct SpawnSpec<'a> {
     pub policy: Option<&'a policy::WebEntryPolicy>,
     /// Container mode: target `(host, port)` -> local SSH tunnel endpoint.
     pub tunnels: std::collections::HashMap<(String, u16), std::net::SocketAddr>,
+    /// Host mode: the local end of the session's jump-host tunnel, which the
+    /// URL was rewritten to.
+    pub host_tunnel: Option<std::net::SocketAddr>,
 }
 
 /// Starts and stops web session browsers in either mode.
@@ -468,6 +491,7 @@ impl WebManager {
                     spec.need_cdp,
                     spec.autofill,
                     spec.allowed_domains,
+                    spec.host_tunnel,
                 )
                 .await
                 .map(|b| WebSession::Host(Box::new(b)))
@@ -643,6 +667,40 @@ fn program_exists(name: &str) -> bool {
 mod tests {
     use super::*;
 
+    /// Audit 2027-01, P18: a container-mode browser's proxy refuses the
+    /// host-mode DevTools range on the loopback host, by address or by name,
+    /// and nothing else there.
+    #[tokio::test]
+    async fn the_proxy_refuses_host_mode_devtools_ports() {
+        let policy = proxy::ProxyPolicy {
+            session_id: "t".into(),
+            filter: true,
+            allowed_domains: vec![],
+            allowed_networks: vec!["127.0.0.0/8".parse().unwrap(), "::/0".parse().unwrap()],
+            denied_addrs: host_cdp_addrs(9200, 9299),
+            upstream: None,
+            tunnels: std::collections::HashMap::new(),
+        };
+        for (host, port) in [
+            ("127.0.0.1", 9200),
+            ("127.0.0.1", 9299),
+            ("localhost", 9222),
+            ("::1", 9250),
+            ("::ffff:127.0.0.1", 9200),
+        ] {
+            assert!(
+                proxy::decide(&policy, host, port).await.is_err(),
+                "{host}:{port}"
+            );
+        }
+        for port in [9199, 9300, 8080] {
+            assert!(
+                proxy::decide(&policy, "127.0.0.1", port).await.is_ok(),
+                "{port}"
+            );
+        }
+    }
+
     #[test]
     fn keep_key_needs_an_entry() {
         assert_eq!(keep_key("alice", None, None), None);
@@ -703,6 +761,7 @@ mod tests {
                     allowed_domains: None,
                     policy: None,
                     tunnels: std::collections::HashMap::new(),
+                    host_tunnel: None,
                 },
             )
             .await

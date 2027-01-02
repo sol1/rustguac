@@ -95,6 +95,10 @@ impl BrowserManager {
     /// `--remote-debugging-port` so login scripts can connect via DevTools Protocol.
     /// If `autofill_credentials` is provided, pre-populates Chromium's Login Data
     /// SQLite before launch so autofill works natively on matching forms.
+    /// `own_tunnel` is the local end of this session's jump-host tunnel, the
+    /// one address on rustguac's loopback address the browser may reach
+    /// (see [`host_rules`]).
+    #[allow(clippy::too_many_arguments)]
     pub async fn spawn(
         &self,
         url: &str,
@@ -103,6 +107,7 @@ impl BrowserManager {
         need_cdp: bool,
         autofill_credentials: Option<&[(String, String, String)]>,
         allowed_domains: Option<&[String]>,
+        own_tunnel: Option<std::net::SocketAddr>,
     ) -> Result<BrowserSession, BrowserError> {
         let display_num = self.display_allocator.allocate().ok_or_else(|| {
             tracing::error!(
@@ -293,37 +298,27 @@ impl BrowserManager {
             chromium_args.push(arg);
         }
 
-        // Per-session domain allowlist via --host-rules.
-        // Maps all hosts to a non-routable address except the allowed ones.
-        // Also adds --enable-automation to suppress the "unsupported flag" infobar.
-        let host_rules_arg = allowed_domains.and_then(|domains| {
-            if domains.is_empty() {
-                return None;
-            }
-            let mut rules = String::from("MAP * ~NOTFOUND");
-            for domain in domains {
-                let d = domain.trim();
-                if d.is_empty() {
-                    continue;
-                }
-                rules.push_str(&format!(", EXCLUDE {}", d));
-                if !d.starts_with("*.") {
-                    rules.push_str(&format!(", EXCLUDE *.{}", d));
-                }
-            }
-            rules.push_str(", EXCLUDE localhost, EXCLUDE 127.0.0.1");
-            // A URL through a jump-host tunnel points here.
-            rules.push_str(&format!(
-                ", EXCLUDE {}",
-                crate::internal_addr::INTERNAL_HOST
-            ));
-            Some(format!("--host-rules={}", rules))
-        });
-        if let Some(ref arg) = host_rules_arg {
-            chromium_args.push(arg);
+        // Every host-mode browser gets --host-rules: it keeps the browser
+        // off other sessions' DevTools ports and rustguac's own loopback
+        // address, and applies the entry's domain allowlist if it has one.
+        let host_rules_arg = format!(
+            "--host-rules={}",
+            host_rules(
+                allowed_domains,
+                (
+                    self.cdp_allocator.range_start as u16,
+                    self.cdp_allocator.range_end as u16,
+                ),
+                own_tunnel,
+            )
+        );
+        chromium_args.push(&host_rules_arg);
+        if allowed_domains.is_some_and(|d| d.iter().any(|d| !d.trim().is_empty())) {
             // Suppress the "unsupported command-line flag" infobar.
             // Shows "controlled by automated test software" bar instead, which is acceptable.
             // Cannot use --test-type here as it disables the password manager (breaks autofill).
+            // The managed policy's CommandLineFlagSecurityWarningsEnabled=false
+            // hides both where it is installed.
             chromium_args.push("--enable-automation");
         }
 
@@ -341,6 +336,10 @@ impl BrowserManager {
 
         let chromium_result = Command::new(&self.chromium_path)
             .env("DISPLAY", format!(":{}", display_num))
+            // Always the session's Xvnc: a Wayland session in rustguac's
+            // environment (a developer's shell) would otherwise win.
+            .env_remove("WAYLAND_DISPLAY")
+            .arg("--ozone-platform=x11")
             .args(&chromium_args)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
@@ -616,6 +615,106 @@ impl BrowserManager {
     }
 }
 
+/// Glob patterns (`?` for one digit) that together match exactly the ports
+/// `start..=end`, so a DevTools range of any size is a handful of host rules.
+fn port_globs(start: u16, end: u16) -> Vec<String> {
+    let mut out = Vec::new();
+    let (mut p, end) = (u32::from(start), u32::from(end));
+    while p <= end {
+        // The widest block of trailing digits starting at p that fits.
+        let mut k = 0u32;
+        while p % 10u32.pow(k + 1) == 0 && p >= 10u32.pow(k + 1) && p + 10u32.pow(k + 1) - 1 <= end
+        {
+            k += 1;
+        }
+        let prefix = p / 10u32.pow(k);
+        out.push(format!("{prefix}{}", "?".repeat(k as usize)));
+        p += 10u32.pow(k);
+    }
+    out
+}
+
+/// The `--host-rules` of a host-mode browser (audit 2027-01, P18).
+///
+/// A host-mode Chromium shares rustguac's loopback interface. Another
+/// session's Chromium with a login script serves DevTools on 127.0.0.1 in
+/// `cdp_range` for its whole life, and that server also serves the DevTools
+/// frontend, which it trusts because it comes from its own origin: loading
+/// it took over the other user's browser. rustguac's own loopback address
+/// (127.0.0.2) holds other sessions' Xvnc displays, jump-host tunnels and
+/// container DevTools relays. So, for every request the browser makes:
+///
+/// - the DevTools range on every name for the loopback host (127.0.0.1,
+///   `localhost`, `*.localhost`, `::1`) does not resolve;
+/// - 127.0.0.2 does not resolve, except `own_tunnel`, this session's own
+///   jump-host tunnel;
+/// - nor do `0.0.0.0`, `::` and IPv4-mapped IPv6 addresses, which reach
+///   the loopback host too;
+/// - with `allowed_domains`, everything else outside the list does not
+///   resolve either, except 127.0.0.1 and `localhost` on other ports.
+///
+/// Chromium uses the first MAP rule that matches, and an EXCLUDE exempts a
+/// host from every MAP rule, so the loopback hosts are let through with
+/// rules that map them to themselves, never with EXCLUDE, and an allowed
+/// domain that names a loopback host is not turned into an EXCLUDE.
+pub fn host_rules(
+    allowed_domains: Option<&[String]>,
+    cdp_range: (u16, u16),
+    own_tunnel: Option<std::net::SocketAddr>,
+) -> String {
+    let mut rules: Vec<String> = Vec::new();
+    let (start, end) = (cdp_range.0.min(cdp_range.1), cdp_range.0.max(cdp_range.1));
+    for port in port_globs(start, end) {
+        for host in [
+            "127.0.0.1",
+            "localhost",
+            "localhost.",
+            "*.localhost",
+            "*.localhost.",
+            "[::1]",
+        ] {
+            rules.push(format!("MAP {host}:{port} ~NOTFOUND"));
+        }
+    }
+    let internal = crate::internal_addr::INTERNAL_HOST;
+    if let Some(t) = own_tunnel.filter(|t| t.ip() == crate::internal_addr::INTERNAL_IP) {
+        rules.push(format!("MAP {t} {t}"));
+    }
+    rules.push(format!("MAP {internal} ~NOTFOUND"));
+    for host in ["0.0.0.0", "::", "::ffff:*"] {
+        rules.push(format!("MAP {host} ~NOTFOUND"));
+    }
+
+    let domains: Vec<&str> = allowed_domains
+        .unwrap_or_default()
+        .iter()
+        .map(|d| d.trim())
+        .filter(|d| !d.is_empty())
+        .collect();
+    if !domains.is_empty() {
+        rules.push("MAP 127.0.0.1 127.0.0.1".into());
+        rules.push("MAP localhost localhost".into());
+        rules.push("MAP * ~NOTFOUND".into());
+        for d in domains {
+            let base = d.strip_prefix("*.").unwrap_or(d).trim_end_matches('.');
+            let loopback = base.eq_ignore_ascii_case("localhost")
+                || base
+                    .trim_start_matches('[')
+                    .trim_end_matches(']')
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+            if loopback {
+                continue;
+            }
+            rules.push(format!("EXCLUDE {d}"));
+            if !d.starts_with("*.") {
+                rules.push(format!("EXCLUDE *.{d}"));
+            }
+        }
+    }
+    rules.join(", ")
+}
+
 /// Encrypt a password using Chromium's Linux "basic" os_crypt backend.
 ///
 /// On Linux without a keyring (our case — headless Xvnc), Chromium uses:
@@ -864,6 +963,205 @@ impl std::fmt::Display for BrowserError {
 
 #[cfg(test)]
 mod tests {
+    /// The port globs cover exactly the range, whatever its bounds.
+    #[test]
+    fn port_globs_cover_exactly_the_range() {
+        assert_eq!(super::port_globs(9200, 9299), vec!["92??"]);
+        assert_eq!(super::port_globs(9222, 9222), vec!["9222"]);
+        for (start, end) in [(9195, 9312), (1, 130), (0, 9), (65500, 65535), (9200, 9200)] {
+            let globs = super::port_globs(start, end);
+            let matches = |p: u32| {
+                let p = p.to_string();
+                globs.iter().any(|g| {
+                    g.len() == p.len() && g.chars().zip(p.chars()).all(|(a, b)| a == '?' || a == b)
+                })
+            };
+            for p in 0..=65535u32 {
+                let inside = (u32::from(start)..=u32::from(end)).contains(&p);
+                assert_eq!(matches(p), inside, "{start}-{end}: {p} ({globs:?})");
+            }
+        }
+    }
+
+    /// Audit 2027-01, P18: a host-mode browser never reaches another
+    /// session's DevTools port or rustguac's own loopback address, except
+    /// its own tunnel; loopback is never let through with EXCLUDE, which
+    /// would exempt it from the DevTools rules.
+    #[test]
+    fn host_rules_fence_devtools_and_the_internal_address() {
+        let tunnel: std::net::SocketAddr = "127.0.0.2:40001".parse().unwrap();
+        for domains in [
+            None,
+            Some(vec![
+                "example.com".to_string(),
+                "localhost".into(),
+                "127.0.0.1".into(),
+                "*.localhost".into(),
+                "[::1]".into(),
+            ]),
+        ] {
+            let rules = super::host_rules(domains.as_deref(), (9200, 9299), Some(tunnel));
+            for rule in [
+                "MAP 127.0.0.1:92?? ~NOTFOUND",
+                "MAP localhost:92?? ~NOTFOUND",
+                "MAP *.localhost:92?? ~NOTFOUND",
+                "MAP [::1]:92?? ~NOTFOUND",
+                "MAP 127.0.0.2:40001 127.0.0.2:40001",
+                "MAP 127.0.0.2 ~NOTFOUND",
+                "MAP 0.0.0.0 ~NOTFOUND",
+            ] {
+                assert!(rules.contains(rule), "{rule} missing from {rules}");
+            }
+            // First match wins: the tunnel before the internal address.
+            assert!(
+                rules.find("MAP 127.0.0.2:40001").unwrap()
+                    < rules.find("MAP 127.0.0.2 ~NOTFOUND").unwrap()
+            );
+            assert!(!rules.contains("EXCLUDE 127."), "{rules}");
+            assert!(!rules.contains("EXCLUDE localhost"), "{rules}");
+            assert!(!rules.contains("EXCLUDE *.localhost"), "{rules}");
+            assert!(!rules.contains("EXCLUDE [::1]"), "{rules}");
+        }
+        let open = super::host_rules(None, (9200, 9299), None);
+        assert!(!open.contains("MAP * "), "{open}");
+        let fenced = super::host_rules(Some(&["example.com".into()]), (9200, 9299), None);
+        assert!(fenced.contains("MAP * ~NOTFOUND, EXCLUDE example.com, EXCLUDE *.example.com"));
+        assert!(
+            fenced.find("MAP 127.0.0.1:92??").unwrap()
+                < fenced.find("MAP 127.0.0.1 127.0.0.1").unwrap()
+        );
+    }
+
+    /// Audit 2027-01, P18, end to end with a real Xvnc and Chromium (skipped
+    /// where either is missing): a page in a host-mode browser asks for
+    /// another session's DevTools port (on 127.0.0.1 and `localhost`) and for
+    /// a port on 127.0.0.2; none of them sees a connection, while the
+    /// session's own tunnel and ordinary loopback ports do.
+    #[tokio::test]
+    async fn host_mode_browser_cannot_reach_devtools_or_the_internal_address() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (xvnc, chromium) = ("/usr/bin/Xvnc", "/usr/bin/chromium");
+        if !std::path::Path::new(xvnc).exists() || !std::path::Path::new(chromium).exists() {
+            eprintln!("skipped: needs {xvnc} and {chromium}");
+            return;
+        }
+        // Someone else's DevTools port in the range, a port on 127.0.0.2
+        // (another session's tunnel), and this session's own tunnel.
+        let bind =
+            |addr: &'static str| async move { tokio::net::TcpListener::bind(addr).await.unwrap() };
+        let cdp_port = 19297u16;
+        let Ok(devtools) = tokio::net::TcpListener::bind(("127.0.0.1", cdp_port)).await else {
+            eprintln!("skipped: port {cdp_port} busy");
+            return;
+        };
+        let other_tunnel = bind("127.0.0.2:0").await;
+        let own_tunnel = bind("127.0.0.2:0").await;
+        let page = bind("127.0.0.1:0").await;
+        let (page_addr, other_addr, own_addr) = (
+            page.local_addr().unwrap(),
+            other_tunnel.local_addr().unwrap(),
+            own_tunnel.local_addr().unwrap(),
+        );
+        let html = format!(
+            "<html><body>probe\
+             <img src='http://127.0.0.1:{cdp_port}/json/version'>\
+             <img src='http://localhost:{cdp_port}/json/list'>\
+             <img src='http://127.0.0.2:{}/x'>\
+             <img src='http://{own_addr}/own'>\
+             <img src='http://127.0.0.1:{}/second'></body></html>",
+            other_addr.port(),
+            page_addr.port()
+        );
+        // Count the connections each listener gets while the browser runs.
+        let counter = |l: tokio::net::TcpListener, body: Option<String>| {
+            let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let h = hits.clone();
+            let task = tokio::spawn(async move {
+                while let Ok((mut s, _)) = l.accept().await {
+                    h.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let body = body.clone().unwrap_or_default();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 2048];
+                        let _ = s.read(&mut buf).await;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = s.write_all(resp.as_bytes()).await;
+                    });
+                }
+            });
+            (hits, task)
+        };
+        let (devtools_hits, t1) = counter(devtools, None);
+        let (other_hits, t2) = counter(other_tunnel, None);
+        let (own_hits, t3) = counter(own_tunnel, None);
+        let (page_hits, t4) = counter(page, Some(html));
+
+        let manager = super::BrowserManager::new(
+            xvnc.into(),
+            chromium.into(),
+            291,
+            299,
+            19290,
+            19299,
+            "/nonexistent".into(),
+            10,
+        );
+        let mut session = match manager
+            .spawn(
+                &format!("http://{page_addr}/"),
+                800,
+                600,
+                false,
+                None,
+                None,
+                Some(own_addr),
+            )
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("skipped: browser did not start: {e}");
+                return;
+            }
+        };
+        let load = |hits: &std::sync::Arc<std::sync::atomic::AtomicUsize>| {
+            hits.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while (load(&page_hits) < 2 || load(&own_hits) < 1) && std::time::Instant::now() < deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        // Give any forbidden request the same chance to arrive.
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let (page_n, own_n, devtools_n, other_n) = (
+            load(&page_hits),
+            load(&own_hits),
+            load(&devtools_hits),
+            load(&other_hits),
+        );
+        manager.kill(&mut session).await;
+        // Xvnc is killed, so it leaves its socket and lock behind.
+        let _ = std::fs::remove_file(format!("/tmp/.X11-unix/X{}", session.display));
+        let _ = std::fs::remove_file(format!("/tmp/.X{}-lock", session.display));
+        for t in [t1, t2, t3, t4] {
+            t.abort();
+        }
+        assert!(
+            page_n >= 2,
+            "the page and its loopback image load ({page_n})"
+        );
+        assert!(
+            own_n >= 1,
+            "the session's own tunnel is reachable ({own_n})"
+        );
+        assert_eq!(devtools_n, 0, "another session's DevTools port was reached");
+        assert_eq!(other_n, 0, "rustguac's internal address was reached");
+    }
+
     use super::*;
 
     #[test]
