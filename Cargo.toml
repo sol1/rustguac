@@ -41,8 +41,11 @@ pbkdf2 = { version = "0.13", default-features = false }
 hmac = "0.13"
 sha1 = "0.11"
 
-# Database
-rusqlite = { version = "0.44", features = ["bundled"] }
+# Database. `functions` registers identity_key() for user lookups.
+rusqlite = { version = "0.44", features = ["bundled", "functions"] }
+
+# One identity key per login email (NFKC, then lower case)
+unicode-normalization = "0.1"
 
 # CLI
 clap = { version = "4", features = ["derive"] }

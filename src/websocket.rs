@@ -699,13 +699,13 @@ async fn ws_to_guacd(
 /// If either value is missing or empty, the request is allowed — matches
 /// the prior `unwrap_or("")` behaviour where axum had no header and no
 /// CSWSH signal. The caller must still ensure auth is enforced separately.
-/// Whether `identity` is the creator of a session. Emails are compared
-/// without regard to ASCII case, since an identity provider and an API
-/// client sending `owner` on someone's behalf may capitalise the same
+/// Whether `identity` is the creator of a session. Emails are compared by
+/// their identity key (`identity::key`), since an identity provider and an
+/// API client sending `owner` on someone's behalf may write the same
 /// address differently.
 pub(crate) fn is_session_owner(identity: &AuthIdentity, creator: Option<&str>) -> bool {
     match creator {
-        Some(c) => !c.is_empty() && identity.display_name().eq_ignore_ascii_case(c),
+        Some(c) => !c.trim().is_empty() && crate::identity::same(identity.display_name(), c),
         None => false,
     }
 }

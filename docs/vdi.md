@@ -168,7 +168,7 @@ Releases from 1.5.4 to 1.15.0 always asked for `nosuid,nodev` on the bind, which
 
 ## Account names
 
-Each identity (login email, ignoring case, or admin API key name) gets its own VDI account name, recorded in the database the first time it is needed and kept from then on. The name is the account inside the container, the container name suffix and the home directory name under `home_base`.
+Each identity (login email, ignoring case and lookalike characters as described in [How a login is matched to a user](roles-and-access-control.md#how-a-login-is-matched-to-a-user), or admin API key name) gets its own VDI account name, recorded in the database the first time it is needed and kept from then on. The name is the account inside the container, the container name suffix and the home directory name under `home_base`.
 
 - The usual name is the part of the email before `@`, lowercased, with anything but letters and digits replaced with `_` (`j.doe@example.com` gets `j_doe`).
 - When another known user's email gives the same name (`j.doe@example.com` and `j_doe@example.com`, or `alice@corp.com` and `alice@gmail.com`), when the name is already recorded for someone else, or when a home directory of that name already exists under `home_base` without being recorded for anyone, the user gets the usual name followed by `_` and 8 hex characters from their email instead (`alice_3f2a9c1e`).

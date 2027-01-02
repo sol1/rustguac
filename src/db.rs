@@ -244,6 +244,7 @@ fn repair_db_ownership(path: &Path) {
 /// Open (or create) the database and run migrations.
 pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
     let conn = Connection::open(path)?;
+    register_identity_key(&conn)?;
     repair_db_ownership(path);
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS admins (
@@ -481,8 +482,84 @@ pub fn init_db(path: &Path) -> rusqlite::Result<Db> {
         backfill_vdi_accounts(&tx)?;
         tx.commit()?;
     }
+    rekey_identities(&conn)?;
 
     Ok(Arc::new(Mutex::new(conn)))
+}
+
+/// Make `identity_key(text)` (`identity::key`) available to SQL, so users
+/// are looked up by the same key everywhere. SQLite's own `lower()` folds
+/// ASCII only, which let a lookalike email (Kelvin sign for `k`) be a new
+/// user to the database and the same identity to VDI (audit 2027-01, P13).
+fn register_identity_key(conn: &Connection) -> rusqlite::Result<()> {
+    use rusqlite::functions::FunctionFlags;
+    conn.create_scalar_function(
+        "identity_key",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            let v: Option<String> = ctx.get(0)?;
+            Ok(v.map(|s| crate::identity::key(&s)))
+        },
+    )
+}
+
+/// Re-key `vdi_accounts` rows recorded under an older owner key (Unicode
+/// lower case without NFKC) to `identity::key`, so their owners keep their
+/// accounts. Run at every start; a row already keyed is left alone, and one
+/// whose new key another row holds is left for an admin with a warning.
+/// Also warns about users who share an identity key, which could only be
+/// created before keys were compared this way.
+fn rekey_identities(conn: &Connection) -> rusqlite::Result<()> {
+    let owners: Vec<String> = {
+        let mut stmt = conn.prepare("SELECT owner FROM vdi_accounts")?;
+        let rows = stmt.query_map([], |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<_>>()?
+    };
+    for owner in owners {
+        let key = crate::identity::key(&owner);
+        if key == owner {
+            continue;
+        }
+        let taken = conn
+            .query_row(
+                "SELECT 1 FROM vdi_accounts WHERE owner = ?1",
+                params![key],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some();
+        if taken {
+            tracing::warn!(
+                owner = %owner,
+                "Two VDI accounts belong to one identity; the older-style one is left as it \
+                 is (see docs/vdi.md, Account names)"
+            );
+        } else {
+            conn.execute(
+                "UPDATE vdi_accounts SET owner = ?1 WHERE owner = ?2",
+                params![key, owner],
+            )?;
+        }
+    }
+    let mut stmt = conn.prepare(
+        "SELECT a.email, b.email FROM users a JOIN users b
+         ON a.id < b.id AND identity_key(a.email) = identity_key(b.email)",
+    )?;
+    let pairs = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for pair in pairs {
+        let (a, b) = pair?;
+        tracing::warn!(
+            first = %a,
+            second = %b,
+            "Two users have emails that are the same identity (they differ only in case or \
+             in lookalike characters). rustguac treats them as one person for VDI, folder \
+             access and sessions; delete or disable the one that should not exist"
+        );
+    }
+    Ok(())
 }
 
 /// Create `legacy_cred_keys` holding every current user's id and old
@@ -984,8 +1061,9 @@ fn find_user_for_email(conn: &Connection, email: &str) -> rusqlite::Result<Email
         Err(rusqlite::Error::QueryReturnedNoRows) => {}
         Err(e) => return Err(e),
     }
-    let mut stmt =
-        conn.prepare("SELECT id, oidc_subject FROM users WHERE lower(email) = lower(?1)")?;
+    let mut stmt = conn.prepare(
+        "SELECT id, oidc_subject FROM users WHERE identity_key(email) = identity_key(?1)",
+    )?;
     let mut rows: Vec<EmailMatch> = stmt
         .query_map(params![email], |row| {
             Ok(EmailMatch::One(row.get(0)?, row.get(1)?))
@@ -1104,7 +1182,7 @@ impl std::fmt::Display for CreateUserError {
 pub fn create_user(db: &Db, email: &str, name: &str, role: &str) -> Result<User, CreateUserError> {
     let conn = db.lock().unwrap();
     let taken: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE lower(email) = lower(?1)",
+        "SELECT COUNT(*) FROM users WHERE identity_key(email) = identity_key(?1)",
         params![email],
         |row| row.get(0),
     )?;
@@ -1164,7 +1242,8 @@ pub fn delete_user_sessions(db: &Db, user_id: i64) -> rusqlite::Result<usize> {
 pub fn users_matching_email(db: &Db, email: &str) -> rusqlite::Result<Vec<User>> {
     let conn = db.lock().unwrap();
     let ids: Vec<i64> = {
-        let mut stmt = conn.prepare("SELECT id FROM users WHERE lower(email) = lower(?1)")?;
+        let mut stmt =
+            conn.prepare("SELECT id FROM users WHERE identity_key(email) = identity_key(?1)")?;
         let rows = stmt.query_map(params![email], |row| row.get(0))?;
         rows.collect::<rusqlite::Result<_>>()?
     };
@@ -1333,7 +1412,7 @@ pub fn delete_user(db: &Db, email: &str) -> rusqlite::Result<bool> {
         params![email],
     )?;
     conn.execute(
-        "DELETE FROM user_favourites WHERE user_email = lower(?1)",
+        "DELETE FROM user_favourites WHERE identity_key(user_email) = identity_key(?1)",
         params![email],
     )?;
     let changed = conn.execute("DELETE FROM users WHERE email = ?1", params![email])?;
@@ -1357,7 +1436,7 @@ pub struct Favourite {
 pub fn list_favourites(db: &Db, email: &str) -> rusqlite::Result<Vec<Favourite>> {
     let conn = db.lock().unwrap();
     let mut stmt = conn.prepare(
-        "SELECT scope, folder, entry FROM user_favourites WHERE user_email = lower(?1)
+        "SELECT scope, folder, entry FROM user_favourites WHERE identity_key(user_email) = identity_key(?1)
          ORDER BY created_at, rowid",
     )?;
     let rows = stmt.query_map(params![email], |r| {
@@ -1375,14 +1454,14 @@ pub fn list_favourites(db: &Db, email: &str) -> rusqlite::Result<Vec<Favourite>>
 pub fn add_favourite(db: &Db, email: &str, fav: &Favourite) -> rusqlite::Result<bool> {
     let conn = db.lock().unwrap();
     let count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM user_favourites WHERE user_email = lower(?1)",
+        "SELECT COUNT(*) FROM user_favourites WHERE identity_key(user_email) = identity_key(?1)",
         params![email],
         |r| r.get(0),
     )?;
     if count as usize >= MAX_FAVOURITES {
         let exists: bool = conn
             .query_row(
-                "SELECT 1 FROM user_favourites WHERE user_email = lower(?1) AND scope = ?2 AND folder = ?3 AND entry = ?4",
+                "SELECT 1 FROM user_favourites WHERE identity_key(user_email) = identity_key(?1) AND scope = ?2 AND folder = ?3 AND entry = ?4",
                 params![email, fav.scope, fav.folder, fav.entry],
                 |_| Ok(()),
             )
@@ -1392,7 +1471,7 @@ pub fn add_favourite(db: &Db, email: &str, fav: &Favourite) -> rusqlite::Result<
     }
     conn.execute(
         "INSERT OR IGNORE INTO user_favourites (user_email, scope, folder, entry)
-         VALUES (lower(?1), ?2, ?3, ?4)",
+         VALUES (identity_key(?1), ?2, ?3, ?4)",
         params![email, fav.scope, fav.folder, fav.entry],
     )?;
     Ok(true)
@@ -1401,7 +1480,7 @@ pub fn add_favourite(db: &Db, email: &str, fav: &Favourite) -> rusqlite::Result<
 pub fn remove_favourite(db: &Db, email: &str, fav: &Favourite) -> rusqlite::Result<()> {
     let conn = db.lock().unwrap();
     conn.execute(
-        "DELETE FROM user_favourites WHERE user_email = lower(?1) AND scope = ?2 AND folder = ?3 AND entry = ?4",
+        "DELETE FROM user_favourites WHERE identity_key(user_email) = identity_key(?1) AND scope = ?2 AND folder = ?3 AND entry = ?4",
         params![email, fav.scope, fav.folder, fav.entry],
     )?;
     Ok(())
@@ -2205,9 +2284,9 @@ pub fn cleanup_session_history(db: &Db, retain_days: u32) -> rusqlite::Result<us
 // ── VDI accounts ──
 
 /// The key a VDI account is recorded under: the session creator's login
-/// email (or admin API key name), ignoring case.
+/// email (or admin API key name) as an identity key (`identity::key`).
 pub fn vdi_owner_key(created_by: &str) -> String {
-    created_by.trim().to_lowercase()
+    crate::identity::key(created_by)
 }
 
 /// The VDI account name versions before `vdi_accounts` derived from an
@@ -3456,6 +3535,118 @@ mod tests {
         for name in [h, long] {
             assert!(crate::session::valid_vdi_username(&name), "{name}");
         }
+    }
+
+    // audit 2027-01, P13: SQLite's lower() folds ASCII only, so a Kelvin
+    // sign (U+212A) or a non-ASCII case variant made a second user, whom VDI
+    // (Unicode to_lowercase) took for the first.
+    #[test]
+    fn lookalike_emails_are_one_identity() {
+        let db = test_db();
+        let kate = create_user(&db, "kate@corp.com", "", "admin").unwrap();
+        for e in [
+            "\u{212A}ate@corp.com",
+            "KATE@corp.com",
+            "Kate@corp.com",
+            "kate@corp.com\u{00a0}",
+            "\u{FF4B}ate@corp.com",
+        ] {
+            assert!(
+                matches!(
+                    create_user(&db, e, "", "operator"),
+                    Err(CreateUserError::Exists)
+                ),
+                "{e:?}"
+            );
+        }
+        create_user(&db, "zoë@corp.com", "", "operator").unwrap();
+        assert!(create_user(&db, "ZOË@corp.com", "", "operator").is_err());
+        assert!(create_user(&db, "zoe\u{0308}@corp.com", "", "operator").is_err());
+        // OIDC: a lookalike claim is the existing user (subject binding still
+        // applies), never a new row.
+        match upsert_user(
+            &db,
+            "\u{212A}ate@corp.com",
+            "",
+            Some("sub-k"),
+            "viewer",
+            &[],
+            true,
+        )
+        .unwrap()
+        {
+            OidcLogin::User(u) => assert_eq!(u.id, kate.id),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(list_users(&db).unwrap().len(), 2);
+        assert_eq!(
+            users_matching_email(&db, "\u{212A}ATE@corp.com")
+                .unwrap()
+                .len(),
+            1
+        );
+        // Favourites follow the identity too.
+        let fav = Favourite {
+            scope: "shared".into(),
+            folder: "ops".into(),
+            entry: "web01".into(),
+        };
+        assert!(add_favourite(&db, "kate@corp.com", &fav).unwrap());
+        assert_eq!(
+            list_favourites(&db, "\u{212A}ate@corp.com").unwrap().len(),
+            1
+        );
+    }
+
+    #[test]
+    fn no_two_users_share_a_vdi_owner_key() {
+        let db = test_db();
+        for e in [
+            "kate@corp.com",
+            "\u{212A}ate@corp.com",
+            "Kate@Corp.com",
+            "zoë@x",
+            "ZOË@x",
+        ] {
+            let _ = create_user(&db, e, "", "operator");
+        }
+        let users = list_users(&db).unwrap();
+        assert_eq!(users.len(), 2);
+        let keys: std::collections::BTreeSet<_> =
+            users.iter().map(|u| vdi_owner_key(&u.email)).collect();
+        assert_eq!(keys.len(), users.len());
+    }
+
+    #[test]
+    fn vdi_accounts_are_rekeyed_to_the_identity_key() {
+        // Recorded by an older version: Unicode lower case, no NFKC.
+        let path = std::env::temp_dir().join(format!(
+            "rustguac-rekey-{}-{:?}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        {
+            let db = init_db(&path).unwrap();
+            db.lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO vdi_accounts (account, owner) VALUES ('zoe', 'zoe\u{0308}@x')",
+                    [],
+                )
+                .unwrap();
+        }
+        let db = init_db(&path).unwrap();
+        let a = vdi_account(&db, "ZOË@x", |_| false).unwrap();
+        assert_eq!(a.name, "zoe");
+        // Idempotent.
+        drop(db);
+        let db = init_db(&path).unwrap();
+        assert_eq!(vdi_account(&db, "zoë@x", |_| false).unwrap().name, "zoe");
+        drop(db);
+        let _ = std::fs::remove_file(&path);
     }
 
     // audit 2027-01, P15: root@corp.com's VDI account was "root", so its

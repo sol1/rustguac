@@ -257,7 +257,7 @@ pub fn audience_of<'a>(
             from.push(path.to_string());
         }
         groups.extend(c.allowed_groups.iter().cloned());
-        users.extend(c.allowed_users.iter().map(|u| u.trim().to_lowercase()));
+        users.extend(c.allowed_users.iter().map(|u| crate::identity::key(u)));
         if !c.inherit_from_parent {
             break;
         }

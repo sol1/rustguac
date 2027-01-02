@@ -178,7 +178,9 @@ With `auto_create_users = false` in `[oidc]`, rustguac does not create accounts 
 rustguac add-user --email jsmith@example.com --role operator --name "J Smith"
 ```
 
-Emails are matched ignoring case, so it does not matter whether the provider sends `JSmith@Example.com` or `jsmith@example.com`, and two users cannot differ only in case.
+Emails are matched ignoring case, so it does not matter whether the provider sends `JSmith@Example.com` or `jsmith@example.com`, and two users cannot differ only in case. The comparison also ignores Unicode lookalikes: emails are compared after NFKC normalisation and full Unicode lower-casing, so `ZOË@example.com` and `zoë@example.com`, or an email spelled with the Kelvin sign (U+212A) in place of `k`, are one identity, and surrounding spaces are ignored. The same comparison decides VDI desktops, folder `allowed_users`, session ownership and favourites.
+
+Users created before 1.17.4 that are now the same identity (only possible for emails differing in non-ASCII case or lookalike characters) are logged as a warning at startup; delete or disable the one that should not exist.
 
 #### How a login is matched to a user
 

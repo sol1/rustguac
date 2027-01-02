@@ -347,7 +347,7 @@ impl FolderConfig {
             Some(email) if !email.is_empty() => self
                 .allowed_users
                 .iter()
-                .any(|u| u.trim().eq_ignore_ascii_case(email)),
+                .any(|u| crate::identity::same(u, email)),
             _ => false,
         }
     }

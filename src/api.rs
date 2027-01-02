@@ -222,7 +222,7 @@ async fn session_owner_user(
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let names_a_key = db::list_admins(&db)?
             .iter()
-            .any(|a| a.name.eq_ignore_ascii_case(name.trim()));
+            .any(|a| crate::identity::same(&a.name, &name));
         Ok((users, names_a_key))
     })
     .await;
@@ -264,7 +264,7 @@ async fn session_owner_user(
 /// may shadow other users' sessions get them: seeing everyone's sessions
 /// (`sessions.view_all`) is not enough (GHSA-chw7-xhqg-8qjq).
 fn may_see_share_links(id: &AuthIdentity, created_by: &str) -> bool {
-    id.display_name() == created_by || id.has_perm(Perm::SessionsShadow)
+    crate::identity::same(id.display_name(), created_by) || id.has_perm(Perm::SessionsShadow)
 }
 
 /// Strip the share links from session info unless the caller may have them
@@ -315,7 +315,12 @@ pub async fn list_sessions(
         .list_sessions()
         .await
         .into_iter()
-        .filter(|s| show_all || owner.as_deref().map(|o| s.created_by == o).unwrap_or(false))
+        .filter(|s| {
+            show_all
+                || owner
+                    .as_deref()
+                    .is_some_and(|o| crate::identity::same(&s.created_by, o))
+        })
         .map(|s| redact_share_url(s, &identity))
         .collect();
     Json(json!(sessions))
@@ -336,7 +341,7 @@ pub async fn get_session(
                 .unwrap_or(false);
             let is_owner = identity
                 .as_ref()
-                .map(|Extension(id)| info.created_by == id.display_name())
+                .map(|Extension(id)| crate::identity::same(&info.created_by, id.display_name()))
                 .unwrap_or(false);
             if !is_admin && !is_owner {
                 return (
@@ -377,9 +382,9 @@ pub async fn log_print_job(
     let can_view_all = identity
         .as_ref()
         .is_some_and(|Extension(identity)| identity.has_perm(Perm::SessionsViewAll));
-    let is_owner = identity
-        .as_ref()
-        .is_some_and(|Extension(identity)| info.created_by == identity.display_name());
+    let is_owner = identity.as_ref().is_some_and(|Extension(identity)| {
+        crate::identity::same(&info.created_by, identity.display_name())
+    });
     let is_shared_viewer = match body.token.as_deref() {
         Some(token) => manager.validate_share_token(id, token).await.is_valid(),
         None => false,
@@ -484,7 +489,7 @@ pub async fn put_session_thumbnail(
         .unwrap_or(false);
     let is_owner = identity
         .as_ref()
-        .map(|Extension(id)| info.created_by == id.display_name())
+        .map(|Extension(id)| crate::identity::same(&info.created_by, id.display_name()))
         .unwrap_or(false);
     if !is_admin && !is_owner {
         return StatusCode::NOT_FOUND.into_response();
@@ -531,7 +536,7 @@ pub async fn get_session_thumbnail(
         .unwrap_or(false);
     let is_owner = identity
         .as_ref()
-        .map(|Extension(id)| info.created_by == id.display_name())
+        .map(|Extension(id)| crate::identity::same(&info.created_by, id.display_name()))
         .unwrap_or(false);
     if !is_admin && !is_owner {
         return StatusCode::NOT_FOUND.into_response();
@@ -2291,7 +2296,7 @@ async fn check_user_target(
     email: &str,
     change: crate::roles::Change,
 ) -> Result<(), Response> {
-    if caller.display_name().eq_ignore_ascii_case(email.trim()) {
+    if crate::identity::same(caller.display_name(), email) {
         return Err((
             StatusCode::FORBIDDEN,
             Json(json!({"error": "you can't do that to your own account"})),
@@ -2426,7 +2431,7 @@ pub async fn create_user(
         }
         Ok(Err(db::CreateUserError::Exists)) => (
             StatusCode::CONFLICT,
-            Json(json!({"error": "a user with that email already exists (emails match ignoring case)"})),
+            Json(json!({"error": "a user with that email already exists (emails match ignoring case and lookalike characters)"})),
         )
             .into_response(),
         _ => (
@@ -2465,7 +2470,7 @@ pub async fn set_user_role(
         return StatusCode::UNAUTHORIZED.into_response();
     };
     // Nobody changes the role they are using (#294).
-    if caller.display_name().eq_ignore_ascii_case(email.trim()) {
+    if crate::identity::same(caller.display_name(), &email) {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error": "you can't change your own role"})),
@@ -5718,7 +5723,7 @@ fn normalize_allowed_users(users: Vec<String>) -> Result<Vec<String>, String> {
         if u.len() > 320 || u.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(format!("not a valid user identity: {u:?}"));
         }
-        if !out.iter().any(|o| o.eq_ignore_ascii_case(u)) {
+        if !out.iter().any(|o| crate::identity::same(o, u)) {
             out.push(u.to_string());
         }
     }

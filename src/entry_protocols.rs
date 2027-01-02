@@ -229,9 +229,7 @@ fn rule_grants(groups: &[String], users: &[String], who: FolderSubject<'_>) -> b
         return true;
     }
     match who.email.map(str::trim) {
-        Some(email) if !email.is_empty() => {
-            users.iter().any(|u| u.trim().eq_ignore_ascii_case(email))
-        }
+        Some(email) if !email.is_empty() => users.iter().any(|u| crate::identity::same(u, email)),
         _ => false,
     }
 }

@@ -10,6 +10,7 @@ mod entry_protocols;
 mod folder_move;
 mod guacd;
 mod i18n;
+mod identity;
 mod import;
 mod internal_addr;
 mod migrate;
@@ -903,7 +904,7 @@ fn cmd_add_user(database: &Db, email: &str, role: &str, name: &str) {
         }
         Err(db::CreateUserError::Exists) => {
             eprintln!(
-                "A user with email '{}' already exists (emails match ignoring case).",
+                "A user with email '{}' already exists (emails match ignoring case and lookalike characters).",
                 email
             );
             std::process::exit(1);
