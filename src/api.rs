@@ -1362,9 +1362,9 @@ pub struct CredentialDefaultScope(pub String);
 fn may_see_recording(id: &AuthIdentity, meta: Option<&crate::recording::RecordingMeta>) -> bool {
     id.has_perm(Perm::RecordingsView)
         && (id.has_perm(Perm::SessionsViewAll)
-            || meta
-                .and_then(|m| m.user.as_deref())
-                .is_some_and(|u| u == id.display_name()))
+            || meta.and_then(|m| m.user.as_deref()).is_some_and(|u| {
+                crate::identity::key(u) == crate::identity::key(id.display_name())
+            }))
 }
 
 /// GET /api/recordings: list the recordings the caller may see (see
