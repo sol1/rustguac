@@ -307,7 +307,7 @@ Requests from admins, an admin API key included, are used as sent.
 
 | Field | Type | Description |
 |-------|------|-------------|
-| `proxmox_url` | string | PVE API base URL including scheme and port, e.g. `https://pve.example.com:8006` (required) |
+| `proxmox_url` | string | PVE API base URL including scheme and port, e.g. `https://pve.example.com:8006` (required). Scheme, host and port only; a path, query or user name is refused |
 | `proxmox_vmid` | integer | VM id whose console to open (required) |
 | `proxmox_node` | string | Cluster node hosting the VM. Optional: auto-resolved from the VM id (via `/cluster/resources`) when left blank |
 | `proxmox_token_id` | string | API token id, formatted `user@realm!tokenname` |

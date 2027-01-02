@@ -75,7 +75,7 @@ Set **Type** to **Proxmox VE console**.
 
 | Field | Entry field | Description |
 |-------|-------------|-------------|
-| PVE API URL | `proxmox_url` | PVE API base URL, including scheme and port, e.g. `https://pve.example.internal:8006` (required) |
+| PVE API URL | `proxmox_url` | PVE API base URL, including scheme and port, e.g. `https://pve.example.internal:8006` (required). Scheme, host and port only: a URL with a path, query or user name is refused. |
 | Node | `proxmox_node` | Cluster node that hosts the VM. Optional: leave it blank to [auto-detect it](#node-auto-detection). |
 | VM ID | `proxmox_vmid` | ID of the QEMU VM whose console to open (required) |
 | Token ID | `proxmox_token_id` | API token ID, `user@realm!tokenid`, e.g. `rustguac@pve!rustguac` |
@@ -228,9 +228,11 @@ What is checked depends on who creates the session:
 | First jump host | Not checked | `ssh_allowed_networks` |
 | Anything behind a jump host | Not checked (the bastion resolves it) | Not checked (the bastion resolves it) |
 
-Proxmox clusters in entries, and in sessions created by admins, are not checked, because clusters often sit outside the target networks. For non-admins, rustguac checks the Proxmox API URL and the SPICE proxy because it calls the API itself, and guacd then connects to whatever proxy the API names. A refused Proxmox target fails with an error that starts `Proxmox API: host ...` or `Proxmox SPICE proxy: host ...` and ends `not in the allowed network list` (see [Ad-hoc sessions from non-admins](security.md#ad-hoc-sessions-from-non-admins)).
+Proxmox clusters in entries, and in sessions created by admins, are not checked against the allowlist, because clusters often sit outside the target networks; they still may not be rustguac's own address, `127.0.0.2`. For non-admins, rustguac checks the Proxmox API URL and the SPICE proxy because it calls the API itself, and guacd then connects to whatever proxy the API names. Every address the API host resolves to must be inside `vnc_allowed_networks`. A refused Proxmox target fails with an error that starts `Proxmox API: host ...` or `Proxmox SPICE proxy: host ...` and ends `not in the allowed network list` (see [Ad-hoc sessions from non-admins](security.md#ad-hoc-sessions-from-non-admins)).
 
-SPICE sessions connect to the hostname, not to the address that passed the check, so that TLS certificate names still match. If that matters for your environment, use IP addresses in entries.
+rustguac resolves the API host once and makes its API calls to that address, keeping the name for TLS. It does not follow redirects from the API and does not use an `HTTP_PROXY` / `HTTPS_PROXY` from its environment for these calls. When the API refuses a call, the error gives the HTTP status and a hint (for 401 and 403); PVE's own reason goes to the rustguac log, not to whoever asked for the session.
+
+guacd is given the address that passed the check, never a name it would resolve again: always for the SPICE proxy, and for a SPICE `hostname` as described in [Network allowlists](security.md#network-allowlists-ssrf-protection). For an ad-hoc session from a non-admin that means a SPICE server certificate issued for a name needs **Certificate subject** (or **Ignore certificate**).
 
 ## Ad-hoc sessions via the API
 

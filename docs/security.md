@@ -90,7 +90,7 @@ What each list covers:
 
 rustguac's own loopback address, `127.0.0.2`, is never a target, whatever the lists say. The VNC servers of web session browsers, the DevTools relays for container-mode login scripts, and jump-host tunnels listen there rather than on `127.0.0.1`, so no session can be pointed at another user's browser or tunnel. Don't run anything else on `127.0.0.2` on a rustguac machine.
 
-Jump hosts and Proxmox clusters in connection entries, and in sessions created by admins, are not checked: admins configure those, and bastions and clusters commonly sit outside the target networks. The extra checks stop a poweruser from using an ad-hoc session or the host-key probe to reach arbitrary addresses.
+Jump hosts and Proxmox clusters in connection entries, and in sessions created by admins, are not checked against the lists (they still may not be `127.0.0.2`): admins configure those, and bastions and clusters commonly sit outside the target networks. The extra checks stop a poweruser from using an ad-hoc session or the host-key probe to reach arbitrary addresses.
 
 SSH, VNC, RDP and SPICE connections, and the SPICE proxy that Proxmox VE returns, are made to the address that was checked rather than to the hostname, so a name cannot resolve to an allowed address for the check and to another address for the connection. A name with several addresses, or one whose DNS answer changes between lookups, is enough to try that, so it matters even for names nobody has tampered with.
 

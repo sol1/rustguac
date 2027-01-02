@@ -1004,6 +1004,57 @@ async fn guacd_target(
     Ok(checked.ip.to_string())
 }
 
+/// A Proxmox VE API URL, reduced to what rustguac uses.
+#[derive(Debug, PartialEq)]
+struct PveUrl {
+    /// `https` or `http`.
+    scheme: String,
+    /// Host name, or address literal without brackets.
+    host: String,
+    /// The port the API call goes to: the URL's, or its scheme's default.
+    port: u16,
+    /// The port tunnelled to through jump hosts: the URL's, or 8006.
+    tunnel_port: u16,
+}
+
+/// Parse `proxmox_url`, which must be `scheme://host[:port]` with an optional
+/// trailing `/`. rustguac appends the API paths itself; a caller's path,
+/// query, fragment or user info used to be kept in front of them, which let
+/// the call be aimed at any path of any service (audit 2027-01, P7).
+fn parse_pve_url(input: &str) -> Result<PveUrl, SessionError> {
+    let bad = |why: &str| {
+        SessionError::ValidationError(format!(
+            "proxmox_url must be https://host[:port] with nothing after it ({why})"
+        ))
+    };
+    let url = Url::parse(input.trim()).map_err(|_| bad("not a URL"))?;
+    if url.scheme() != "https" && url.scheme() != "http" {
+        return Err(bad("scheme"));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(bad("user info"));
+    }
+    if url.path() != "/" && !url.path().is_empty() {
+        return Err(bad("path"));
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err(bad("query or fragment"));
+    }
+    let host = match url.host() {
+        Some(url::Host::Domain(d)) => d.to_string(),
+        Some(url::Host::Ipv4(ip)) => ip.to_string(),
+        Some(url::Host::Ipv6(ip)) => ip.to_string(),
+        None => return Err(bad("no host")),
+    };
+    let port = url.port_or_known_default().ok_or_else(|| bad("port"))?;
+    Ok(PveUrl {
+        scheme: url.scheme().to_string(),
+        host,
+        port,
+        tunnel_port: url.port().unwrap_or(8006),
+    })
+}
+
 /// A SPICE proxy URL (`http://host:port`, as Proxmox returns it) rewritten to
 /// the address that passed the check, so guacd connects where rustguac
 /// checked (audit 2027-01, P8). With `allowed` the address must be in that
@@ -1884,16 +1935,14 @@ impl SessionManager {
                 }
                 let verify_tls = req.proxmox_verify_tls.unwrap_or(false);
 
-                // rustguac calls the PVE API itself and guacd then dials the
-                // SPICE proxy that API names, so for an untrusted caller both
-                // are fenced by the same allowlist as direct SPICE. Through
-                // jump hosts they resolve at the bastion and the first hop is
-                // checked instead.
-                if fence_all_targets && jump_hops.is_empty() {
-                    let (api_host, api_port) = parse_host_port(&pve_url, 8006)?;
-                    check_allowed_network(&api_host, api_port, &self.config.vnc_allowed_networks)
-                        .await
-                        .map_err(|e| SessionError::ValidationError(format!("Proxmox API: {e}")))?;
+                // Only scheme://host[:port]: the API paths are rustguac's.
+                let api = parse_pve_url(&pve_url)?;
+                if let Some(node) = req.proxmox_node.as_deref() {
+                    if !node.trim().is_empty() && !crate::pve::valid_node_name(node.trim()) {
+                        return Err(SessionError::ValidationError(
+                            "proxmox_node is not a valid node name".into(),
+                        ));
+                    }
                 }
 
                 // Join the token id and secret into PVE's "id=secret" form. If
@@ -1909,13 +1958,12 @@ impl SessionManager {
 
                 // If jump hosts are configured, tunnel the PVE API endpoint so
                 // the broker call reaches it through the bastion. The tunnelled
-                // endpoint is 127.0.0.1, which no PVE cert matches, so cert
+                // endpoint is 127.0.0.2, which no PVE cert matches, so cert
                 // verification is disabled for this hop (the SSH tunnel secures
                 // the transport). The SPICE server cert is still verified below.
-                let (broker_base, broker_verify) = if !jump_hops.is_empty() {
-                    let (api_host, api_port) = parse_host_port(&pve_url, 8006)?;
+                let broker = if !jump_hops.is_empty() {
                     let (mut tuns, api_local) =
-                        tunnel::start_chain(&jump_hops, &api_host, api_port)
+                        tunnel::start_chain(&jump_hops, &api.host, api.tunnel_port)
                             .await
                             .map_err(|e| {
                                 SessionError::ValidationError(format!(
@@ -1929,15 +1977,46 @@ impl SessionManager {
                         hops = jump_hops.len(),
                         "Tunnelled Proxmox PVE API through jump host(s)"
                     );
-                    (format!("https://{api_local}"), false)
+                    crate::pve::PveBroker {
+                        base_url: format!("https://{api_local}"),
+                        pin: None,
+                        api_token,
+                        verify_tls: false,
+                    }
                 } else {
-                    (pve_url, verify_tls)
-                };
-
-                let broker = crate::pve::PveBroker {
-                    base_url: broker_base,
-                    api_token,
-                    verify_tls: broker_verify,
+                    // rustguac calls the PVE API itself, so the host is
+                    // resolved once here and the call pinned to the address
+                    // checked (audit 2027-01, P7). For an untrusted caller
+                    // every address must be inside the same allowlist as
+                    // direct SPICE; for everyone it may not be rustguac's own.
+                    let allowed =
+                        fence_all_targets.then_some(self.config.vnc_allowed_networks.as_slice());
+                    let checked = check_target(&api.host, api.port, allowed)
+                        .await
+                        .map_err(|e| SessionError::ValidationError(format!("Proxmox API: {e}")))?;
+                    if fence_all_targets && !checked.all_allowed {
+                        return Err(SessionError::ValidationError(format!(
+                            "Proxmox API: host '{}' resolves to addresses not in the allowed \
+                             network list",
+                            api.host
+                        )));
+                    }
+                    let addr = std::net::SocketAddr::new(checked.ip, api.port);
+                    if checked.literal {
+                        crate::pve::PveBroker {
+                            base_url: format!("{}://{}", api.scheme, addr),
+                            pin: None,
+                            api_token,
+                            verify_tls,
+                        }
+                    } else {
+                        crate::pve::PveBroker {
+                            base_url: format!("{}://{}:{}", api.scheme, api.host, api.port),
+                            pin: Some((api.host.clone(), addr)),
+                            api_token,
+                            verify_tls,
+                        }
+                    }
                 };
 
                 // The node is optional: if not given, resolve which node hosts
@@ -4881,6 +4960,90 @@ mod tests {
         assert!(pinned_spice_proxy("http://127.0.0.2:3128", Some(&allowed))
             .await
             .is_err());
+    }
+
+    /// audit 2027-01, P7: `proxmox_url` is scheme://host[:port] only.
+    #[test]
+    fn proxmox_url_is_only_scheme_host_and_port() {
+        let u = parse_pve_url("https://PVE.example.com:8006/").unwrap();
+        assert_eq!(
+            u,
+            PveUrl {
+                scheme: "https".into(),
+                host: "pve.example.com".into(),
+                port: 8006,
+                tunnel_port: 8006,
+            }
+        );
+        let u = parse_pve_url("https://[::1]").unwrap();
+        assert_eq!((u.host.as_str(), u.port, u.tunnel_port), ("::1", 443, 8006));
+        for bad in [
+            "http://pve:8006/latest/meta-data/?",
+            "http://pve:8006/?x",
+            "http://pve:8006/#f",
+            "http://u:p@pve:8006",
+            "ftp://pve",
+            "pve:8006",
+        ] {
+            assert!(parse_pve_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    fn fenced_proxmox(url: &str) -> CreateSessionRequest {
+        fenced_request(serde_json::json!({
+            "session_type": "proxmox",
+            "proxmox_url": url,
+            "proxmox_vmid": 100,
+        }))
+    }
+
+    async fn proxmox_error(mgr: &SessionManager, req: CreateSessionRequest) -> String {
+        match mgr.create_session(req, "pu@example.com".into()).await {
+            Err(SessionError::ValidationError(msg)) => msg,
+            other => panic!("expected an error, got {:?}", other.map(|i| i.session_id)),
+        }
+    }
+
+    /// audit 2027-01, P7: every address of the API host must be allowed
+    /// (the check used to pass if any one was, and reqwest then resolved the
+    /// name again). `localhost` is 127.0.0.1 (allowed) and ::1 (not) here.
+    #[tokio::test]
+    async fn fenced_proxmox_api_needs_every_address_allowed() {
+        let mgr = manager_with_guacd("127.0.0.1:9", &["127.0.0.0/8"]);
+        let msg = proxmox_error(&mgr, fenced_proxmox("http://localhost:9")).await;
+        assert!(msg.contains("allowed network list"), "got: {msg}");
+    }
+
+    /// audit 2027-01, P7: a redirect from an allowed address, a path aimed at
+    /// another service, and an error body are all refused or kept back.
+    #[tokio::test]
+    async fn fenced_proxmox_api_cannot_reach_or_read_other_services() {
+        use crate::pve::tests::{http_response, http_server};
+        use std::sync::atomic::Ordering;
+        let (secret, secret_hits) =
+            http_server(http_response("403 Forbidden", "", "SECRET-METADATA-TOKEN")).await;
+        let (redirector, redirector_hits) = http_server(http_response(
+            "302 Found",
+            &format!("Location: http://{secret}/latest/meta-data/\r\n"),
+            "",
+        ))
+        .await;
+        let mgr = new_manager_for_tests();
+
+        let msg = proxmox_error(&mgr, fenced_proxmox(&format!("http://{redirector}"))).await;
+        assert!(!msg.contains("SECRET"), "got: {msg}");
+        assert_eq!(secret_hits.load(Ordering::SeqCst), 0, "redirect followed");
+
+        let msg = proxmox_error(
+            &mgr,
+            fenced_proxmox(&format!("http://{redirector}/latest/meta-data/?")),
+        )
+        .await;
+        assert!(msg.contains("proxmox_url"), "got: {msg}");
+        assert_eq!(redirector_hits.load(Ordering::SeqCst), 1);
+
+        let msg = proxmox_error(&mgr, fenced_proxmox(&format!("http://{secret}"))).await;
+        assert!(msg.contains("403") && !msg.contains("SECRET"), "got: {msg}");
     }
 
     #[tokio::test]
